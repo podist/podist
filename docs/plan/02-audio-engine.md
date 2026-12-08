@@ -30,9 +30,10 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   rather than after the 2–4 s of buffered audio. 10 ms linear fade in and out.
 - Pause: fade out, then hold; nothing is consumed while paused, so position stays put.
 - Seek = flush handshake, run by the decode thread (`Feeder::request_flush`): it stops
-  feeding; the renderer fades out, discards the ring and acknowledges; the decode thread then
-  feeds from the new position and records a clock segment. If the sink stopped (renderer
-  dropped), the flush counts as done.
+  feeding; the renderer fades out, discards what was written before the request (audio
+  pushed later survives a late flush) and reports the first ring frame it discarded; the
+  decode thread then feeds from the new position and records a clock segment. If the sink
+  stopped (renderer dropped), the flush counts as done.
 - Running dry while playing = state `Buffering`; the next audio fades in. It counts as an
   underrun only if audio had played since the last start or seek.
 - Position: every callback records which device frames carried which ring frames. `Timeline`
@@ -141,13 +142,21 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   segment starts, item ends, item failures. At an item's end the resampler and stretcher are
   flushed and the queued item continues in the same output stream; that next item is started
   in the same step, so after an `ItemEnded` event `queue_next` lines up the one after it.
-- The item that just ended stays seekable: its audio may still be in the ring while the next
-  item decodes ahead (the last 2–4 s of an episode), and a seek targets the audible item.
+- Recently ended items (up to 4) stay seekable: their audio may still be in the ring while
+  later items decode ahead, and a seek targets the audible item. The items after it go back to
+  the front of the queue, rewound to their starts, ahead of anything queued with
+  `queue_next`. A seek naming an unknown item does nothing.
 - `Engine`: opens the sink, runs the decode thread (pipeline → ring), and gives the caller
   load / queue_next / play / pause / seek / set_speed plus `update()` (state, position, speed,
   underruns) and events: `Started`, `Ended` (last frame heard), `Failed`. Events come from the
   segment boundaries and item ends crossed since the last update, in time order, so nothing is
   missed between polls. States: Idle, Playing, Paused, Buffering, Ended.
+- Every discard (load, seek, speed) truncates what the decode thread had published at the
+  renderer's reported discard point: clock segments, item ends and failures for unheard audio
+  are dropped, so no event refers to audio that never played. A speed change resumes from the
+  position at that point (so it also works before anything has played).
+- Failures carry the ring frame where their item's audio stops and are reported once
+  everything before it has been heard, in time order with `Started`/`Ended`.
 - Flushes skip when nothing is buffered and wait at most 1 s for the renderer (a stalled device
   must not hang the engine). Frames discarded before reaching the ring are subtracted from
   segment positions.

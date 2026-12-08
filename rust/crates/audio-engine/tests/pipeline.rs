@@ -330,7 +330,7 @@ fn a_failing_item_is_reported_and_the_next_one_plays() {
     drain(&mut p, &mut events);
     assert!(events.iter().any(|e| matches!(
         e,
-        Event::ItemFailed { id: 1, error } if error.contains("connection reset")
+        Event::ItemFailed { id: 1, error, .. } if error.contains("connection reset")
     )));
     assert!(
         !events
@@ -452,5 +452,135 @@ fn seek_back_into_the_item_that_just_ended() {
         events
             .iter()
             .any(|e| matches!(e, Event::Segment(s) if s.source == 2 && s.source_ms == 0.0))
+    );
+}
+
+/// A, B playing; C queued after A ended. A seek back into A must keep C: A's tail, B, C.
+#[test]
+fn seek_back_keeps_the_item_queued_after_the_next() {
+    let mut p = Pipeline::new(RATE, CH).unwrap();
+    let mut events = Vec::new();
+    p.load(item(1, "tone_48k_mono.wav"), &mut events);
+    p.queue_next(item(2, "tone_48k_mono.wav"));
+    let mut block = Vec::new();
+    while !events
+        .iter()
+        .any(|e| matches!(e, Event::ItemEnded { id: 1, .. }))
+    {
+        assert!(p.next_block(&mut block, &mut events));
+    }
+    p.queue_next(item(3, "tone_48k_mono.wav"));
+    events.clear();
+    p.seek(Some(1), 400, &mut events);
+    let rest = drain(&mut p, &mut events).len() / 2;
+    assert_eq!(
+        rest,
+        4_800 + 24_000 + 24_000,
+        "A's last 100 ms, then B and C"
+    );
+    let order: Vec<u64> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ItemEnded { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [1, 2, 3]);
+}
+
+/// Items shorter than the ring: the audible one can be two back.
+#[test]
+fn seek_into_an_item_two_back() {
+    let mut p = Pipeline::new(RATE, CH).unwrap();
+    let mut events = Vec::new();
+    p.load(item(1, "tone_48k_mono.wav"), &mut events);
+    p.queue_next(item(2, "tone_48k_mono.wav"));
+    let mut block = Vec::new();
+    let mut queued_third = false;
+    while !events
+        .iter()
+        .any(|e| matches!(e, Event::ItemEnded { id: 2, .. }))
+    {
+        assert!(p.next_block(&mut block, &mut events));
+        if !queued_third
+            && events
+                .iter()
+                .any(|e| matches!(e, Event::ItemEnded { id: 1, .. }))
+        {
+            p.queue_next(item(3, "tone_48k_mono.wav"));
+            queued_third = true;
+        }
+    }
+    events.clear();
+    p.seek(Some(1), 250, &mut events);
+    assert!(matches!(events[..], [Event::Segment(s)] if s.source == 1 && s.source_ms == 250.0));
+    let rest = drain(&mut p, &mut events).len() / 2;
+    assert_eq!(
+        rest,
+        12_000 + 24_000 + 24_000,
+        "rest of A, then B and C again"
+    );
+}
+
+#[test]
+fn seek_to_an_unknown_item_does_nothing() {
+    let mut p = Pipeline::new(RATE, CH).unwrap();
+    let mut events = Vec::new();
+    p.load(item(1, "tone_48k_mono.wav"), &mut events);
+    events.clear();
+    p.seek(Some(42), 100, &mut events);
+    assert_eq!(events.len(), 0);
+    assert_eq!(
+        drain(&mut p, &mut events).len() / 2,
+        24_000,
+        "item 1 untouched"
+    );
+}
+
+/// At 1.5x, an item failing mid-stream must not leak its stretcher state into the next.
+#[test]
+fn failure_at_speed_starts_the_next_item_clean() {
+    let mut p = Pipeline::new(RATE, CH).unwrap();
+    p.set_speed(1.5);
+    let mut events = Vec::new();
+    p.load(
+        Item {
+            id: 1,
+            decoder: Box::new(Fake {
+                fail_at_end: true,
+                ..fake(5)
+            }),
+            start_ms: 0,
+        },
+        &mut events,
+    );
+    p.queue_next(item(2, "tone_48k_mono.wav"));
+    let mut out = Vec::new();
+    let mut block = Vec::new();
+    let mut second_start = None;
+    while p.next_block(&mut block, &mut events) {
+        if second_start.is_none()
+            && let Some(Event::Segment(s)) = events
+                .iter()
+                .find(|e| matches!(e, Event::Segment(s) if s.source == 2))
+        {
+            second_start = Some(s.ring_frame);
+        }
+        out.extend_from_slice(&block);
+    }
+    let start = usize::try_from(second_start.unwrap()).unwrap();
+    let second = &out[start * 2..];
+    // Exactly what the item gives when played on its own at 1.5x: nothing leaked in.
+    let mut alone = Pipeline::new(RATE, CH).unwrap();
+    alone.set_speed(1.5);
+    let mut ev = Vec::new();
+    alone.load(item(2, "tone_48k_mono.wav"), &mut ev);
+    let reference = drain(&mut alone, &mut ev);
+    assert_eq!(second.len(), reference.len());
+    assert!(
+        second
+            .iter()
+            .zip(&reference)
+            .all(|(a, b)| (a - b).abs() < 1e-6)
     );
 }

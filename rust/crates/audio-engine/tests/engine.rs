@@ -326,3 +326,102 @@ fn plays_through_with_a_ring_smaller_than_the_item() {
     assert_eq!(s.underruns, 0, "the decode thread kept up");
     assert!(audio[2 * 480..].iter().filter(|x| x.abs() < 1e-3).count() < 2 * 480);
 }
+
+/// Speed set before anything plays (a podcast's default speed) applies from the start.
+#[test]
+fn speed_set_before_playback_starts_at_the_beginning() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle(); // the ring fills at 1.0x
+    e.set_speed(1.5);
+    settle();
+    e.play();
+    render_realtime(&slot, 200);
+    let ms = e.update().position.unwrap().ms;
+    assert!(
+        ms.abs_diff(300) <= 30,
+        "200 ms at 1.5x from the start = {ms}"
+    );
+}
+
+/// Seeking within the audible item near its end, while the next one is already in the
+/// ring, must not report the next one as started.
+#[test]
+fn seek_back_near_the_end_reports_no_false_start() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_48k_mono.wav")); // 0.5 s; the next one decodes into the ring too
+    e.queue_next(item(2, "tone_48k_mono.wav"));
+    settle();
+    e.play();
+    render_realtime(&slot, 300);
+    e.update();
+    assert_eq!(e.take_events(), [EngineEvent::Started(1)]);
+    e.seek(100);
+    render_realtime(&slot, 100);
+    e.update();
+    assert_eq!(
+        e.take_events(),
+        [],
+        "no Started(2): it was discarded unheard"
+    );
+    let ms = e.update().position.unwrap().ms;
+    assert!((150..=230).contains(&ms), "{ms}");
+}
+
+/// An item's end that played before a load (without an update in between) is still
+/// reported.
+#[test]
+fn an_end_heard_before_a_load_is_not_lost() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_48k_mono.wav"));
+    settle();
+    e.play();
+    render_realtime(&slot, 600); // past its end, no update yet
+    e.load(item(2, "tone_48k_mono.wav"));
+    settle();
+    render_realtime(&slot, 50);
+    e.update();
+    let events = e.take_events();
+    assert!(events.contains(&EngineEvent::Ended(1)), "{events:?}");
+}
+
+/// A queued item that fails to start is reported after the current one ends, not seconds
+/// before (the decode thread runs ahead).
+#[test]
+fn failures_come_in_time_order() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_48k_mono.wav"));
+    e.queue_next(Item {
+        id: 2,
+        decoder: Box::new(Failing),
+        start_ms: 0,
+    });
+    settle();
+    e.play();
+    render_realtime(&slot, 200);
+    e.update();
+    assert_eq!(
+        e.take_events(),
+        [EngineEvent::Started(1)],
+        "Failed(2) not yet"
+    );
+    render_realtime(&slot, 400);
+    wait_for(&mut e, State::Ended);
+    let events = e.take_events();
+    assert!(
+        matches!(
+            &events[..],
+            [EngineEvent::Ended(1), EngineEvent::Failed { id: 2, .. }]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn reported_speed_is_the_clamped_one() {
+    let (mut e, _slot) = engine();
+    e.set_speed(5.0);
+    assert!((e.update().speed - 3.0).abs() < f32::EPSILON);
+    e.set_speed(f32::NAN);
+    assert!((e.update().speed - 1.0).abs() < f32::EPSILON);
+}

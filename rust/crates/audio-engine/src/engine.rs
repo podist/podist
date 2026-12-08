@@ -15,7 +15,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::clock::{Clock, Position, Segment, SourceId};
-use crate::pipeline::{Event, Item, Pipeline};
+use crate::pipeline::{Event, Item, Pipeline, clamp_speed};
 use crate::render::{Feeder, RingEnds, Timeline, Transport, channel};
 use crate::sink::{Sink, SinkConfig, SinkError, SinkInfo};
 
@@ -86,10 +86,8 @@ enum Command {
         id: Option<SourceId>,
         ms: u64,
     },
-    SetSpeed {
-        speed: f32,
-        from: Option<Position>,
-    },
+    /// Applied from the first unheard frame (where the flush starts discarding).
+    SetSpeed(f32),
     Shutdown,
 }
 
@@ -99,7 +97,8 @@ struct Published {
     clock: Clock,
     /// Items fully decoded: (id, ring frame just after their last frame), in order.
     ends: VecDeque<(SourceId, u64)>,
-    failures: Vec<(SourceId, String)>,
+    /// Items that failed: (ring frame where their audio stops, id, error).
+    failures: Vec<(u64, SourceId, String)>,
     /// Whether the pipeline has an item playing or queued.
     active: bool,
     /// Generation of the last load the decode thread has processed. Until it matches the
@@ -229,9 +228,8 @@ impl Engine {
     /// Changes speed (0.5–3.0x, pitch preserved). Takes effect at once: buffered audio is
     /// replaced from the current position at the new speed.
     pub fn set_speed(&mut self, speed: f32) {
-        let from = self.update().position;
-        self.speed = speed;
-        self.send(Command::SetSpeed { speed, from });
+        self.speed = clamp_speed(speed);
+        self.send(Command::SetSpeed(speed));
     }
 
     /// Current status; also collects events for [`Engine::take_events`]. Call regularly
@@ -245,14 +243,21 @@ impl Engine {
         let mut published = lock(&self.published);
         let position = audible.and_then(|f| published.clock.position(f));
 
-        for (id, error) in published.failures.drain(..) {
-            self.events.push(EngineEvent::Failed { id, error });
+        // Everything that became audible since the last update, in time order: items starting
+        // (a segment of a new source), ending (their last frame heard) and failing (all their
+        // audio heard). Several can happen between two updates.
+        let mut timed: Vec<(u64, EngineEvent)> = Vec::new();
+        // A failure is due once everything before it has been heard.
+        let first_unheard = audible.map_or(0, |a| a + 1);
+        let failures = std::mem::take(&mut published.failures);
+        for (frame, id, error) in failures {
+            if frame <= first_unheard {
+                timed.push((frame, EngineEvent::Failed { id, error }));
+            } else {
+                published.failures.push((frame, id, error));
+            }
         }
         if let Some(audible) = audible {
-            // Everything that became audible since the last update, in time order: items
-            // starting (a segment of a new source) and ending (their last frame heard). An
-            // item can start and end between two updates; both events still appear.
-            let mut timed: Vec<(u64, EngineEvent)> = Vec::new();
             let mut source = self.last_source;
             for seg in published.clock.segments() {
                 if seg.ring_frame > audible {
@@ -260,9 +265,7 @@ impl Engine {
                 }
                 if source != Some(seg.source) {
                     source = Some(seg.source);
-                    let new = self.last_audible.is_none_or(|last| seg.ring_frame > last)
-                        || self.last_source != Some(seg.source);
-                    if new {
+                    if self.last_audible.is_none_or(|last| seg.ring_frame > last) {
                         timed.push((seg.ring_frame, EngineEvent::Started(seg.source)));
                     }
                 }
@@ -274,12 +277,12 @@ impl Engine {
                 published.ends.pop_front();
                 timed.push((end.saturating_sub(1), EngineEvent::Ended(id)));
             }
-            timed.sort_by_key(|(frame, _)| *frame);
-            self.events.extend(timed.into_iter().map(|(_, e)| e));
             self.last_source = position.map(|p| p.source).or(source);
             self.last_audible = Some(audible);
             published.clock.prune(audible);
         }
+        timed.sort_by_key(|(frame, _)| *frame);
+        self.events.extend(timed.into_iter().map(|(_, e)| e));
 
         let caught_up = published.load_gen == self.load_gen;
         let state = if self.load_gen == 0 {
@@ -359,32 +362,39 @@ fn decode_loop(
             Ok(command) => {
                 let discard = matches!(
                     command,
-                    Command::Load(..) | Command::Seek { .. } | Command::SetSpeed { .. }
+                    Command::Load(..) | Command::Seek { .. } | Command::SetSpeed(_)
                 );
+                let mut resume = None;
                 if discard {
-                    flush(&mut feeder);
+                    let from = flush(&mut feeder);
                     skipped += ((pending.len() - offset) / channels) as u64;
                     pending.clear();
                     offset = 0;
-                    // Items whose ends were decoded but not yet heard: those ends are gone.
-                    lock(published).ends.clear();
+                    // Nothing from `from` on was heard: forget its segments, ends and
+                    // failures. Where it would have been is where a speed change resumes.
+                    let mut p = lock(published);
+                    resume = p.clock.position(from);
+                    p.clock.truncate(from);
+                    p.ends.retain(|&(_, end)| end <= from);
+                    p.failures.retain(|&(frame, ..)| frame <= from);
                 }
+                let mut load_gen = None;
                 match command {
                     Command::Load(item, generation) => {
                         pipeline.load(item, &mut events);
-                        lock(published).load_gen = generation;
+                        load_gen = Some(generation);
                     }
                     Command::QueueNext(item) => pipeline.queue_next(item),
                     Command::Seek { id, ms } => pipeline.seek(id, ms, &mut events),
-                    Command::SetSpeed { speed, from } => {
+                    Command::SetSpeed(speed) => {
                         pipeline.set_speed(speed);
-                        if let Some(pos) = from {
+                        if let Some(pos) = resume {
                             pipeline.seek(Some(pos.source), pos.ms, &mut events);
                         }
                     }
                     Command::Shutdown => return,
                 }
-                publish(published, &mut events, &pipeline, skipped);
+                publish(published, &mut events, &pipeline, skipped, load_gen);
                 continue;
             }
             Err(TryRecvError::Empty) => {}
@@ -395,7 +405,7 @@ fn decode_loop(
         } else if pipeline.is_active() {
             pipeline.next_block(&mut pending, &mut events);
             offset = 0;
-            publish(published, &mut events, &pipeline, skipped);
+            publish(published, &mut events, &pipeline, skipped, None);
         }
     }
 }
@@ -404,16 +414,24 @@ fn decode_loop(
 /// callback; past this, the device is stalled and waiting longer would hang the engine.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Has the renderer discard everything pushed so far, and waits for it (bounded).
-fn flush(feeder: &mut Feeder) {
+/// Has the renderer discard everything pushed so far, waits for it (bounded), and returns
+/// the first ring frame that won't be heard.
+fn flush(feeder: &mut Feeder) -> u64 {
+    let unheard = feeder.written_frames() - feeder.buffered_frames() as u64;
     if feeder.buffered_frames() == 0 {
-        return; // nothing to discard
+        return unheard; // nothing to discard
     }
     let seq = feeder.request_flush();
     let start = std::time::Instant::now();
-    while !feeder.flush_done(seq) && start.elapsed() < FLUSH_TIMEOUT {
+    while !feeder.flush_done(seq) {
+        if start.elapsed() >= FLUSH_TIMEOUT {
+            // Stalled device: it will discard these frames when it resumes (and only these:
+            // audio pushed from now on is kept). Until then nothing more is heard.
+            return feeder.written_frames() - feeder.buffered_frames() as u64;
+        }
         thread::sleep(Duration::from_millis(1));
     }
+    feeder.discarded_from()
 }
 
 fn publish(
@@ -421,8 +439,14 @@ fn publish(
     events: &mut Vec<Event>,
     pipeline: &Pipeline,
     skipped: u64,
+    load_gen: Option<u64>,
 ) {
     let mut p = lock(published);
+    // Under the same lock as `active`, so `update` never sees the new generation with the
+    // previous item's state.
+    if let Some(generation) = load_gen {
+        p.load_gen = generation;
+    }
     for event in events.drain(..) {
         match event {
             Event::Segment(s) => {
@@ -432,7 +456,11 @@ fn publish(
                 });
             }
             Event::ItemEnded { id, end_frame } => p.ends.push_back((id, end_frame - skipped)),
-            Event::ItemFailed { id, error } => p.failures.push((id, error)),
+            Event::ItemFailed {
+                id,
+                error,
+                at_frame,
+            } => p.failures.push((at_frame - skipped, id, error)),
         }
     }
     p.active = pipeline.is_active();

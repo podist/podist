@@ -11,6 +11,7 @@
 //! written-frame count): where each clock segment starts, where each item's audio ends, and
 //! failures. The engine's decode thread drives it; tests drive it directly.
 
+use std::collections::VecDeque;
 use std::num::{NonZeroU16, NonZeroU32};
 
 use wsola::TimeStretch;
@@ -22,6 +23,20 @@ use crate::resample::{Resampler, remap_channels};
 /// Speeds outside this range are clamped (02: 0.5–3.0x).
 pub const MIN_SPEED: f32 = 0.5;
 pub const MAX_SPEED: f32 = 3.0;
+
+/// Ended items kept seekable: with items shorter than the ring, the audible one can be
+/// several items back.
+const HISTORY: usize = 4;
+
+/// The speed actually used for `speed`: clamped to 0.5–3.0x; non-finite means 1.0.
+#[must_use]
+pub fn clamp_speed(speed: f32) -> f32 {
+    if speed.is_finite() {
+        speed.clamp(MIN_SPEED, MAX_SPEED)
+    } else {
+        1.0
+    }
+}
 
 /// Something to play.
 pub struct Item {
@@ -46,8 +61,13 @@ pub enum Event {
     Segment(Segment),
     /// The item's audio ends just before output frame `end_frame`: it decoded to its end.
     ItemEnded { id: SourceId, end_frame: u64 },
-    /// The item stopped with an error before its end (02: a short read is not an ending).
-    ItemFailed { id: SourceId, error: String },
+    /// The item stopped with an error before its end (02: a short read is not an ending),
+    /// at output frame `at_frame`.
+    ItemFailed {
+        id: SourceId,
+        error: String,
+        at_frame: u64,
+    },
 }
 
 struct Active {
@@ -64,10 +84,13 @@ pub struct Pipeline {
     channels: u16,
     speed: f32,
     current: Option<Active>,
+    /// Queued by the caller (`queue_next`).
     next: Option<Item>,
-    /// The item that ended most recently. Its audio may still be in the ring (the engine
-    /// decodes ahead), so a seek can still target it.
-    previous: Option<Active>,
+    /// Items rewound by a seek into an earlier item; they play before `next`.
+    rewound: VecDeque<Item>,
+    /// Items that ended recently, oldest first. Their audio may still be in the ring (the
+    /// engine decodes ahead), so a seek can still target them.
+    history: VecDeque<Active>,
     stretch: TimeStretch,
     produced: u64,
     decoded: Vec<f32>,
@@ -99,7 +122,8 @@ impl Pipeline {
             speed: 1.0,
             current: None,
             next: None,
-            previous: None,
+            rewound: VecDeque::new(),
+            history: VecDeque::new(),
             stretch,
             produced: 0,
             decoded: Vec::new(),
@@ -124,12 +148,14 @@ impl Pipeline {
     pub fn load(&mut self, item: Item, events: &mut Vec<Event>) {
         self.current = None;
         self.next = None;
-        self.previous = None;
+        self.rewound.clear();
+        self.history.clear();
         self.stretch.reset();
         self.activate(item, events);
     }
 
-    /// Plays `item` right after the current one ends, gaplessly. Replaces a queued item.
+    /// Plays `item` after the current one (and any items rewound by a seek), gaplessly.
+    /// Replaces an item queued earlier.
     pub fn queue_next(&mut self, item: Item) {
         self.next = Some(item);
     }
@@ -137,34 +163,55 @@ impl Pipeline {
     /// Whether an item is playing or queued.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        self.current.is_some() || self.next.is_some()
+        self.current.is_some() || self.next.is_some() || !self.rewound.is_empty()
+    }
+
+    fn take_queued(&mut self) -> Option<Item> {
+        self.rewound.pop_front().or_else(|| self.next.take())
+    }
+
+    fn remember(&mut self, active: Active) {
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(active);
+    }
+
+    /// Puts an item that played (or started) back at the front of the queue, at its start.
+    fn rewind(&mut self, mut active: Active, events: &mut Vec<Event>) {
+        match active.decoder.seek(active.start_ms) {
+            Ok(_) => self.rewound.push_front(Item {
+                id: active.id,
+                decoder: active.decoder,
+                start_ms: active.start_ms,
+            }),
+            Err(e) => events.push(Event::ItemFailed {
+                id: active.id,
+                error: e.to_string(),
+                at_frame: self.produced,
+            }),
+        }
     }
 
     /// Moves item `id` to `ms` (`None`: the current item). The caller must discard output
-    /// it hasn't played yet. If `id` is the item that just ended (still audible while the
-    /// next one decodes ahead), it becomes current again and the next one goes back in the
-    /// queue, rewound to its start.
+    /// it hasn't played yet. If `id` is an item that already ended (still audible while
+    /// later ones decode ahead), it becomes current again and the items after it go back to
+    /// the front of the queue, rewound to their starts. An `id` that matches nothing does
+    /// nothing.
     pub fn seek(&mut self, id: Option<SourceId>, ms: u64, events: &mut Vec<Event>) {
-        let wants_previous = id.is_some()
-            && self.current.as_ref().map(|a| a.id) != id
-            && self.previous.as_ref().map(|a| a.id) == id;
-        if wants_previous {
-            if let Some(mut cur) = self.current.take() {
-                match cur.decoder.seek(cur.start_ms) {
-                    Ok(_) => {
-                        self.next = Some(Item {
-                            id: cur.id,
-                            decoder: cur.decoder,
-                            start_ms: cur.start_ms,
-                        });
-                    }
-                    Err(e) => events.push(Event::ItemFailed {
-                        id: cur.id,
-                        error: e.to_string(),
-                    }),
-                }
+        if let Some(id) = id
+            && self.current.as_ref().map(|a| a.id) != Some(id)
+        {
+            let Some(at) = self.history.iter().position(|a| a.id == id) else {
+                return;
+            };
+            let mut later: Vec<Active> = self.history.drain(at + 1..).collect();
+            let target = self.history.pop_back();
+            later.extend(self.current.take());
+            for active in later.into_iter().rev() {
+                self.rewind(active, events);
             }
-            self.current = self.previous.take();
+            self.current = target;
         }
         let Some(active) = &mut self.current else {
             return;
@@ -184,11 +231,7 @@ impl Pipeline {
     /// audible at once, the caller discards unplayed output and seeks to the audible
     /// position.
     pub fn set_speed(&mut self, speed: f32) {
-        let speed = if speed.is_finite() {
-            speed.clamp(MIN_SPEED, MAX_SPEED)
-        } else {
-            1.0
-        };
+        let speed = clamp_speed(speed);
         self.speed = speed;
         self.stretch.reset();
         self.stretch.set_tempo(speed);
@@ -200,7 +243,7 @@ impl Pipeline {
         out.clear();
         loop {
             if self.current.is_none() {
-                match self.next.take() {
+                match self.take_queued() {
                     Some(item) => self.activate(item, events),
                     None => return false,
                 }
@@ -220,10 +263,12 @@ impl Pipeline {
                         id,
                         end_frame: self.produced,
                     });
-                    self.previous = self.current.take();
+                    if let Some(ended) = self.current.take() {
+                        self.remember(ended);
+                    }
                     // Start the queued item now, so that after an ItemEnded event the next
                     // item is current and `queue_next` lines up the one after it.
-                    if let Some(item) = self.next.take() {
+                    if let Some(item) = self.take_queued() {
                         self.activate(item, events);
                     }
                     if flushed {
@@ -247,6 +292,7 @@ impl Pipeline {
                     events.push(Event::ItemFailed {
                         id,
                         error: e.to_string(),
+                        at_frame: self.produced,
                     });
                     return;
                 }
@@ -261,6 +307,7 @@ impl Pipeline {
                 events.push(Event::ItemFailed {
                     id,
                     error: e.to_string(),
+                    at_frame: self.produced,
                 });
                 return;
             }
@@ -290,7 +337,12 @@ impl Pipeline {
             events.push(Event::ItemFailed {
                 id: active.id,
                 error,
+                at_frame: self.produced,
             });
+            // The stretcher may hold the failed item's audio; the next item starts clean.
+            self.stretch.reset();
+            self.resampled.clear();
+            self.remember(active);
         }
     }
 
