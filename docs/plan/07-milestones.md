@@ -23,12 +23,13 @@ Tick boxes as tasks land. Each milestone ends with its acceptance check passing.
 Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local F-Droid build succeeds.
 
 ## M1 — Engine on desktop (R1, R2, R10)
-- [ ] `Sink` trait + cpal sink; ring buffer; decode thread; control thread
+- [x] `Sink` trait + cpal sink; ring buffer; decode thread; control thread (control runs on the
+      caller's thread via `Engine` until route-change handling needs its own thread, M2)
 - [x] symphonia decode of MP3/AAC/M4A/OGG; resample to sink rate
 - [x] Position clock with segment map; pause/seek ramps
 - [x] Gapless file-to-file transition; wsola speed with 1.0x bypass
 - [ ] Quick listen to wsola on speech at 1.5x and 2.0x; if clearly poor, pull O6 forward
-- [ ] `cli play` with keys for pause, seek, speed, next
+- [x] `cli play` with keys for pause, seek, speed, next (local files; URLs come with streaming, M5)
 Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
 
 ## M2 — Engine on Android + background playback (R3, R4, R6, R13)

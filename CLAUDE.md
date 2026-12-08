@@ -119,7 +119,7 @@ docs/plan/                   this plan
 
 ## Commands (wired up in M0)
 - `cargo test --workspace`
-- `cargo run -p podist-cli -- play <path-or-url> [--speed 1.4]`
+- `cargo run -p podist-cli -- play <file>... [--speed 1.4]` (keys: space, ←/→, [/], n, q; URLs from M5)
 - `cargo run -p podist-cli -- import <feed-url>`
 - `cargo run -p podist-cli -- silences <file>` (smart-skip tuning, see 10)
 - `./gradlew :app:installDebug` from `android/` (Gradle invokes cargo-ndk and uniffi-bindgen;
