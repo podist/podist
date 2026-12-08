@@ -7,7 +7,8 @@
 //! - The session ID is allocated on the first open and reused on every reopen, so audio
 //!   effects (system EQ, R3) stay attached.
 //! - An AAudio stream isn't `Send`, so it lives on its own thread while it runs.
-//! - Presented frames come from AAudio's own timestamp, read in the callback.
+//! - Presented frames come from AAudio's own timestamp, sampled every 100 ms by the stream's
+//!   owner thread (not the callback) and extrapolated to now.
 //! - A disconnect (route change) is flagged for the engine, which reopens on a normal thread.
 
 #[cfg(target_os = "android")]

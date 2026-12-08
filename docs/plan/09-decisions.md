@@ -50,12 +50,12 @@
   runs in the renderer after the ring; seeks discard the ring via a handshake started by the
   decode thread; position comes from per-callback checkpoints (device frames → ring frames),
   not from a latency estimate.
+- **D33 Speed changes apply at once** by discarding buffered audio and refilling from the
+  audible position at the new speed (10 ms fade), instead of a 50 ms glide.
 - **D34 Sink lifecycle: `open` reports the format, `start(renderer)` runs it.** AAudio opens a
   probe stream in `open` (format, session ID) and the real one in `start`; a mismatch is
   `SinkError::FormatChanged`. Dead streams are reported by `Sink::is_disconnected` and reopened
   by the engine, never from the callback.
-- **D33 Speed changes apply at once** by discarding buffered audio and refilling from the
-  audible position at the new speed (10 ms fade), instead of a 50 ms glide.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update

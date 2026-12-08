@@ -4,7 +4,7 @@
 use std::num::NonZeroI32;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -20,6 +20,9 @@ use ndk::audio::{
 /// How often the stream's owner thread samples AAudio's timestamp (outside the callback:
 /// `AAudioStream_getTimestamp` can take locks on the legacy path).
 const TIMESTAMP_EVERY: Duration = Duration::from_millis(100);
+
+/// `Shared::origin` before the first timestamp sample.
+const NO_SAMPLE: i64 = i64::MIN;
 
 fn backend(e: impl std::fmt::Display) -> SinkError {
     SinkError::Backend(e.to_string())
@@ -54,9 +57,11 @@ fn close(stream: AudioStream) {
 struct Shared {
     /// Frames handed to the device so far (the callback counts them).
     rendered: AtomicU64,
-    /// Latest timestamp sample: presented frame, and when (ns since `epoch`).
-    sampled_frame: AtomicU64,
-    sampled_at: AtomicU64,
+    /// The latest timestamp sample as one value, so a reader can't mix two samples: the frame
+    /// position extrapolated back to `epoch` (can be negative). `NO_SAMPLE` until the first.
+    origin: AtomicI64,
+    /// The highest value `presented_frames` has returned: it never goes backwards.
+    reported: AtomicU64,
     /// Any error callback: the stream is dead and must be reopened.
     dead: AtomicBool,
     /// 0 until the first stream allocates one; then reused.
@@ -219,25 +224,19 @@ fn own_stream(
     };
     let _ = ready.send(Ok(()));
     // Until stop is requested (or the sink is gone).
+    let rate = i128::from(info.sample_rate);
     while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(TIMESTAMP_EVERY) {
-        {
-            {
-                if let Ok(ts) = stream.timestamp(Clockid::Monotonic)
-                    && let Ok(frame) = u64::try_from(ts.frame_position)
-                {
-                    // Re-express "frame F was presented at monotonic time T" against our
-                    // own clock, so `presented_frames` can extrapolate to now.
-                    let age = Duration::from_nanos(
-                        u64::try_from(monotonic_ns() - ts.time_nanoseconds).unwrap_or(0),
-                    );
-                    let at = epoch.elapsed().saturating_sub(age);
-                    shared.sampled_frame.store(frame, Ordering::Release);
-                    shared.sampled_at.store(
-                        u64::try_from(at.as_nanos()).unwrap_or(u64::MAX),
-                        Ordering::Release,
-                    );
-                }
-            }
+        if let Ok(ts) = stream.timestamp(Clockid::Monotonic) {
+            // "Frame F is presented at monotonic time T" (T can be in the future), expressed
+            // as the frame that would be at `epoch`: F - (T - epoch) × rate. Signed throughout.
+            let now_since_epoch = i128::try_from(epoch.elapsed().as_nanos()).unwrap_or(i128::MAX);
+            let t_since_epoch =
+                now_since_epoch + i128::from(ts.time_nanoseconds) - i128::from(monotonic_ns());
+            let origin = i128::from(ts.frame_position) - t_since_epoch * rate / 1_000_000_000;
+            shared.origin.store(
+                i64::try_from(origin).unwrap_or(NO_SAMPLE),
+                Ordering::Release,
+            );
         }
     }
     let _ = stream.request_stop();
@@ -246,12 +245,17 @@ fn own_stream(
 
 impl Sink for AAudioSink {
     fn open(&mut self, config: SinkConfig) -> Result<SinkInfo, SinkError> {
+        // A running (possibly dead) stream would hold the device while the probe opens.
+        self.stop()?;
         if let Some(id) = config.session_id {
             self.shared.session_id.store(id, Ordering::Release);
         }
         // Open a probe stream to learn the device format (and allocate the session), then
         // close it; `start` opens the real one with the callback (D34).
+        // The probe gets a (never-called) data callback too, so AAudio routes it the same way
+        // as the real stream (low-latency paths are only granted to callback streams).
         let stream = Self::builder(config, self.session())?
+            .data_callback(Box::new(|_, _, _| AudioCallbackResult::Stop))
             .open_stream()
             .map_err(backend)?;
         let info = Self::info_of(&stream);
@@ -268,13 +272,9 @@ impl Sink for AAudioSink {
     fn start(&mut self, render: Box<dyn RenderFn>) -> Result<(), SinkError> {
         let info = self.info.ok_or_else(|| backend("start before open"))?;
         self.stop()?;
-        for counter in [
-            &self.shared.rendered,
-            &self.shared.sampled_frame,
-            &self.shared.sampled_at,
-        ] {
-            counter.store(0, Ordering::Release);
-        }
+        self.shared.rendered.store(0, Ordering::Release);
+        self.shared.reported.store(0, Ordering::Release);
+        self.shared.origin.store(NO_SAMPLE, Ordering::Release);
         self.shared.dead.store(false, Ordering::Release);
         let shared = Arc::clone(&self.shared);
         let config = self.config;
@@ -316,19 +316,23 @@ impl Sink for AAudioSink {
         Ok(())
     }
 
-    /// The latest timestamp sample extrapolated to now, never past what was rendered.
+    /// The latest timestamp sample extrapolated to now, within what was rendered, never
+    /// lower than a value returned before. 0 until AAudio gives a first timestamp (it may
+    /// refuse for the first few hundred ms): better late than ahead.
     fn presented_frames(&self) -> Option<(u64, Instant)> {
         let running = self.running.as_ref()?;
-        let frame = self.shared.sampled_frame.load(Ordering::Acquire);
-        let at = Duration::from_nanos(self.shared.sampled_at.load(Ordering::Acquire));
-        let rendered = self.shared.rendered.load(Ordering::Acquire);
         let now = running.epoch.elapsed();
-        let since = now.saturating_sub(at);
-        let ahead = since.as_nanos() * u128::from(running.rate) / 1_000_000_000;
-        let presented = frame
-            .saturating_add(u64::try_from(ahead).unwrap_or(u64::MAX))
-            .min(rendered);
-        Some((presented, running.epoch + now))
+        let origin = self.shared.origin.load(Ordering::Acquire);
+        let estimate = if origin == NO_SAMPLE {
+            0
+        } else {
+            let since = i128::try_from(now.as_nanos()).unwrap_or(i128::MAX);
+            let frame = i128::from(origin) + since * i128::from(running.rate) / 1_000_000_000;
+            u64::try_from(frame.max(0)).unwrap_or(u64::MAX)
+        };
+        let capped = estimate.min(self.shared.rendered.load(Ordering::Acquire));
+        let previous = self.shared.reported.fetch_max(capped, Ordering::AcqRel);
+        Some((previous.max(capped), running.epoch + now))
     }
 
     fn session_id(&self) -> Option<i32> {
