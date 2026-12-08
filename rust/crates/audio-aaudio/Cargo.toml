@@ -1,0 +1,12 @@
+[package]
+name = "audio-aaudio"
+description = "AAudio Sink for audio-engine (Android)"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

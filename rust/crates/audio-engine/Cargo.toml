@@ -1,0 +1,12 @@
+[package]
+name = "audio-engine"
+description = "Audio pipeline: decode, resample, time-stretch, ring buffer, Sink trait"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

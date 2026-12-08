@@ -1,0 +1,12 @@
+[package]
+name = "audio-cpal"
+description = "cpal Sink for audio-engine (desktop)"
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
