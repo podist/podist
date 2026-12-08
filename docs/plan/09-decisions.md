@@ -95,7 +95,7 @@ this table if a later version is taken.
 ## Open (decide at the listed milestone)
 | ID | Question | Options | Decide by |
 |----|----------|---------|-----------|
-| O6 | Time-stretch engine | wsola / Signalsmith Stretch (`signalsmith-stretch`, `ssstretch`) | M6 (earlier if the M1 listen fails) |
+| O6 | Time-stretch engine | wsola / Signalsmith Stretch (`signalsmith-stretch`, `ssstretch`) | M6 (M1 listen passed: speech clear at 2.0x) |
 | O7 | Font and default accent | Selawik / alternative; magenta / other | M7 |
 | O8 | Wake lock during playback | none / partial wake lock | M2 |
 | O9 | Large-button custom notification | system media controls only / custom layout (spike S1) | M2 |
@@ -123,3 +123,4 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — note — M0 build checks: same-host builds are byte-identical (two clean clones, `.so` and unsigned APK); F-Droid build and scanner pass and the APK runs; 64-bit libraries are 16 KB-aligned, so no JNA workaround is needed. macOS and Linux builds differ in every crate with a build script or proc-macro dependency (host-dependent Cargo metadata hashes), which raises O16.
 - 2026-12-08 — D32 — fade after the ring, flush handshake, checkpoint timeline — a fade before the ring (as 02 first had it) would delay pause and seek by the 2–4 s buffer; a latency estimate (rendered − presented) misreports position right after a seek (discarded frames) and while paused (silence in flight).
 - 2026-12-08 — D33 — speed change = flush + refill at the new speed — a glide on audio already in the ring would only be heard after the 2–4 s buffer; the refill is immediate with the standard 10 ms fade.
+- 2026-12-08 — O6/D33 — M1 listening check: wsola speech clear enough at 2.0x, so O6 stays for the M6 review; instant speed changes (D33) confirmed by ear.
