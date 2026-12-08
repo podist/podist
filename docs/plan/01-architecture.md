@@ -30,6 +30,9 @@
 | ffi | GPL-3.0-or-later | core, audio-aaudio (android), audio-cpal (host), uniffi, jni (init shim only) | — |
 | cli | GPL-3.0-or-later | core, audio-cpal | ffi |
 
+- Package names: `core`, `ffi` and `cli` live in `crates/core` etc. but are packaged as
+  `podist-core`, `podist-ffi`, `podist-cli` (D28). The audio crates keep their names.
+- Dependencies are added when code first uses them, not ahead of time (cargo warns on unused ones).
 - Each MIT crate has its own LICENSE file; the root LICENSE is GPL-3.0-or-later.
 - Every source file starts with `// SPDX-License-Identifier: MIT` or `GPL-3.0-or-later`.
 - `deny.toml`: allow MIT, Apache-2.0, BSD-2/3, MPL-2.0, ISC, Zlib, Unicode for all crates;
@@ -121,7 +124,7 @@ and a `kind` (Network, NotAFeed, Unsupported, Storage, Internal).
 ## Android init shim (the one JNI exception)
 UniFFI loads the library through JNA, which does not call `JNI_OnLoad`, so Rust never
 receives the JavaVM or Context. `rustls-platform-verifier` needs both.
-- Kotlin: `System.loadLibrary("ffi")` then `NativeInit.init(applicationContext)` in
+- Kotlin: `System.loadLibrary("podist_ffi")` then `NativeInit.init(applicationContext)` in
   `Application.onCreate`, before `App.new`.
 - Rust: `JNI_OnLoad` stores the JavaVM; the `init` JNI function initialises the verifier.
 

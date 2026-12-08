@@ -63,7 +63,7 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 ## Speed (R10)
 - `wsola` crate, range 0.5–3.0x, step 0.1. Exactly 1.0x bypasses the stretcher (R1).
 - Ratio changes glide over ~50 ms; push a new clock segment at the change point.
-- `wsola` is young (0.1.0, single release, MIT, pure Rust, depends only on `thiserror`), so
+- `wsola` is young (0.3.0 at M0, MIT, pure Rust, developed inside another podcast app's repo), so
   M1 includes a quick speech listening check rather than waiting for M6.
 - Fallback if speech quality isn't good enough: Signalsmith Stretch via `signalsmith-stretch`
   or `ssstretch` (C++ build). Decided in M6 (O6).

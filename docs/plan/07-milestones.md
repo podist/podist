@@ -4,9 +4,9 @@ Tick boxes as tasks land. Each milestone ends with its acceptance check passing.
 
 ## M0 — Skeleton
 - [ ] Repo `github.com/podist/podist`, applicationId `io.github.podist.app`
-- [ ] Cargo workspace with all crates from 01 (empty APIs compile)
-- [ ] Root LICENSE (GPL-3.0-or-later), MIT LICENSE in each audio crate, SPDX headers
-- [ ] `rust-toolchain.toml`, `--locked` builds, `deny.toml` + `cargo deny` in CI
+- [x] Cargo workspace with all crates from 01 (empty APIs compile)
+- [x] Root LICENSE (GPL-3.0-or-later), MIT LICENSE in each audio crate, SPDX headers
+- [x] `rust-toolchain.toml`, `--locked` builds, `deny.toml` + `cargo deny` in CI
 - [ ] Gradle builds Rust for arm64-v8a, armeabi-v7a, x86_64 (cargo-ndk); bindings generated at build
 - [ ] UniFFI wired: `App::new` + `version()` callable from Kotlin
 - [ ] Android init shim + rustls-platform-verifier; an HTTPS request works on device
@@ -18,7 +18,7 @@ Tick boxes as tasks land. Each milestone ends with its acceptance check passing.
       scanner passes with JNA and the rustls-platform-verifier Maven repo (01)
 - [ ] Two clean builds produce identical `.so` files (path remapping, pinned NDK, strip)
 - [ ] JNA native lib 16 KB page alignment checked; workaround recorded in 09 if needed
-- [ ] Record crate versions in 09
+- [x] Record crate versions in 09
 Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local F-Droid build succeeds.
 
 ## M1 — Engine on desktop (R1, R2, R10)

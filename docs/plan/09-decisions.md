@@ -39,8 +39,33 @@
   `cache.db` (feed metadata, downloads, silences, artwork; rebuildable, never backed up).
 - **D26 Silence analysis reads the download file only**, incrementally behind the frontier.
   No analysis tap on the decode thread; `RangeSource` audio is never analysed.
+- **D28 Package names `podist-core`, `podist-ffi`, `podist-cli`** (directories unchanged).
 - **D27 Metered pacing:** playback-started downloads on metered networks stay 5 min ahead
   of playback instead of fetching the whole file.
+
+## Crate versions (M0 baseline, 2026-12-08)
+Latest stable when M0 started. Each is added to its crate when code first uses it; update
+this table if a later version is taken.
+
+| Crate | Version | Notes |
+|-------|---------|-------|
+| Rust toolchain | 1.100.1 | `rust-toolchain.toml`, edition 2024 |
+| symphonia | 0.6.1 | |
+| rubato | 5.1.0 | |
+| wsola | 0.3.0 | O6 |
+| rtrb | 0.4.1 | |
+| ndk | 0.9.0 | android only |
+| cpal | 0.18.2 | |
+| rusqlite | 0.43.0 | `bundled` |
+| reqwest | 0.13.5 | its `rustls` feature already pulls in rustls-platform-verifier with the aws-lc-rs provider; provider choice (ring vs aws-lc-rs) in M0 step 2 |
+| rustls | 0.23.48 | |
+| rustls-platform-verifier | 0.7.1 | |
+| tokio | 1.54.1 | |
+| thiserror | 2.0.21 | |
+| feed-rs | 3.1.0 | |
+| quick-xml | 0.42.0 | |
+| serde | 1.0.229 | |
+| image | 0.25.10 | |
 
 ## Open (decide at the listed milestone)
 | ID | Question | Options | Decide by |
@@ -64,3 +89,4 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — D26 — removed the decode-thread look-ahead analysis tap — since D23 all streamed audio lands in the `.part` file, so one analysis path covers downloads and streams; multi-minute seeks (the only `RangeSource` case) are place-finding, not ad skipping.
 - 2026-12-08 — D18 — snap at start on a stream waits up to ~3 s for the download to cover `skip_start_s` + 5 s, then snaps; else plain value — the download already starts from byte 0.
 - 2026-12-08 — D27 — metered pacing for playback-started downloads — single-file streaming would otherwise fetch a whole episode on mobile data for a short listen.
+- 2026-12-08 — D28 — app crates packaged as `podist-core`/`podist-ffi`/`podist-cli` — a package named `core` shadows Rust's built-in `core` crate, and a cdylib named `ffi` would produce `libffi.so`, the name of a common system library.
