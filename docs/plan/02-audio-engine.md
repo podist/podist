@@ -91,12 +91,18 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - `Decoder` trait: native format, duration, `next_chunk` (interleaved f32), sample-accurate
   `seek`. After a seek, output before the target is dropped per packet using the packet's own
   timestamps (decoders differ in what they emit right after a reset; Vorbis emits nothing for
-  the first packet).
+  the first packet). Seeking past the end lands at the end.
+- The format comes from the decoder, not the container, and follows the decoded buffers
+  (callers check it after each chunk): an HE-AAC file whose container says 44.1 kHz but whose
+  core runs at 22.05 kHz must never be played at the wrong speed. Duration uses the
+  container's duration in its own time base (MP4 timescales differ from the sample rate).
 - Gapless trim verified: MP3 (LAME/Xing) and FLAC decode to exactly the encoded length. Ogg
   follows its granule positions. AAC in MP4/ADTS keeps its priming (accepted).
-- Errors: a read failure is `Io`, never `Unsupported`, even during probing (symphonia's probe
-  hides read errors; the decoder watches its source to tell them apart). A read failure
-  mid-stream is an error, not an ending. Damaged packets are skipped.
+- Errors: a read failure is `Io`, never `Unsupported` and never the end. symphonia hides read
+  errors while probing and some readers turn them into an ordinary end, so the decoder watches
+  its source's latest read. Damaged packets and container pages are skipped; more than 100 in
+  a row is `Damaged`. A seekable Ogg file with a damaged page fails at open (symphonia scans
+  pages to find the end): `Unsupported`, so the MediaCodec fallback can try it.
 - HE-AAC, Opus, or any symphonia failure → NDK `AMediaCodec` (`ndk` `media` feature) behind
   the same `Decoder` trait. Android only.
 - Probe by content, not file extension or MIME type.
@@ -106,8 +112,10 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   bypass it: samples pass through bit-identical (R1).
 - Startup delay trimmed, tail flushed at end of stream: `n` input frames give exactly
   `round(n × out/in)` output frames, so no silence is added at episode boundaries (R2).
-- Channel mapping: same count copies; mono to every channel; to mono averages; otherwise the
-  first channels are kept.
+- Channel mapping: same count copies; mono to every channel; more channels downmix to stereo
+  per ITU-R BS.775 (centre and rear at -3 dB, LFE dropped, scaled so it can't clip), keeping
+  the centre channel where speech is; to mono averages that stereo.
+- `process`/`finish` return errors instead of silently producing short output.
 
 ## Sources
 - `FileSource`: downloaded episode (preferred).

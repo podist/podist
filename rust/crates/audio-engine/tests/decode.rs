@@ -320,10 +320,102 @@ fn corrupt_packets_are_skipped() {
 }
 
 #[test]
-fn seeking_past_the_end_fails() {
+fn seeking_past_the_end_lands_at_the_end() {
     let mut d = open("tone_44k_stereo.flac");
-    let err = d.seek(60_000).unwrap_err();
-    assert!(err.to_string().starts_with("seek failed: "), "{err}");
+    assert_eq!(d.seek(60_000).unwrap(), 1000);
+    let mut chunk = vec![1.0];
+    assert!(!d.next_chunk(&mut chunk).unwrap(), "then the end");
+    assert!(chunk.is_empty());
+    // And a later seek back works normally.
+    assert_eq!(d.seek(500).unwrap(), 500);
+    assert_eq!(decode_all(&mut d).len() / 2, 22_050);
+}
+
+/// HE-AAC: the container says 44.1 kHz, the AAC core runs at 22.05 kHz with SBR on top.
+/// Whatever symphonia does with it, the reported format must match the samples (otherwise it
+/// plays at the wrong speed), or it must be refused so the MediaCodec fallback takes it.
+#[test]
+fn he_aac_is_never_mislabelled() {
+    match SymphoniaDecoder::open(Box::new(File::open(fixture("he_aac.m4a")).unwrap())) {
+        Ok(mut d) => {
+            let pcm = decode_all(&mut d);
+            let f = d.format();
+            let hz = frequency(&pcm, usize::from(f.channels), 0, f.sample_rate);
+            assert!(
+                (hz - 440.0).abs() < 10.0,
+                "{hz} Hz at the reported {} Hz",
+                f.sample_rate
+            );
+        }
+        Err(e) => assert!(matches!(e, DecodeError::Unsupported(_)), "{e:?}"),
+    }
+}
+
+/// MP4 gives the duration in its own timescale; it must still come out in ms.
+#[test]
+fn m4a_duration_is_known() {
+    let ms = open("tone_44k_stereo.m4a").duration_ms().unwrap();
+    assert!((1000..=1100).contains(&ms), "{ms}");
+}
+
+/// A damaged Ogg page (bad checksum) in a stream is skipped; the rest still plays. (A seekable
+/// file with a damaged page fails at open instead: symphonia scans its pages to find the end.
+/// That is `Unsupported`, which hands the file to the MediaCodec fallback.)
+#[test]
+fn damaged_ogg_page_in_a_stream_is_skipped() {
+    let mut bytes = std::fs::read(fixture("tone_44k_stereo.ogg")).unwrap();
+    // This small file has one big audio page and a short last one: damage the last page's
+    // payload. The big page plays; the damaged one is skipped; it ends without an error.
+    let last_page = bytes.windows(4).rposition(|w| w == b"OggS").unwrap();
+    for b in &mut bytes[last_page + 40..last_page + 60] {
+        *b ^= 0x5A;
+    }
+    let stream = symphonia::core::io::ReadOnlySource::new(Cursor::new(bytes));
+    let mut d = SymphoniaDecoder::open(Box::new(stream)).unwrap();
+    let frames = decode_all(&mut d).len() / 2;
+    assert!((40_000..44_160).contains(&frames), "{frames}");
+}
+
+/// A source that fails with an "unexpected EOF" error (as HTTP readers do when a connection
+/// closes early) is a read error, not the end of the episode (02).
+#[test]
+fn source_eof_error_is_not_the_end() {
+    struct EofAfter(Cursor<Vec<u8>>, u64);
+    impl std::io::Read for EofAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.position() >= self.1 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            let n = buf
+                .len()
+                .min(usize::try_from(self.1 - self.0.position()).unwrap());
+            self.0.read(&mut buf[..n])
+        }
+    }
+    impl std::io::Seek for EofAfter {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(pos)
+        }
+    }
+    impl symphonia::core::io::MediaSource for EofAfter {
+        fn is_seekable(&self) -> bool {
+            false
+        }
+        fn byte_len(&self) -> Option<u64> {
+            None
+        }
+    }
+    let bytes = std::fs::read(fixture("tone_44k_stereo.mp3")).unwrap();
+    let mut d = SymphoniaDecoder::open(Box::new(EofAfter(Cursor::new(bytes), 8_000))).unwrap();
+    let mut chunk = Vec::new();
+    let err = loop {
+        match d.next_chunk(&mut chunk) {
+            Ok(true) => {}
+            Ok(false) => panic!("a failed read must not look like the end"),
+            Err(e) => break e,
+        }
+    };
+    assert!(matches!(err, DecodeError::Io(_)), "{err:?}");
 }
 
 /// An unseekable stream of unknown length (HTTP without Content-Length) has no duration.

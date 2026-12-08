@@ -97,38 +97,64 @@ impl Resampler {
 
     /// Appends the resampled form of `input` (interleaved, whole frames) to `out`. Some
     /// output may be held back until more input or [`Resampler::finish`].
-    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+    ///
+    /// # Errors
+    /// [`ResampleError`] if rubato fails; the stream should be restarted.
+    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) -> Result<(), ResampleError> {
         let ch = self.channels;
         self.in_frames += (input.len() / ch) as u64;
         if self.fft.is_none() {
             out.extend_from_slice(input);
             self.out_frames += (input.len() / ch) as u64;
-            return;
+            return Ok(());
         }
         self.pending.extend_from_slice(input);
         let mut used = 0;
         while (self.pending.len() - used) / ch >= CHUNK {
-            self.run(used, None, out);
+            self.run(used, None, out)?;
             used += CHUNK * ch;
         }
         self.pending.drain(..used);
+        Ok(())
     }
 
     /// End of stream: flushes everything held back, so the total output is exactly
     /// `round(input × out_rate / in_rate)` frames. Then ready for a new stream.
-    pub fn finish(&mut self, out: &mut Vec<f32>) {
-        if self.fft.is_some() {
-            let expected = self.expected_out();
-            let partial = self.pending.len() / self.channels;
-            self.run(0, Some(partial), out);
-            self.pending.clear();
-            // Silence pushes the tail out; stop if the resampler ever stops producing.
-            while self.out_frames < expected && self.run(0, Some(0), out) > 0 {}
-            let excess = self.out_frames.saturating_sub(expected);
-            #[expect(clippy::cast_possible_truncation, reason = "less than one chunk")]
-            out.truncate(out.len() - excess as usize * self.channels);
-        }
+    ///
+    /// # Errors
+    /// [`ResampleError`] if rubato fails or stops producing output before the tail is out.
+    pub fn finish(&mut self, out: &mut Vec<f32>) -> Result<(), ResampleError> {
+        let result = self.flush(out);
         self.reset();
+        result
+    }
+
+    fn flush(&mut self, out: &mut Vec<f32>) -> Result<(), ResampleError> {
+        if self.fft.is_none() {
+            return Ok(());
+        }
+        let expected = self.expected_out();
+        let partial = self.pending.len() / self.channels;
+        self.run(0, Some(partial), out)?;
+        self.pending.clear();
+        // Silence pushes the tail out.
+        while self.out_frames < expected {
+            if self.run(0, Some(0), out)? == 0 {
+                return Err(self.error("no output while flushing"));
+            }
+        }
+        let excess = self.out_frames - expected;
+        #[expect(clippy::cast_possible_truncation, reason = "less than one chunk")]
+        out.truncate(out.len() - excess as usize * self.channels);
+        Ok(())
+    }
+
+    fn error(&self, reason: impl Into<String>) -> ResampleError {
+        ResampleError {
+            from: self.in_rate,
+            to: self.out_rate,
+            reason: reason.into(),
+        }
     }
 
     /// Drops held-back input and state, e.g. after a seek.
@@ -151,39 +177,65 @@ impl Resampler {
     /// One resampler call on `pending[offset..]` (a full chunk, or `partial` frames padded
     /// with silence), appending output after the startup delay is used up. Returns the
     /// frames the resampler produced (before trimming the delay).
-    fn run(&mut self, offset: usize, partial: Option<usize>, out: &mut Vec<f32>) -> usize {
+    fn run(
+        &mut self,
+        offset: usize,
+        partial: Option<usize>,
+        out: &mut Vec<f32>,
+    ) -> Result<usize, ResampleError> {
         let ch = self.channels;
-        let Some(fft) = &mut self.fft else { return 0 };
+        let (from, to) = (self.in_rate, self.out_rate);
+        let fail = |reason: String| ResampleError { from, to, reason };
+        let Some(fft) = &mut self.fft else {
+            return Ok(0);
+        };
         let in_frames = (self.pending.len() - offset) / ch;
         let out_frames_max = self.scratch.len() / ch;
-        // Both sizes are consistent by construction, so these never fail.
-        let (Ok(input), Ok(mut output)) = (
-            InterleavedSlice::new(&self.pending[offset..], ch, in_frames),
-            InterleavedSlice::new_mut(&mut self.scratch, ch, out_frames_max),
-        ) else {
-            return 0;
-        };
+        let input = InterleavedSlice::new(&self.pending[offset..], ch, in_frames)
+            .map_err(|e| fail(e.to_string()))?;
+        let mut output = InterleavedSlice::new_mut(&mut self.scratch, ch, out_frames_max)
+            .map_err(|e| fail(e.to_string()))?;
         let indexing = partial.map(|n| Indexing {
             input_offset: 0,
             output_offset: 0,
             partial_len: Some(n),
             active_channels_mask: None,
         });
-        let Ok((_, written)) = fft.process_into_buffer(&input, &mut output, indexing.as_ref())
-        else {
-            return 0;
-        };
+        let (_, written) = fft
+            .process_into_buffer(&input, &mut output, indexing.as_ref())
+            .map_err(|e| fail(e.to_string()))?;
         let skip = self.delay_left.min(written);
         self.delay_left -= skip;
         out.extend_from_slice(&self.scratch[skip * ch..written * ch]);
         self.out_frames += (written - skip) as u64;
-        written
+        Ok(written)
     }
 }
 
-/// Maps interleaved frames from `in_ch` to `out_ch` channels, appending to `out`:
-/// same count copies; mono goes to every output channel; down to mono averages; otherwise
-/// the first channels are kept and extra output channels are silent.
+/// -3 dB, for folding centre and surround channels into left and right.
+const MINUS_3DB: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+/// Left/right of a frame in symphonia's canonical channel order (front left, front right,
+/// front centre, LFE, rear left, rear right, ...). Stereo passes through; with more
+/// channels, centre and rear are folded in at -3 dB, LFE is dropped (ITU-R BS.775), and the
+/// sum is scaled down so it can't clip. Keeping the centre matters: that's where speech is.
+fn downmix_stereo(frame: &[f32]) -> (f32, f32) {
+    let at = |i: usize| frame.get(i).copied().unwrap_or(0.0);
+    if frame.len() == 2 {
+        return (at(0), at(1));
+    }
+    let (centre, rear_l, rear_r) = (at(2), at(4), at(5));
+    let has_rear = frame.len() > 4;
+    let gain = 1.0 / (1.0 + MINUS_3DB + if has_rear { MINUS_3DB } else { 0.0 });
+    let l = at(0) + MINUS_3DB * centre + MINUS_3DB * rear_l;
+    let r = at(1) + MINUS_3DB * centre + MINUS_3DB * rear_r;
+    (l * gain, r * gain)
+}
+
+/// Maps interleaved frames from `in_ch` to `out_ch` channels, appending to `out`: same count
+/// copies; mono goes to every output channel; more channels are downmixed to stereo keeping
+/// the centre (see [`downmix_stereo`]), then to mono by averaging left and right; extra
+/// output channels beyond stereo are silent.
 ///
 /// # Panics
 /// If either channel count is zero.
@@ -197,11 +249,15 @@ pub fn remap_channels(input: &[f32], in_ch: usize, out_ch: usize, out: &mut Vec<
     for frame in input.chunks_exact(in_ch) {
         if in_ch == 1 {
             out.extend(std::iter::repeat_n(frame[0], out_ch));
-        } else if out_ch == 1 {
-            #[expect(clippy::cast_precision_loss, reason = "channel counts are tiny")]
-            out.push(frame.iter().sum::<f32>() / in_ch as f32);
+            continue;
+        }
+        let (l, r) = downmix_stereo(frame);
+        if out_ch == 1 {
+            out.push(f32::midpoint(l, r));
         } else {
-            out.extend((0..out_ch).map(|c| frame.get(c).copied().unwrap_or(0.0)));
+            out.push(l);
+            out.push(r);
+            out.extend(std::iter::repeat_n(0.0, out_ch - 2));
         }
     }
 }
@@ -235,9 +291,9 @@ mod tests {
     fn resample_all(r: &mut Resampler, input: &[f32], chunk_frames: usize, ch: usize) -> Vec<f32> {
         let mut out = Vec::new();
         for c in input.chunks(chunk_frames * ch) {
-            r.process(c, &mut out);
+            r.process(c, &mut out).unwrap();
         }
-        r.finish(&mut out);
+        r.finish(&mut out).unwrap();
         out
     }
 
@@ -342,10 +398,27 @@ mod tests {
         remap_channels(&[0.2, 0.4, 1.0, 0.0], 2, 1, &mut out);
         assert_eq!(out, [0.3, 0.5]);
         out.clear();
-        remap_channels(&[0.1, 0.2, 0.3, 0.4, 0.5, 0.6], 6, 2, &mut out);
-        assert_eq!(out, [0.1, 0.2], "5.1 keeps front left/right");
-        out.clear();
         remap_channels(&[0.1, 0.2], 2, 4, &mut out);
         assert_eq!(out, [0.1, 0.2, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn surround_downmix_keeps_the_centre_and_drops_lfe() {
+        let mut out = Vec::new();
+        // 5.1 with only the centre (dialogue) channel: it must reach both sides equally.
+        remap_channels(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 6, 2, &mut out);
+        assert!(out[0] > 0.2 && (out[0] - out[1]).abs() < 1e-6, "{out:?}");
+        out.clear();
+        // LFE alone is dropped.
+        remap_channels(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], 6, 2, &mut out);
+        assert_eq!(out, [0.0, 0.0]);
+        out.clear();
+        // Everything at full scale can't clip.
+        remap_channels(&[1.0; 6], 6, 2, &mut out);
+        assert!(out.iter().all(|&s| s <= 1.0 + 1e-6), "{out:?}");
+        out.clear();
+        // 3.0 (L, R, C) and down to mono.
+        remap_channels(&[0.0, 0.0, 1.0], 3, 1, &mut out);
+        assert!(out[0] > 0.3, "{out:?}");
     }
 }

@@ -5,7 +5,7 @@
 #
 #   tone_44k_stereo.*  1.000 s (44 100 frames), 440 Hz left / 660 Hz right, amplitude 0.5
 #   tone_48k_mono.wav  0.500 s (24 000 frames), 1 kHz, amplitude 0.5
-#   opus.ogg, video_only.mp4, adts.aac, two_tracks.m4a: edge cases, see below
+#   opus.ogg, video_only.mp4, adts.aac, two_tracks.m4a, he_aac.m4a: edge cases, see below
 # (ffmpeg's sine source has amplitude 1/8, hence volume=4.)
 set -eu
 cd "$(dirname "$0")/../rust/crates/audio-engine/tests/fixtures"
@@ -32,4 +32,7 @@ ff -f lavfi -i "color=c=black:s=16x16:d=0.1" -c:v mpeg4 -map_metadata -1 -fflags
 ff -i "$tmp/stereo.wav" -t 0.5 -c:a aac -b:a 64k -map_metadata -1 -fflags +bitexact -f adts adts.aac
 ff -i "$tmp/stereo.wav" -f lavfi -i "sine=frequency=1000:sample_rate=44100:duration=0.3" \
    -map 1:a -map 0:a -t 0.3 -c:a aac -b:a 48k -map_metadata -1 -fflags +bitexact two_tracks.m4a
+# HE-AAC (SBR): container says 44.1 kHz, the AAC core runs at 22.05 kHz. Needs macOS's
+# AudioToolbox encoder (aac_at, profile 4 = HE-AAC).
+ff -i "$tmp/stereo.wav" -c:a aac_at -profile:a 4 -b:a 32k -map_metadata -1 -fflags +bitexact he_aac.m4a
 ls -l
