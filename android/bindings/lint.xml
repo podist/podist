@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<lint>
+    <!-- Vendored upstream code stays byte-identical (D30). It supports older API levels
+         than our minSdk 28, so its version checks are redundant here, not wrong. -->
+    <issue id="ObsoleteSdkInt">
+        <ignore path="src/vendor/**" />
+    </issue>
+</lint>

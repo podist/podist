@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- From rustls-platform-verifier (D30): lets the Java side fetch revocation lists over
+         HTTP. Rust networking doesn't go through this config. -->
+    <application android:networkSecurityConfig="@xml/network_security_config" />
+</manifest>

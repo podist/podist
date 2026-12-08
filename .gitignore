@@ -2,3 +2,8 @@
 .env
 local.properties
 /rust/target/
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/*/build/
+/android/.idea/
