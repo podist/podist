@@ -142,6 +142,7 @@ impl AAudioSink {
 }
 
 /// What the stream's thread needs to open it.
+#[derive(Clone, Copy)]
 struct StreamSetup {
     config: SinkConfig,
     session: Option<i32>,
