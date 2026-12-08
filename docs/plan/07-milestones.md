@@ -25,8 +25,8 @@ Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local
 ## M1 — Engine on desktop (R1, R2, R10)
 - [ ] `Sink` trait + cpal sink; ring buffer; decode thread; control thread
 - [x] symphonia decode of MP3/AAC/M4A/OGG; resample to sink rate
-- [ ] Position clock with segment map; pause/seek ramps
-- [ ] Gapless file-to-file transition; wsola speed with 1.0x bypass
+- [x] Position clock with segment map; pause/seek ramps
+- [x] Gapless file-to-file transition; wsola speed with 1.0x bypass
 - [ ] Quick listen to wsola on speech at 1.5x and 2.0x; if clearly poor, pull O6 forward
 - [ ] `cli play` with keys for pause, seek, speed, next
 Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.

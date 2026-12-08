@@ -93,6 +93,11 @@ impl Clock {
         }
     }
 
+    /// The recorded segments, oldest first.
+    pub fn segments(&self) -> impl Iterator<Item = &Segment> {
+        self.segments.iter()
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.segments.len()
@@ -201,6 +206,7 @@ mod tests {
         c.push(seg(200, 1, 0.0, 1.0));
         c.prune(150);
         assert_eq!(c.len(), 2);
+        assert_eq!(c.segments().next().unwrap().ring_frame, 100);
         assert!(c.position(150).is_some());
         c.prune(10_000);
         assert_eq!(c.len(), 1);

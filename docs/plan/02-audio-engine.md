@@ -80,7 +80,9 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 
 ## Speed (R10)
 - `wsola` crate, range 0.5–3.0x, step 0.1. Exactly 1.0x bypasses the stretcher (R1).
-- Ratio changes glide over ~50 ms; push a new clock segment at the change point.
+- A speed change takes effect at once (D33): buffered audio is discarded and refilled from the
+  audible position at the new speed, with the usual 10 ms fade, and a new clock segment
+  starts there. (A glide on audio already in the ring would only be heard 2–4 s later.)
 - `wsola` is young (0.3.0 at M0, MIT, pure Rust, developed inside another podcast app's repo), so
   M1 includes a quick speech listening check rather than waiting for M6.
 - Fallback if speech quality isn't good enough: Signalsmith Stretch via `signalsmith-stretch`
@@ -132,6 +134,24 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - Range requests send `If-Range` with the ETag (or Last-Modified). A `200` instead of `206`,
   or a changed `Content-Length`, means the file changed (dynamic ads): discard the partial
   file, restart, seek by time. Never splice (L1).
+
+## Pipeline and engine (`audio-engine::pipeline`, `audio-engine::engine`)
+- `Pipeline` (synchronous, testable offline): items (decoder + opaque id + start ms) → channel
+  map → resample → stretch → device-format blocks, plus events keyed by ring frame: clock
+  segment starts, item ends, item failures. At an item's end the resampler and stretcher are
+  flushed and the queued item continues in the same output stream; that next item is started
+  in the same step, so after an `ItemEnded` event `queue_next` lines up the one after it.
+- The item that just ended stays seekable: its audio may still be in the ring while the next
+  item decodes ahead (the last 2–4 s of an episode), and a seek targets the audible item.
+- `Engine`: opens the sink, runs the decode thread (pipeline → ring), and gives the caller
+  load / queue_next / play / pause / seek / set_speed plus `update()` (state, position, speed,
+  underruns) and events: `Started`, `Ended` (last frame heard), `Failed`. Events come from the
+  segment boundaries and item ends crossed since the last update, in time order, so nothing is
+  missed between polls. States: Idle, Playing, Paused, Buffering, Ended.
+- Flushes skip when nothing is buffered and wait at most 1 s for the renderer (a stalled device
+  must not hang the engine). Frames discarded before reaching the ring are subtracted from
+  segment positions.
+- Dependencies are built optimized even in dev/test builds: unoptimized DSP runs near real time.
 
 ## Analysis hooks
 - No analysis on the playback decode thread. Silence analysis reads the download file

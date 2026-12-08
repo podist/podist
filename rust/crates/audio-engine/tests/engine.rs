@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: MIT
+//! Engine tests with a manual sink: the test thread plays the device, rendering blocks.
+#![expect(clippy::unwrap_used, reason = "test helpers outside #[test] fns")]
+
+use std::fs::File;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use audio_engine::decode::{DecodeError, Decoder, Format, SymphoniaDecoder};
+use audio_engine::engine::{Engine, EngineConfig, EngineError, EngineEvent, State};
+use audio_engine::pipeline::Item;
+use audio_engine::sink::{RenderFn, Sink, SinkConfig, SinkError, SinkInfo};
+
+const RATE: u32 = 48_000;
+
+type Slot = Arc<Mutex<Option<Box<dyn RenderFn>>>>;
+
+/// A sink the test drives by hand.
+struct ManualSink {
+    renderer: Slot,
+    channels: u16,
+}
+
+impl Sink for ManualSink {
+    fn open(&mut self, _config: SinkConfig) -> Result<SinkInfo, SinkError> {
+        Ok(SinkInfo {
+            sample_rate: RATE,
+            channels: self.channels,
+            session_id: None,
+        })
+    }
+    fn start(&mut self, render: Box<dyn RenderFn>) -> Result<(), SinkError> {
+        *self.renderer.lock().unwrap() = Some(render);
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), SinkError> {
+        *self.renderer.lock().unwrap() = None;
+        Ok(())
+    }
+    fn presented_frames(&self) -> Option<(u64, Instant)> {
+        None
+    }
+    fn session_id(&self) -> Option<i32> {
+        None
+    }
+}
+
+fn engine() -> (Engine, Slot) {
+    let slot: Slot = Arc::new(Mutex::new(None));
+    let sink = ManualSink {
+        renderer: Arc::clone(&slot),
+        channels: 2,
+    };
+    (
+        Engine::new(Box::new(sink), EngineConfig::default()).unwrap(),
+        slot,
+    )
+}
+
+fn item(id: u64, name: &str) -> Item {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    Item {
+        id,
+        decoder: Box::new(SymphoniaDecoder::open(Box::new(File::open(path).unwrap())).unwrap()),
+        start_ms: 0,
+    }
+}
+
+/// Renders `ms` of audio in 10 ms device callbacks; returns the samples.
+fn render(slot: &Slot, ms: u64) -> Vec<f32> {
+    let mut all = Vec::new();
+    let mut block = vec![0.0; 480 * 2];
+    for _ in 0..ms / 10 {
+        slot.lock().unwrap().as_mut().unwrap().render(&mut block);
+        all.extend_from_slice(&block);
+    }
+    all
+}
+
+/// Renders `ms` at the pace of a real device (one 10 ms callback every 10 ms).
+fn render_realtime(slot: &Slot, ms: u64) -> Vec<f32> {
+    let mut all = Vec::new();
+    for _ in 0..ms / 10 {
+        all.extend(render(slot, 10));
+        thread::sleep(Duration::from_millis(10));
+    }
+    all
+}
+
+/// Gives the decode thread time to fill the ring (it decodes far faster than real time).
+fn settle() {
+    thread::sleep(Duration::from_millis(150));
+}
+
+fn wait_for(engine: &mut Engine, state: State) {
+    let start = Instant::now();
+    while engine.update().state != state {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "never reached {state:?}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn near(ms: u64, expected: u64) -> bool {
+    ms.abs_diff(expected) <= 20
+}
+
+#[test]
+fn plays_pauses_and_reports_position() {
+    let (mut e, slot) = engine();
+    assert_eq!(e.update().state, State::Idle);
+    assert_eq!(e.sink_info().sample_rate, RATE);
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    assert_eq!(e.update().state, State::Paused);
+    e.play();
+    let audio = render(&slot, 500);
+    assert!(audio.iter().any(|s| s.abs() > 0.1), "audio came out");
+    let s = e.update();
+    assert_eq!(s.state, State::Playing);
+    assert!(near(s.position.unwrap().ms, 500), "{s:?}");
+    assert_eq!(e.take_events(), [EngineEvent::Started(1)]);
+
+    e.pause();
+    render(&slot, 200);
+    let held = e.update().position.unwrap().ms;
+    assert!(near(held, 510), "pause fades for 10 ms: {held}");
+    render(&slot, 200);
+    assert_eq!(
+        e.update().position.unwrap().ms,
+        held,
+        "paused: position holds"
+    );
+    assert_eq!(e.update().state, State::Paused);
+    assert_eq!(e.update().underruns, 0);
+}
+
+#[test]
+fn seek_lands_where_asked() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render(&slot, 100);
+    e.seek(800);
+    // The seek waits for the renderer to discard the ring: keep the device running.
+    let start = Instant::now();
+    loop {
+        render(&slot, 10);
+        if e.update().position.is_some_and(|p| p.ms >= 800) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "seek never landed"
+        );
+    }
+    settle();
+    render(&slot, 100);
+    let ms = e.update().position.unwrap().ms;
+    assert!((880..=930).contains(&ms), "{ms}");
+}
+
+#[test]
+fn gapless_next_item_and_end_events() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_48k_mono.wav")); // 0.5 s
+    e.queue_next(item(2, "tone_48k_mono.wav"));
+    settle();
+    e.play();
+    let audio = render_realtime(&slot, 1100);
+    // Two 0.5 s items back to back: from the end of the 10 ms fade-in to just before the
+    // second one ends, including the boundary at 0.5 s, no silent run over 10 ms.
+    let (frames, _) = audio[2 * 480..2 * 47_000].as_chunks::<2>();
+    let longest = frames
+        .iter()
+        .fold((0, 0), |(longest, run), f| {
+            let run = if f[0].abs() < 1e-3 { run + 1 } else { 0 };
+            (longest.max(run), run)
+        })
+        .0;
+    assert!(longest < 480, "a gap of {longest} frames");
+    wait_for(&mut e, State::Ended);
+    // One update after everything played still reports every transition, in order.
+    assert_eq!(
+        e.take_events(),
+        [
+            EngineEvent::Started(1),
+            EngineEvent::Ended(1),
+            EngineEvent::Started(2),
+            EngineEvent::Ended(2)
+        ]
+    );
+}
+
+#[test]
+fn speed_change_applies_at_once() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render(&slot, 100);
+    e.set_speed(1.5);
+    assert!((e.update().speed - 1.5).abs() < f32::EPSILON);
+    render_realtime(&slot, 100); // flush, refill at the new speed
+    let from = e.update().position.unwrap().ms;
+    render_realtime(&slot, 300); // stays well inside the 1 s file
+    let advanced = e.update().position.unwrap().ms - from;
+    assert!(
+        advanced.abs_diff(450) <= 30,
+        "300 ms at 1.5x = {advanced} ms"
+    );
+}
+
+struct Failing;
+
+impl Decoder for Failing {
+    fn format(&self) -> Format {
+        Format {
+            sample_rate: RATE,
+            channels: 1,
+        }
+    }
+    fn duration_ms(&self) -> Option<u64> {
+        None
+    }
+    fn next_chunk(&mut self, _out: &mut Vec<f32>) -> Result<bool, DecodeError> {
+        Err(DecodeError::Io(std::io::Error::other("connection reset")))
+    }
+    fn seek(&mut self, ms: u64) -> Result<u64, DecodeError> {
+        Ok(ms)
+    }
+}
+
+#[test]
+fn failures_are_reported() {
+    let (mut e, _slot) = engine();
+    e.load(Item {
+        id: 9,
+        decoder: Box::new(Failing),
+        start_ms: 0,
+    });
+    let start = Instant::now();
+    loop {
+        e.update();
+        let events = e.take_events();
+        if let Some(EngineEvent::Failed { id, error }) = events.first() {
+            assert_eq!(*id, 9);
+            assert!(error.contains("connection reset"));
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "no failure event");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn buffering_while_waiting_for_audio() {
+    let (mut e, slot) = engine();
+    e.play();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    render(&slot, 10); // before the decode thread has pushed anything (usually)
+    let s = e.update().state;
+    assert!(matches!(s, State::Buffering | State::Playing), "{s:?}");
+}
+
+struct BadSink;
+
+impl Sink for BadSink {
+    fn open(&mut self, _config: SinkConfig) -> Result<SinkInfo, SinkError> {
+        Ok(SinkInfo {
+            sample_rate: 0,
+            channels: 2,
+            session_id: None,
+        })
+    }
+    fn start(&mut self, _render: Box<dyn RenderFn>) -> Result<(), SinkError> {
+        Err(SinkError::Backend("no".into()))
+    }
+    fn stop(&mut self) -> Result<(), SinkError> {
+        Ok(())
+    }
+    fn presented_frames(&self) -> Option<(u64, Instant)> {
+        None
+    }
+    fn session_id(&self) -> Option<i32> {
+        None
+    }
+}
+
+#[test]
+fn unusable_sink_format_is_an_error() {
+    let err = Engine::new(Box::new(BadSink), EngineConfig::default()).unwrap_err();
+    assert!(matches!(err, EngineError::Format(_)), "{err:?}");
+    assert!(err.to_string().contains("0 Hz"));
+    let (e, _slot) = engine();
+    assert!(format!("{e:?}").contains("Engine"));
+}
+
+/// Real episodes are longer than the ring, so the decode thread spends most of its time
+/// waiting on a full ring. With a 100 ms ring that's every few callbacks.
+#[test]
+fn plays_through_with_a_ring_smaller_than_the_item() {
+    let slot: Slot = Arc::new(Mutex::new(None));
+    let sink = ManualSink {
+        renderer: Arc::clone(&slot),
+        channels: 2,
+    };
+    let config = EngineConfig {
+        buffer_ms: 100,
+        ..EngineConfig::default()
+    };
+    let mut e = Engine::new(Box::new(sink), config).unwrap();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    let audio = render_realtime(&slot, 900);
+    let s = e.update();
+    assert!(near(s.position.unwrap().ms, 900), "{s:?}");
+    assert_eq!(s.underruns, 0, "the decode thread kept up");
+    assert!(audio[2 * 480..].iter().filter(|x| x.abs() < 1e-3).count() < 2 * 480);
+}
