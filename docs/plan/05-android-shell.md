@@ -1,0 +1,99 @@
+# 05 — Android shell (Kotlin)
+
+Only these live in Kotlin: UI, the Media3 library service and session, notification,
+audio focus, becoming-noisy, EQ broadcast, WorkManager/JobScheduler, network observation,
+backup configuration, the JNI init shim, and Android-only settings intents.
+
+## Modules
+- `app`: `Application` runs `NativeInit` then creates `App` (Rust); Compose UI.
+- `playback`: `PlaybackService : MediaLibraryService`, `RustPlayer : SimpleBasePlayer`.
+- `work`: `RefreshWorker`, `DownloadWorker`, `UserDownloadJobService` (UIDT).
+- `bindings`: generated UniFFI Kotlin (JNA aar dependency) and `NativeInit`.
+  R8/ProGuard keep rules for JNA and generated classes.
+
+## RustPlayer (L3)
+- Extends Media3 `SimpleBasePlayer`. `getState()` is built from the latest `PlayerState`;
+  call `invalidateState()` on the main looper when an event arrives.
+- Implement `handleSetPlayWhenReady`, `handleSeek`, `handleSetPlaybackParameters` (speed),
+  `handleStop`, `handleRelease`.
+- Declare available commands explicitly: play/pause, seek back, seek forward, seek in
+  current item, seek to next/previous (mapped to skip inputs, see below), set speed,
+  get current item and metadata.
+- Playback resumption: Media3 `MediaButtonReceiver`; `onPlaybackResumption` returns the
+  last episode stored in Rust.
+
+## Skip inputs (R14, D14)
+Every forward/back press goes to `App.skip_input(dir)`; Rust counts taps (10). Sources:
+in-app buttons, notification custom buttons, and `COMMAND_SEEK_TO_NEXT` /
+`COMMAND_SEEK_TO_PREVIOUS` from headsets and cars. All behave identically.
+
+## Notification controls (R13)
+Since Android 13 the system builds media-control buttons from the player state; apps choose
+which commands go in which slot, not their size. Up to 5 slots; collapsed view shows 3.
+- Collapsed slots: play/pause, back (`SLOT_BACK` custom button), forward
+  (`SLOT_FORWARD` custom button). No previous/next episode buttons.
+- Overflow: speed (cycles presets), mark played.
+- Bold, heavy-stroke glyphs so they read at the system's fixed size.
+- Spike S1 (O9): test a custom large-button layout using
+  `MediaStyleNotificationHelper.DecoratedMediaCustomViewStyle` on Android 13–17. Ship only
+  if the system media player in quick settings and on the lock screen still works and
+  nothing conflicts with Media3's notification provider.
+- Notification artwork: pass `artworkData` (bytes of the 512 px copy), not a file URI.
+
+## Service and manifest
+```xml
+<uses-permission android:name="android.permission.INTERNET"/>
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+<uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS"/>
+
+<service android:name=".playback.PlaybackService"
+    android:foregroundServiceType="mediaPlayback"
+    android:exported="true">
+  <intent-filter>
+    <action android:name="androidx.media3.session.MediaLibraryService"/>
+    <action android:name="android.media.browse.MediaBrowserService"/>
+  </intent-filter>
+</service>
+```
+Whether playback with the screen off needs a partial wake lock is tested in M2 (O8).
+
+## Audio focus and noisy
+- Request `AUDIOFOCUS_GAIN` with an `AudioFocusRequest` (usage media, content speech,
+  `setWillPauseWhenDucked(true)`).
+- Loss transient → pause; resume on regain if we paused. Loss → pause and abandon.
+- `ACTION_AUDIO_BECOMING_NOISY` → pause.
+
+## System EQ (R3)
+- When Rust reports a session ID, broadcast `AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION`
+  with `EXTRA_AUDIO_SESSION`, `EXTRA_PACKAGE_NAME`, `EXTRA_CONTENT_TYPE = CONTENT_TYPE_VOICE`.
+- Broadcast `ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION` when the service is destroyed.
+- Settings "equalizer" launches `ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL` if an activity
+  resolves; otherwise the row is hidden.
+
+## Network observation
+`ConnectivityManager.NetworkCallback` → `App.set_network(NetworkInfo { connected, metered })`.
+
+## Backup (D10)
+- `android:allowBackup="true"`, `android:dataExtractionRules` (API 31+),
+  `android:fullBackupContent` (API 28–30).
+- Include the SQLite database only. Exclude downloads, `.part` files, artwork cache, temp files.
+- Call `App.checkpoint_db()` when the app goes to the background so a backup never captures
+  a half-written database. Auto Backup is capped at 25 MB per app.
+
+## Android Auto readiness (D15)
+- From M2: `MediaLibrarySession.Callback` with a browse tree
+  (root → "in progress", "new", "podcasts" → podcast → episodes) backed by `browse_children`.
+- Browse items use the 512 px artwork.
+- M10: `automotive_app_desc.xml`, voice search, help text (06).
+- Do not use the Car App Library: apps built on it reportedly won't run in Android Auto
+  unless installed from Google Play.
+- F-Droid users must enable "Unknown sources" in Android Auto developer settings
+  (in-app help, 06).
+
+## SDK levels
+minSdk 28 (AAudio usage, content type and session IDs need API 28); targetSdk latest stable
+at M0. UIDT gated to API 34+ with a WorkManager fallback.

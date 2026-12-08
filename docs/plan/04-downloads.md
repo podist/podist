@@ -1,0 +1,53 @@
+# 04 — Downloads, smart download, cleanup
+
+Covers R11, R12, L1, L4.
+
+## Downloader (Rust)
+- `reqwest` + `tokio`, files in the app-specific downloads dir from `AppConfig`.
+- Write to `<episode_id>.part`; on completion verify length (and `enclosure_length` when
+  plausible), fsync, rename, record `file_etag`.
+- Resume with `Range` + `If-Range`. `200` instead of `206` → file changed: truncate and
+  restart. Never splice responses (L1).
+- Max 2 concurrent downloads. Exponential backoff, 3 attempts, then `failed`.
+- The streaming source (02) and the downloader share the `.part` file.
+- A completed download queues full-file silence analysis (10), low priority, prefers charging.
+
+## Scheduling (Kotlin decides when, Rust decides what)
+| Trigger | Mechanism | Calls |
+|---------|-----------|-------|
+| Periodic refresh (every 6 h, network connected) | WorkManager periodic | `refresh_all()` then `run_download_plan()` |
+| Automatic downloads | WorkManager one-time; constraints: unmetered (setting), battery not low, storage not low | `run_download_plan()` |
+| User taps download | UIDT job on API 34+; expedited work below 34 | `download_now()` |
+| Episode finished / app opened | Direct call | `run_cleanup()` |
+
+Long batches use a WorkManager foreground worker (`dataSync`). Android 15 added time limits
+to `dataSync` services, so keep each batch bounded and resumable.
+
+## Smart download policy v1 (pure function)
+`fn plan(state: &LibraryState, now, settings) -> Vec<Action>`
+- Active podcast: a `listen_session` in the last 21 days, or subscribed in the last 7 days.
+- Wanted set, in priority order:
+  1. The episode auto-play would pick after the current one.
+  2. In-progress episodes listened to in the last 7 days.
+  3. For each active podcast with `auto_download`: the next `keep_downloaded` unplayed
+     episodes in its order. For `newest_first` podcasts, only those published in the last 14 days.
+- Inactive podcasts get nothing automatically.
+- Budget: total download size ≤ cap (default 2 GB) and device free space ≥ 1 GB.
+  Fill the wanted set in priority order until the budget is reached.
+- Metered network: only priority 1, and only if the user allows mobile data.
+
+v2 ideas (not in v1): day-of-week listening patterns, completion ratio per podcast.
+
+## Cleanup policy v1 (pure function)
+Delete a downloaded file when any of:
+- Played more than 24 h ago, or immediately when over budget.
+- Unplayed, not in the wanted set, and untouched for 30 days.
+- Over budget: evict lowest priority not in the wanted set first, oldest first.
+
+Never delete: the current episode, the next episode, `kept` episodes, in-progress episodes
+listened to in the last 7 days. Deleting a file sets `download_state = 'none'`; listening
+state and silence data for other files are untouched.
+
+## Reporting
+`PlanReport` and `CleanupReport` list queued, skipped (with reason) and deleted items.
+Settings shows the last report so the user can see why something was or wasn't downloaded.

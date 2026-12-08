@@ -1,0 +1,103 @@
+# 07 — Milestones
+
+Tick boxes as tasks land. Each milestone ends with its acceptance check passing.
+
+## M0 — Skeleton
+- [ ] Repo `github.com/podist/podist`, applicationId `io.github.podist.app`
+- [ ] Cargo workspace with all crates from 01 (empty APIs compile)
+- [ ] Root LICENSE (GPL-3.0-or-later), MIT LICENSE in each audio crate, SPDX headers
+- [ ] `rust-toolchain.toml`, `--locked` builds, `deny.toml` + `cargo deny` in CI
+- [ ] Gradle builds Rust for arm64-v8a, armeabi-v7a, x86_64 (cargo-ndk); bindings generated at build
+- [ ] UniFFI wired: `App::new` + `version()` callable from Kotlin
+- [ ] Android init shim + rustls-platform-verifier; an HTTPS request works on device
+- [ ] R8 keep rules for JNA and generated UniFFI classes
+- [ ] Compose app shows version string from Rust; all text from `strings.xml`
+- [ ] F-Droid metadata in `fastlane/metadata/android/en-US/` (title, descriptions, changelogs,
+      source and issue tracker URLs); tags `vX.Y.Z` with `versionCode` in Gradle
+- [ ] Local F-Droid build check (fdroidserver in a container) from a clean checkout
+- [ ] Record crate versions in 09
+Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local F-Droid build succeeds.
+
+## M1 — Engine on desktop (R1, R2, R10)
+- [ ] `Sink` trait + cpal sink; ring buffer; decode thread; control thread
+- [ ] symphonia decode of MP3/AAC/M4A/OGG; resample to sink rate
+- [ ] Position clock with segment map; pause/seek ramps
+- [ ] Gapless file-to-file transition; wsola speed with 1.0x bypass
+- [ ] `cli play` with keys for pause, seek, speed, next
+Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
+
+## M2 — Engine on Android + background playback (R3, R4, R6, R13)
+- [ ] AAudio sink (session ID, route-change reopen, stop after 60 s paused)
+- [ ] `PlaybackService` as `MediaLibraryService` with browse tree (Auto-ready); `RustPlayer`
+- [ ] Commands declared; notification slots: play/pause, back, forward collapsed;
+      speed and mark played in overflow
+- [ ] Skip inputs from app, notification, headset and car routed to `skip_input`
+- [ ] Audio focus, becoming-noisy, EQ broadcast
+- [ ] Position persisted; resume after `am kill`; playback resumption after reboot
+- [ ] Auto Backup rules + WAL checkpoint on background
+- [ ] Spike S1: custom large-button notification on Android 13–17; go/no-go in 09 (O9)
+- [ ] Wake-lock test with screen off; decide O8
+Accept: 08 device checklist sections A and B pass on two devices.
+
+## M3 — Library (R5, R6, R8, R15)
+- [ ] Schema + migrations; subscribe by URL; refresh with conditional GET
+- [ ] Order default from `itunes:type`; user override
+- [ ] Next-episode policy + auto-play wired to engine preload
+- [ ] Played rule with per-podcast tail
+- [ ] Skip at start (plain value) and "from start"
+- [ ] Podcast settings; basic UI: library list, podcast screen, play
+Accept: subscribe to 3 real feeds; finish an episode; next plays in the configured order,
+starting at its skip point.
+
+## M4 — Search and artwork (R7, R9, L6)
+- [ ] Podcast Index search (read-only key) + keyless fallback
+- [ ] Artwork pipeline (original, 1080, 512, 192); notification bytes
+- [ ] HTML page discovery and Apple link import via Podcast Index
+Accept: search works with the key removed; now-playing artwork is the original resolution.
+
+## M5 — Downloads (R11, R12, L1, L4)
+- [ ] Downloader with If-Range integrity rules; shared `.part` with streaming
+- [ ] Plan + cleanup pure functions with tests; reports in settings
+- [ ] WorkManager refresh/download workers; UIDT for user downloads
+Accept: DAI test server (08) never produces a spliced file; plan tests pass.
+
+## M6 — Playback polish (R1, R10)
+- [ ] Speed quality review on speech at 1.2/1.5/2.0x; decide O6
+- [ ] MediaCodec fallback for HE-AAC/Opus
+- [ ] Long-run test: 8 h continuous playback, screen off, no underruns
+Accept: zero underruns logged in the long-run test on both devices.
+
+## M7 — Design pass (06, R13)
+- [ ] Tokens, font (O7), PivotScreen, TiltPressable, MiniPlayer, now playing
+- [ ] Control sizes per 06 table; double-tap artwork to play/pause
+- [ ] Motion + reduced-motion path; accessibility audit (TalkBack, font scale 200%)
+Accept: screens match 06; TalkBack can operate playback end to end.
+
+## M8 — Smart skip (R14, R15)
+- [ ] Tap counter (350 ms window) in Rust for all skip inputs
+- [ ] `resolve_skip` with min/max distance and fallback rules
+- [ ] Offline silence analysis after download; invalidation on new `file_etag`
+- [ ] Live silence analysis on stream look-ahead
+- [ ] Skip-at-start snap to nearest silence
+- [ ] Settings: smart single tap (global + per-podcast), max distances, minimum silence
+- [ ] Haptic tick on silence landing
+- [ ] Debug-build jump log and `cli silences` landing replay for tuning (O15)
+Accept: on 5 test episodes, double tap never jumps further than the setting, never lands
+mid-word (manual check of 20 jumps), and falls back to the fixed step when no silence qualifies.
+
+## M9 — Release prep
+- [ ] OPML import/export
+- [ ] Settings and About complete
+- [ ] App icon and wordmark
+- [ ] R8 minify verified on release build; reproducible build comparison passes
+- [ ] Battery check: 1 h playback screen off, compare to a reference app
+- [ ] F-Droid inclusion request once a tagged release builds cleanly
+Accept: release APK passes the full 08 checklist.
+
+## M10 — Android Auto (after first release)
+- [ ] `automotive_app_desc.xml`, browse tree polish, artwork sizes for car screens
+- [ ] Voice search (`onSearch`) backed by library search
+- [ ] Settings › android auto help + "open android auto settings" button
+- [ ] Same steps in the F-Droid full description
+- [ ] Test with Desktop Head Unit and one real car
+Accept: browse, play, skip (single/double) and resume work in DHU from an F-Droid-style build.

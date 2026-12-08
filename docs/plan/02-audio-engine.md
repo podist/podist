@@ -1,0 +1,101 @@
+# 02 — Audio engine
+
+Covers R1, R2, R3, R6, R10, R15 and lessons L1, L4.
+
+## Pipeline
+```
+Source ──► Demux/Decode ──► f32 frames @ source rate
+(file or progressive HTTP)   (symphonia; NDK MediaCodec fallback)
+   ──► Resample to device rate (rubato) ──► Time-stretch (wsola, bypass at 1.0x)
+   ──► Ramp/gain (click-free pause, seek) ──► SPSC ring (≥2 s) ──► Sink (AAudio)
+                    └──► look-ahead analysis tap (mono, 11 kHz) for live silence detection
+```
+
+## Stream policy
+- One AAudio output stream for the whole session, reused across episodes.
+  Reopening between episodes causes gaps and changes the EQ session.
+- Open without a sample rate, read back the device rate and channel count, convert
+  everything to that. Source rate changes between episodes are invisible.
+- Settings: performance mode PowerSaving (verify vs None on test devices), sharing Shared,
+  usage Media, content type Speech, format f32, data callback (not blocking writes).
+- Session ID: allocated on first open, reused whenever the stream is reopened.
+  Exposed via `audio_session_id()`.
+- After 60 s paused, stop the stream to save power; reopen with the same session ID on play.
+
+## Real-time callback rules
+No allocation, locks, syscalls, logging, or panics. Pop frames from the ring; on shortfall,
+fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic in callbacks.
+
+## Buffering and the clock (L1, R2, R6)
+- Decode thread keeps ≥2 s decoded audio in the ring (target 4 s on streams).
+- Underrun = state `Buffering`. While buffering, the position clock does not advance.
+- Position: stream timestamp (frames presented + time). The decode thread pushes a segment
+  map `(output_frame_start, source_ms_start, rate)` whenever speed, seek or episode changes.
+  Position = presented output frame mapped back through segments; correct with resampling
+  and time-stretch.
+- Persist position every 5 s while playing, and on pause, seek, episode change, service destroy.
+- The engine reports `EndOfStream { full_length_consumed: bool }`. A network short read is
+  an error, not an ending. The played rule itself lives in core (03).
+
+## Episode transitions (R2, R5, L4)
+- When the current episode has <30 s left, core resolves the next episode (03); the engine
+  opens its source and decoder, positioned at its skip-at-start point.
+- At end-of-stream the decode thread switches sources with no stream reopen and no added silence.
+- Trim encoder delay/padding when the container reports it (MP3 LAME/Xing, iTunSMPB in MP4).
+  AAC-LC gapless is not supported by symphonia; accepted.
+- If the next episode is not downloaded and not buffered enough, pause at the boundary with
+  state `Buffering` rather than playing a partial start.
+
+## Skip at start (R15)
+- Applies only when an episode starts at position 0: play on an unplayed episode, auto-play
+  next, or a start from the notification or Android Auto.
+- Never applies when resuming, or when the user seeks to the start or uses "from start".
+- Ignored if `skip_start_s` ≥ duration − 10 s.
+- The seek happens before any audio is output; no fragment of the intro is heard.
+  For streams, the first range request starts near the target.
+- With `skip_start_snap`, the target moves to the end of the nearest silence within ±5 s of
+  `skip_start_s` when silence data covers that region; otherwise the plain value (10).
+- Emits `PlayerState.skipped_intro_ms` so the UI can offer "from start".
+
+## Speed (R10)
+- `wsola` crate, range 0.5–3.0x, step 0.1. Exactly 1.0x bypasses the stretcher (R1).
+- Ratio changes glide over ~50 ms; push a new clock segment at the change point.
+- Fallback if speech quality isn't good enough: Signalsmith Stretch via its Rust wrapper
+  (C++ build). Decided in M6 (O6).
+
+## Decoding
+- symphonia features: `mp3`, `aac`, `isomp4`, `ogg`, `vorbis`, `flac`, `wav`.
+- HE-AAC, Opus, or any symphonia failure → NDK `AMediaCodec` (`ndk` `media` feature) behind
+  the same `Decoder` trait. Android only.
+- Probe by content, not file extension or MIME type.
+
+## Sources
+- `FileSource`: downloaded episode (preferred).
+- `HttpSource`: progressive stream written to the same `.part` file the downloader uses (04),
+  so a streamed episode becomes a download as it plays.
+- Range requests send `If-Range` with the ETag (or Last-Modified). A `200` instead of `206`,
+  or a changed `Content-Length`, means the file changed (dynamic ads): discard the partial
+  file, restart, seek by time. Never splice (L1).
+
+## Analysis hooks
+- The look-ahead tap feeds live silence detection on streamed audio (10). Must never block decoding.
+- Full-file analysis of downloaded episodes reuses the decoder on a separate low-priority
+  thread, never the playback decode thread.
+
+## Route changes and errors
+AAudio error callback (headphones out, Bluetooth switch) → signal the control thread →
+reopen on a normal thread with the same session ID → resume from the clock position.
+Never reopen from inside the callback.
+
+## Sink trait (reused by future projects)
+```rust
+pub trait Sink: Send {
+    fn open(&mut self, cfg: SinkConfig, render: Box<dyn RenderFn>) -> Result<SinkInfo>;
+    fn start(&mut self) -> Result<()>;
+    fn stop(&mut self) -> Result<()>;
+    fn presented_frames(&self) -> Option<(u64, Instant)>;
+    fn session_id(&self) -> Option<i32>;
+}
+```
+`SinkConfig` includes performance mode and sharing mode, so a future project can request
+LowLatency + Exclusive (MMAP) through the same crate.

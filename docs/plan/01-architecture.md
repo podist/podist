@@ -1,0 +1,138 @@
+# 01 — Architecture
+
+## Layers
+```
+┌──────────────── Kotlin (android/) ─────────────────┐
+│ Compose UI │ PlaybackService + RustPlayer │ Workers │
+└──────────────────────┬──────────────────────────────┘
+                       │ UniFFI (JNA)  + one JNI init shim
+┌──────────────────────▼──────────────────────────────┐
+│ ffi: App object, records, errors, callbacks          │
+├──────────────────────────────────────────────────────┤
+│ core: db · feeds · search · artwork · downloads ·    │
+│       policies (next episode, download, cleanup,     │
+│       played, skip resolution)                       │
+├──────────────────────────────────────────────────────┤
+│ audio-engine: Source → Decode → Resample → Stretch   │
+│               → Ring → Sink trait; silence analysis  │
+├──────────────────────┬───────────────────────────────┤
+│ audio-aaudio (device)│ audio-cpal (desktop dev)      │
+└──────────────────────┴───────────────────────────────┘
+```
+
+## Crates
+| Crate | License | May depend on | Must not depend on |
+|-------|---------|---------------|--------------------|
+| audio-engine | MIT | symphonia, rubato, wsola, rtrb | core, ffi, ndk, any GPL crate |
+| audio-aaudio | MIT | audio-engine, `ndk` (features `audio`, `media`) | core, ffi, any GPL crate |
+| audio-cpal | MIT | audio-engine, cpal | core, ffi, any GPL crate |
+| core | GPL-3.0-or-later | audio-engine, rusqlite (bundled), reqwest (rustls), rustls-platform-verifier, tokio, feed-rs, quick-xml, image, serde | ffi, ndk |
+| ffi | GPL-3.0-or-later | core, audio-aaudio (android), audio-cpal (host), uniffi, jni (init shim only) | — |
+| cli | GPL-3.0-or-later | core, audio-cpal | ffi |
+
+- Each MIT crate has its own LICENSE file; the root LICENSE is GPL-3.0-or-later.
+- Every source file starts with `// SPDX-License-Identifier: MIT` or `GPL-3.0-or-later`.
+- `deny.toml`: allow MIT, Apache-2.0, BSD-2/3, MPL-2.0, ISC, Zlib, Unicode for all crates;
+  GPL-3.0 additionally only for the GPL crates.
+- Crate versions: latest stable at M0, recorded in 09.
+
+## Threads
+| Thread | Owner | Does |
+|--------|-------|------|
+| Android main | Kotlin | UI, Media3 session, focus callbacks |
+| tokio runtime (2–4 workers) | core | network, feed parsing, db writes, artwork |
+| engine control | audio-engine | commands, tap counter timing, stream lifecycle |
+| decode | audio-engine | read, decode, resample, stretch, push to ring, look-ahead analysis tap |
+| analysis (low priority) | core | full-file silence analysis after download |
+| AAudio callback | system | pop from ring into device buffer; real-time rules apply |
+
+Commands into the engine go through a bounded channel. The real-time thread and the decode
+thread communicate only through the lock-free ring and atomics.
+
+## FFI surface (sketch, refine in M0)
+```rust
+#[derive(uniffi::Object)]
+pub struct App { /* core + engine handles */ }
+
+#[uniffi::export]
+impl App {
+    #[uniffi::constructor]
+    pub fn new(cfg: AppConfig, events: Arc<dyn AppEvents>) -> Result<Arc<Self>, AppError>;
+
+    // library
+    pub async fn subscribe(&self, url: String) -> Result<PodcastId, AppError>;
+    pub async fn search(&self, query: String) -> Result<Vec<SearchResult>, AppError>;
+    pub async fn refresh_all(&self) -> Result<RefreshReport, AppError>;
+    pub fn podcasts(&self) -> Vec<PodcastSummary>;
+    pub fn episodes(&self, podcast: PodcastId) -> Vec<EpisodeSummary>;
+    pub fn podcast_settings(&self, podcast: PodcastId) -> PodcastSettings;
+    pub fn set_podcast_settings(&self, podcast: PodcastId, s: PodcastSettings) -> Result<(), AppError>;
+    pub fn mark_played(&self, episode: EpisodeId, played: bool) -> Result<(), AppError>;
+    pub async fn import_opml(&self, path: String) -> Result<ImportReport, AppError>;
+    pub fn export_opml(&self, path: String) -> Result<(), AppError>;
+
+    // playback
+    pub fn play(&self, episode: EpisodeId) -> Result<(), AppError>;
+    pub fn pause(&self);
+    pub fn seek_to(&self, ms: u64);
+    pub fn skip_input(&self, dir: SkipDirection);   // every forward/back press; Rust counts taps (10)
+    pub fn play_from_start(&self);                   // undo skip-at-start
+    pub fn set_speed(&self, speed: f32);
+    pub fn audio_session_id(&self) -> Option<i32>;
+
+    // browse tree (Media3 library service, Android Auto)
+    pub fn browse_children(&self, node: BrowseNode) -> Vec<BrowseItem>;
+
+    // downloads and housekeeping
+    pub async fn run_download_plan(&self) -> Result<PlanReport, AppError>;
+    pub async fn run_cleanup(&self) -> Result<CleanupReport, AppError>;
+    pub fn download_now(&self, episode: EpisodeId) -> Result<(), AppError>;
+    pub fn set_network(&self, net: NetworkInfo);
+    pub fn checkpoint_db(&self);                     // WAL checkpoint before backup
+
+    // settings
+    pub fn settings(&self) -> GlobalSettings;
+    pub fn set_settings(&self, s: GlobalSettings) -> Result<(), AppError>;
+}
+
+#[uniffi::export(with_foreign)]
+pub trait AppEvents: Send + Sync {
+    fn player_state(&self, s: PlayerState);        // ~4 Hz while playing; includes skipped_intro_ms
+    fn library_changed(&self, podcast: Option<PodcastId>);
+    fn download_progress(&self, p: DownloadProgress);
+    fn smart_skip_landed(&self);                   // UI haptic tick
+}
+```
+- `async` exports become Kotlin `suspend` functions.
+- Callbacks arrive on Rust threads. Kotlin hops to the main looper before touching Media3 or UI.
+- `AppConfig`: `data_dir`, `cache_dir`, `downloads_dir`, user agent, Podcast Index read-only key.
+
+## State ownership
+Rust owns all state; SQLite is the source of truth. Kotlin holds view state only, rebuilt
+from `App` queries after `library_changed`. One process; `App` is created in
+`Application.onCreate` and shared with the service.
+
+## Errors
+`thiserror` enums in core, mapped to one `AppError` (UniFFI error) with a user-safe message
+and a `kind` (Network, NotAFeed, Unsupported, Storage, Internal).
+
+## Android init shim (the one JNI exception)
+UniFFI loads the library through JNA, which does not call `JNI_OnLoad`, so Rust never
+receives the JavaVM or Context. `rustls-platform-verifier` needs both.
+- Kotlin: `System.loadLibrary("ffi")` then `NativeInit.init(applicationContext)` in
+  `Application.onCreate`, before `App.new`.
+- Rust: `JNI_OnLoad` stores the JavaVM; the `init` JNI function initialises the verifier.
+
+## TLS
+`reqwest` with rustls and `rustls-platform-verifier`: Android's system trust store,
+including user-installed certificates. Verify in M0 that its Android component builds
+from source under F-Droid.
+
+## Build reproducibility (F-Droid)
+- `rust-toolchain.toml` pins Rust; `Cargo.lock` committed; builds use `--locked`.
+- Gradle runs cargo-ndk for arm64-v8a, armeabi-v7a, x86_64. UniFFI bindings are generated
+  from a host (debug) build of the ffi crate during the Gradle build; nothing generated is committed.
+- No prebuilt native libraries in the repo.
+- R8 keep rules for JNA and generated UniFFI classes from M0.
+- Workspace `Cargo.toml`: `repository = "https://github.com/podist/podist"`.
+- Kotlin package root `io.github.podist.app`; `uniffi.toml` `package_name = "io.github.podist.app.core"`.

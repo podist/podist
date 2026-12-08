@@ -1,0 +1,99 @@
+# 06 — UI design
+
+Zune HD / Metro-inspired: typography is the interface, content before chrome, motion
+explains navigation. Compose with `foundation` primitives; no Material 3 components
+except where accessibility requires.
+
+## Tokens
+Color
+- background `#000000` (true black, OLED)
+- text primary `#FFFFFF`, secondary `#8A8A8A`, disabled `#4A4A4A`, ghost header `#2C2C2C`
+- accent: user-selectable, default magenta `#E8559A`; also orange, blue, green, lime, red
+- accent only for: progress, active speed, selection, focus, skip feedback
+
+Type (font: Selawik, OFL, or another open humanist sans; O7)
+| Token | Size | Weight | Use |
+|-------|------|--------|-----|
+| display | 56 sp | Light | Pivot header (lowercase, bleeds off right edge) |
+| title | 28 sp | Light | Screen titles, now-playing episode title |
+| item | 19 sp | Regular | Row titles |
+| body | 15 sp | Regular | Descriptions |
+| meta | 12 sp | Regular | Secondary lines, timestamps |
+Light weights only at ≥28 sp. All text scales with system font size.
+
+Spacing: left margin 20 dp everywhere; row gap 14 dp; artwork in rows 44 dp, square,
+no rounded corners. Touch targets ≥48 dp.
+
+## Playback controls (R13)
+| Control | Touch target | Glyph | Where |
+|---------|--------------|-------|-------|
+| Play/pause | 96 dp | 56 dp | Now playing |
+| Back / forward | 80 dp | 44 dp | Now playing |
+| Speed | 64 dp | text 19 sp, accent | Now playing |
+| Play/pause | 64 dp | 32 dp | Mini player (full height of the strip) |
+- No circles or button backgrounds; size and spacing make them prominent.
+- Controls row spans the full width, targets touching, no dead zones.
+- Double-tap on now-playing artwork toggles play/pause.
+- Controls sit in the bottom third of the screen, within thumb reach.
+- At 200% font scale, controls keep their size; text wraps around them.
+- Back/forward: single tap = fixed step (or smart, per setting); double tap = jump to
+  silence (10). Light haptic tick when a jump lands on a silence. No markers on the progress line.
+
+## Motion
+- Pivot: header slides at 0.5× content speed (parallax) on horizontal swipe.
+- Tilt on press: item scales to 0.97 and tilts toward the touch point (≤6°), 120 ms.
+- Page enter: turnstile-style rotate-in from the left edge, 250–300 ms, ease-out.
+- "Remove animations" accessibility setting → crossfade only.
+
+## Components
+`PivotScreen`, `PivotHeader`, `TiltPressable`, `PodcastRow`, `EpisodeRow`, `MiniPlayer`
+(one-line strip, no card), `ProgressLine` (2 dp), `SpeedControl`, `GhostTitle`,
+`FromStartButton`.
+
+## Screens
+1. Library pivot: `podcasts` · `new` · `downloads`; podcasts filter: all / downloaded / in progress.
+   No episode-order indicators here.
+2. Podcast: header art + title, episode list, settings section:
+   order (oldest/newest first), auto-play next, auto-download, keep N, default speed,
+   "count as played when this much is left", skip intro (off · 15 · 30 · 45 · 60 · 90 s · custom),
+   snap to nearest pause (only when skip intro is on), smart single tap (default / on / off).
+3. Now playing: ghost title, full-bleed artwork, title, progress, speed, back/forward, play/pause.
+   When an intro was skipped, a small "from start" text button shows for the first 10 s
+   (no accent color).
+4. Search: one text field, results list, "paste a feed URL".
+5. Settings: storage cap, mobile data, accent, equalizer, skip steps, smart skip
+   (smart single tap, max distances, minimum silence), last download report,
+   OPML import/export, android auto (help), about.
+6. About: version, license (GPL-3.0), source code (github.com/podist/podist),
+   report an issue (github.com/podist/podist/issues), Podcast Index credit,
+   third-party licenses.
+
+Navigation: library is home; everything else is one level deep. Predictive back supported.
+Keep a 24 dp gutter at screen edges free of horizontal gestures so system back doesn't
+fight the pivot.
+
+## Android Auto help (settings › android auto)
+Shown from M10; hidden if Android Auto isn't installed. Plain steps, no screenshots.
+Final wording in M10:
+
+> **android auto**
+> Android Auto only shows apps from the Play Store unless you allow others.
+> This is a one-time setup.
+> 1. Open Android Auto's settings. On Pixel: Settings › Apps › Android Auto ›
+>    Additional settings in the app. On Samsung: Settings › Apps › Android Auto ›
+>    Configure in Android Auto.
+> 2. Scroll down and tap "Version" about 10 times until developer mode turns on.
+> 3. Tap the ⋮ menu › Developer settings, and turn on "Unknown sources".
+> 4. Back in Android Auto settings, open "Customize launcher" and tick podist.
+> 5. Reconnect your phone to the car.
+> Menu names vary by phone and Android Auto version.
+
+Button: "open android auto settings" launches the Android Auto app if installed
+(verify package and intent in M10).
+
+## Rules
+- No boxes or dividers to create structure; use type size and spacing.
+- One accent color on screen at a time.
+- Lowercase for headers and pivot labels; sentence case for content.
+- Empty states are one line of text plus one action.
+- All text from `strings.xml`.
