@@ -52,7 +52,7 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - Never applies when resuming, or when the user seeks to the start or uses "from start".
 - Ignored if `skip_start_s` ≥ duration − 10 s.
 - The seek happens before any audio is output; no fragment of the intro is heard.
-  For streams, the first range request starts near the target.
+  For streams, a target past the download frontier uses a `RangeSource` (see Sources).
 - With `skip_start_snap`, the target moves to the end of the nearest silence within ±5 s of
   `skip_start_s` when silence data covers that region; otherwise the plain value (10).
 - Emits `PlayerState.skipped_intro_ms` so the UI can offer "from start".
@@ -71,8 +71,16 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 
 ## Sources
 - `FileSource`: downloaded episode (preferred).
-- `HttpSource`: progressive stream written to the same `.part` file the downloader uses (04),
-  so a streamed episode becomes a download as it plays.
+- Streaming (implemented in core on the engine's `Source` trait; audio-engine has no HTTP), D23:
+  - The downloader (04) is the only writer of `<episode_id>.part` and always fills it in
+    order from byte 0. Playing an episode that isn't downloaded starts its download at top priority.
+  - `PartFileSource` reads the `.part` file behind the download frontier, so a streamed
+    episode becomes a download as it plays. Catching up with the frontier = `Buffering`.
+  - A seek past the frontier waits if the download will reach it within ~2 s; otherwise it
+    opens a `RangeSource`: a separate range request read through a bounded buffer and never
+    written to the `.part` file. Playback stays on that response until the next seek or the
+    end; it never switches back to the `.part` file mid-play, because two responses may
+    contain different audio (L1).
 - Range requests send `If-Range` with the ETag (or Last-Modified). A `200` instead of `206`,
   or a changed `Content-Length`, means the file changed (dynamic ads): discard the partial
   file, restart, seek by time. Never splice (L1).

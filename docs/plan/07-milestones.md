@@ -28,16 +28,16 @@ Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
 
 ## M2 — Engine on Android + background playback (R3, R4, R6, R13)
 - [ ] AAudio sink (session ID, route-change reopen, stop after 60 s paused)
-- [ ] `PlaybackService` as `MediaLibraryService` with browse tree (Auto-ready); `RustPlayer`
+- [ ] `PlaybackService` as `MediaLibraryService` (Auto-ready; browse tree in M3); `RustPlayer`
+      playing a file or URL entered on a debug screen
 - [ ] Commands declared; notification slots: play/pause, back, forward collapsed;
       speed and mark played in overflow
 - [ ] Skip inputs from app, notification, headset and car routed to `skip_input`
 - [ ] Audio focus, becoming-noisy, EQ broadcast
-- [ ] Position persisted; resume after `am kill`; playback resumption after reboot
-- [ ] Auto Backup rules + WAL checkpoint on background
 - [ ] Spike S1: custom large-button notification on Android 13–17; go/no-go in 09 (O9)
 - [ ] Wake-lock test with screen off; decide O8
-Accept: 08 device checklist sections A and B pass on two devices.
+Accept: 08 device checklist sections A and B pass on two devices, except reboot resume
+(needs the library; M3).
 
 ## M3 — Library (R5, R6, R8, R15)
 - [ ] Schema + migrations; subscribe by URL; refresh with conditional GET
@@ -46,8 +46,12 @@ Accept: 08 device checklist sections A and B pass on two devices.
 - [ ] Played rule with per-podcast tail
 - [ ] Skip at start (plain value) and "from start"
 - [ ] Podcast settings; basic UI: library list, podcast screen, play
+- [ ] Browse tree backed by `browse_children`
+- [ ] Position persisted; resume after `am kill`; playback resumption after reboot
+- [ ] Auto Backup rules + WAL checkpoint on background
 Accept: subscribe to 3 real feeds; finish an episode; next plays in the configured order,
-starting at its skip point.
+starting at its skip point. `am kill` and reboot resume the last episode; backup restore
+(08 D) brings back podcasts and positions.
 
 ## M4 — Search and artwork (R7, R9, L6)
 - [ ] Podcast Index search (read-only key) + keyless fallback
@@ -56,10 +60,11 @@ starting at its skip point.
 Accept: search works with the key removed; now-playing artwork is the original resolution.
 
 ## M5 — Downloads (R11, R12, L1, L4)
-- [ ] Downloader with If-Range integrity rules; shared `.part` with streaming
+- [ ] Downloader with If-Range integrity rules; single-writer `.part` read by streaming (D23)
 - [ ] Plan + cleanup pure functions with tests; reports in settings
 - [ ] WorkManager refresh/download workers; UIDT for user downloads
-Accept: DAI test server (08) never produces a spliced file; plan tests pass.
+Accept: DAI test server (08) never produces a spliced file, including when seeking past the
+download frontier mid-stream; plan tests pass.
 
 ## M6 — Playback polish (R1, R10)
 - [ ] Speed quality review on speech at 1.2/1.5/2.0x; decide O6
@@ -74,7 +79,7 @@ Accept: zero underruns logged in the long-run test on both devices.
 Accept: screens match 06; TalkBack can operate playback end to end.
 
 ## M8 — Smart skip (R14, R15)
-- [ ] Tap counter (350 ms window) in Rust for all skip inputs
+- [ ] Tap counter (350 ms window) in core for all skip inputs
 - [ ] `resolve_skip` with min/max distance and fallback rules
 - [ ] Offline silence analysis after download; invalidation on new `file_etag`
 - [ ] Live silence analysis on stream look-ahead

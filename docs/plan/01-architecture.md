@@ -40,14 +40,15 @@
 | Thread | Owner | Does |
 |--------|-------|------|
 | Android main | Kotlin | UI, Media3 session, focus callbacks |
-| tokio runtime (2–4 workers) | core | network, feed parsing, db writes, artwork |
-| engine control | audio-engine | commands, tap counter timing, stream lifecycle |
+| tokio runtime (2–4 workers) | core | network, feed parsing, db writes, artwork, skip tap counter (10) |
+| engine control | audio-engine | commands, stream lifecycle |
 | decode | audio-engine | read, decode, resample, stretch, push to ring, look-ahead analysis tap |
 | analysis (low priority) | core | full-file silence analysis after download |
 | AAudio callback | system | pop from ring into device buffer; real-time rules apply |
 
 Commands into the engine go through a bounded channel. The real-time thread and the decode
-thread communicate only through the lock-free ring and atomics.
+thread communicate only through the lock-free ring and atomics. The engine knows nothing
+about taps or silences: core resolves each skip to a target and sends a plain seek (D22).
 
 ## FFI surface (sketch, refine in M0)
 ```rust

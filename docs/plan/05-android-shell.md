@@ -85,7 +85,7 @@ Whether playback with the screen off needs a partial wake lock is tested in M2 (
   a half-written database. Auto Backup is capped at 25 MB per app.
 
 ## Android Auto readiness (D15)
-- From M2: `MediaLibrarySession.Callback` with a browse tree
+- From M2 the service is a `MediaLibraryService`; from M3 a `MediaLibrarySession.Callback` serves a browse tree
   (root → "in progress", "new", "podcasts" → podcast → episodes) backed by `browse_children`.
 - Browse items use the 512 px artwork.
 - M10: `automotive_app_desc.xml`, voice search, help text (06).

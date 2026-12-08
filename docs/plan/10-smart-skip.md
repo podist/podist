@@ -15,7 +15,7 @@ presses, without ever skipping more than the user meant to. Builds on 02, 03, 04
   window passes (this delay applies to all inputs).
 - Three or more taps count as one double tap. No escalation.
 - Same logic for app buttons, notification, Bluetooth, headset next/previous and car
-  controls; tap timing lives in Rust.
+  controls; tap timing lives in core (D22).
 - Fixed steps (15/30 s), smart single tap and distances are global settings; smart single
   tap can be overridden per podcast.
 
@@ -51,8 +51,9 @@ A 10 ms fade (02) prevents clicks.
   pure, table-tested.
 - Skip at start with snap (R15) uses the same silence data: nearest silence end within
   ±5 s of `skip_start_s`, else the plain value.
-- The engine's tap counter receives every `skip_input`, waits out the 350 ms window, then
-  calls `resolve_skip` and emits `smart_skip_landed` when the target came from a silence.
+- Core's tap counter receives every `skip_input`, waits out the 350 ms window on a tokio
+  timer, calls `resolve_skip`, sends the engine a plain seek, and emits `smart_skip_landed`
+  when the target came from a silence. The engine never sees taps or silences (D22).
 
 ## UI (06)
 - No markers on the progress line.

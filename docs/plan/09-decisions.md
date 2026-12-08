@@ -31,6 +31,9 @@
 - **D20 Audio crates are MIT** (`audio-engine`, `audio-aaudio`, `audio-cpal`); never depend on GPL code.
 - **D21 Hosted at github.com/podist/podist (org `podist`); package ID `io.github.podist.app`.**
   Releases tagged `vX.Y.Z` for F-Droid builds.
+- **D22 Skip tap counting lives in core**, not audio-engine. The engine only receives seeks.
+- **D23 The downloader is the only writer of a `.part` file**, filling it in order from byte 0.
+  Streaming reads behind it; seeks past it use a separate range request kept out of the file.
 
 ## Open (decide at the listed milestone)
 | ID | Question | Options | Decide by |
@@ -45,3 +48,6 @@
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-08 — D22 — tap counter and `resolve_skip` call moved from the engine control thread to core — `resolve_skip` is in core, and the MIT engine must not depend on core or know skip concepts (D20).
+- 2026-12-08 — D23 — single in-order writer for `.part`; out-of-range seeks stream from a separate, unsaved range request — streamer and downloader writing one file out of order would splice responses (L1).
+- 2026-12-08 — position persistence, resume, backup and browse tree moved from M2 to M3 — they need the schema, which lands in M3.
