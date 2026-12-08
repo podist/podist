@@ -111,6 +111,7 @@ name = "audio-aaudio"
 version = "0.1.0"
 dependencies = [
  "audio-engine",
+ "libc",
  "ndk",
 ]
 

@@ -57,6 +57,10 @@ pub enum SinkError {
     NoDevice,
     #[error("audio backend error: {0}")]
     Backend(String),
+    /// `start` got a different format than `open` reported (e.g. the route changed in
+    /// between). Call `open` again and build a renderer for the new format.
+    #[error("output format changed to {} Hz × {}", .0.sample_rate, .0.channels)]
+    FormatChanged(SinkInfo),
 }
 
 /// An audio output stream. One per session; reopened only on route changes or after a
@@ -96,5 +100,20 @@ pub trait Sink: Send {
     /// engine then reopens it on a normal thread (02, never from the callback).
     fn is_disconnected(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_change_names_the_new_format() {
+        let e = SinkError::FormatChanged(SinkInfo {
+            sample_rate: 44_100,
+            channels: 2,
+            session_id: None,
+        });
+        assert_eq!(e.to_string(), "output format changed to 44100 Hz × 2");
     }
 }
