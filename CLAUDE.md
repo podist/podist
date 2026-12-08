@@ -59,7 +59,8 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 
 ## Branch close-out (before every merge)
 1. **Gates.** All must pass; no merging with a failure. Same list as `.github/workflows/ci.yml`.
-   - `./scripts/check-spdx.sh`, `./scripts/check-deps.sh`, `./scripts/check-vendored.sh`
+   - `./scripts/check-spdx.sh`, `./scripts/check-deps.sh`, `./scripts/check-vendored.sh`,
+     `./scripts/check-ndk.sh`
    - in `rust/`: `cargo fmt --all --check`
    - `cargo clippy --workspace --all-targets --locked -- -D warnings` (lint policy below)
    - `cargo test --workspace --locked`
@@ -119,3 +120,5 @@ docs/plan/                   this plan
 - `./gradlew :app:installDebug` from `android/` (Gradle invokes cargo-ndk and uniffi-bindgen;
   needs no env vars: JDK 21, SDK and NDK are found by Gradle, cargo via PATH or ~/.cargo/bin)
 - `.env` (via direnv) is only for running `cargo ndk`, `adb` and `sdkmanager` by hand
+- `scripts/fdroid-build.sh [ref]`: F-Droid build of a commit in Docker (~25 min); at each
+  milestone end and before releases

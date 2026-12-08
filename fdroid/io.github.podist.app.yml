@@ -1,0 +1,38 @@
+# F-Droid build metadata (fdroiddata format). Used by scripts/fdroid-build.sh for local
+# builds, and the basis for the inclusion request (M9).
+Categories:
+  - Multimedia
+License: GPL-3.0-or-later
+AuthorName: podist contributors
+SourceCode: https://github.com/podist/podist
+IssueTracker: https://github.com/podist/podist/issues
+
+AutoName: podist
+
+RepoType: git
+Repo: https://github.com/podist/podist.git
+
+Builds:
+  - versionName: 0.1.0
+    versionCode: 1
+    commit: v0.1.0
+    subdir: android/app
+    sudo:
+      - apt-get update
+      - apt-get install -y gcc libc6-dev openjdk-21-jdk-headless
+    gradle:
+      - yes
+    srclibs:
+      - rustup@1.29.3
+    prebuild:
+      - $$rustup$$/rustup-init.sh -y --default-toolchain none --profile minimal
+      - source $HOME/.cargo/env
+      # From rust/, so rust-toolchain.toml applies: installs the pinned toolchain and Android
+      # targets, then cargo-ndk with that toolchain. (No default toolchain is set.)
+      - cd ../../rust && rustup toolchain install && cargo install cargo-ndk --version 4.1.2 --locked
+    ndk: 30.0.16248370
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.1.0
+CurrentVersionCode: 1

@@ -36,6 +36,16 @@ fun cargoExecutable(): String =
         ?.path ?: "cargo"
 
 abstract class CargoNdkTask : DefaultTask() {
+    companion object {
+        // Android ABI → Rust target triple (what cc reads in CFLAGS_<triple>).
+        val ABI_TRIPLES =
+            mapOf(
+                "arm64-v8a" to "aarch64-linux-android",
+                "armeabi-v7a" to "armv7-linux-androideabi",
+                "x86_64" to "x86_64-linux-android",
+            )
+    }
+
     @get:Inject abstract val exec: ExecOperations
 
     @get:InputFiles
@@ -57,16 +67,40 @@ abstract class CargoNdkTask : DefaultTask() {
 
     @get:Internal abstract val searchPath: Property<String>
 
+    @get:Internal abstract val cargoHome: Property<String>
+
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun build() {
         val out = outputDir.get().asFile
         out.deleteRecursively()
+        // Reproducible output (01): map machine-specific paths (crate registry, checkout, NDK)
+        // to fixed names, for Rust panic locations and C/C++ __FILE__ strings alike.
+        val ndk = ndkDir.get().asFile.path
+        val maps =
+            mapOf(cargoHome.get() to "/cargo", rustDir.get().asFile.path to "/podist", ndk to "/ndk")
+        // Shell-quoted (with CC_SHELL_ESCAPED_FLAGS) so paths containing spaces stay one flag.
+        val ccFlags =
+            maps.entries.joinToString(" ") { (from, to) ->
+                "'" + "-ffile-prefix-map=$from=$to".replace("'", "'\\''") + "'"
+            }
         exec.exec {
             workingDir = rustDir.get().asFile
-            environment("ANDROID_NDK_HOME", ndkDir.get().asFile.path)
+            environment("ANDROID_NDK_HOME", ndk)
             environment("PATH", searchPath.get())
+            // Replaces any RUSTFLAGS or cargo-config rustflags for this build (01).
+            environment(
+                "CARGO_ENCODED_RUSTFLAGS",
+                maps.entries.joinToString("\u001f") { (from, to) -> "--remap-path-prefix=$from=$to" },
+            )
+            // Per-target keys only: plain CFLAGS would also reach host-side C builds, where
+            // cargo-ndk adds the Android --target flag to it.
+            environment("CC_SHELL_ESCAPED_FLAGS", "1")
+            for (triple in abis.get().map(ABI_TRIPLES::getValue)) {
+                environment("CFLAGS_$triple", ccFlags)
+                environment("CXXFLAGS_$triple", ccFlags)
+            }
             commandLine(
                 listOf(cargo.get(), "ndk", "--platform", minSdk.get().toString()) +
                     abis.get().flatMap { listOf("-t", it) } +
@@ -143,6 +177,7 @@ val cargoNdk =
         ndkDir.set(androidComponents.sdkComponents.ndkDirectory)
         searchPath.set(pathWithCargo())
         cargo.set(cargoExecutable())
+        cargoHome.set(System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo")
         outputDir.set(layout.buildDirectory.dir("generated/rustJniLibs"))
     }
 

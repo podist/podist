@@ -152,12 +152,28 @@ emulator in M0: valid certificates pass; expired, self-signed and wrong-host one
 - Gradle wrapper pinned with `distributionSha256Sum`; the daemon runs on JDK 21
   (`gradle/gradle-daemon-jvm.properties`, no auto-download).
 - No prebuilt native libraries in the repo.
-- Rust native libs must be byte-reproducible: pinned NDK version, `--remap-path-prefix`
-  (or `trim-paths`) for the cargo registry, workspace and NDK paths, symbols stripped. Checked in M0.
-- Prebuilt artifacts pulled in by dependencies need an F-Droid scanner check in M0:
-  the JNA aar (bundles `libjnidispatch.so`) and the Maven repo that
-  `rustls-platform-verifier-android` ships inside its crate (use the crates.io copy, not a
-  GitHub-fetched aar). Also check JNA's native lib for 16 KB page alignment (Android 15+).
+- Native libs are byte-reproducible on the same host platform: pinned NDK; `cargoNdk` maps
+  the cargo home, the checkout and the NDK to `/cargo`, `/podist` and `/ndk`
+  (`--remap-path-prefix` for Rust; `-ffile-prefix-map` in per-target `CFLAGS_<triple>` and
+  `CXXFLAGS_<triple>` for C/C++); release profile strips symbols. Verified in M0: two clean
+  clones at different paths give identical `.so` files and an identical unsigned APK, and so
+  does a checkout whose path contains a space built with a separate `CARGO_HOME`. No build
+  produces absolute paths in the `.so`. (The NDK location itself wasn't moved in a test.)
+- Gradle's Rust build sets `CARGO_ENCODED_RUSTFLAGS`, which replaces any `RUSTFLAGS` or
+  cargo-config `rustflags`: put Android rustflags in `cargoNdk`, not in `.cargo/config.toml`.
+- The NDK version is pinned in Gradle, CI and the F-Droid recipe; `scripts/check-ndk.sh`
+  checks they agree.
+- Not reproducible across host platforms (macOS vs Linux): Cargo hashes the host-built build
+  scripts and proc-macros into downstream crates' metadata, which changes symbol names and
+  code layout. Anything compared with F-Droid's build must be built on Linux x86_64 (O16).
+- F-Droid: `fdroid/io.github.podist.app.yml` is the build recipe; `scripts/fdroid-build.sh`
+  runs it in fdroidserver's Docker image. M0: build and scanner pass (the scanner only removes
+  the Gradle wrapper jar and `gradle-daemon-jvm.properties`, as for every app); the resulting
+  APK runs on the emulator.
+- 16 KB pages: all 64-bit libraries, JNA's included, have 16 KB-aligned LOAD segments
+  (NDK r30 default); armv7 is 4 KB, which is fine since 16 KB devices are 64-bit.
+- Versions: tag `vX.Y.Z`; `versionName` = `X.Y.Z` = the Rust workspace version; `versionCode`
+  goes up by 1 per release. F-Droid tracks tags (`UpdateCheckMode: Tags`).
 - R8 keep rules for JNA and generated UniFFI classes from M0.
 - Workspace `Cargo.toml`: `repository = "https://github.com/podist/podist"`.
 - Kotlin package root `io.github.podist.app`; `uniffi.toml` `package_name = "io.github.podist.app.core"`.

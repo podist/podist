@@ -93,6 +93,7 @@ this table if a later version is taken.
 | O9 | Large-button custom notification | system media controls only / custom layout (spike S1) | M2 |
 | O11 | Automatic skipping | opt-in per podcast / never | after M8 |
 | O12 | Extra break sources: chapter edges, repeated-audio fingerprints, transcripts | add / skip | after M8 |
+| O16 | Release signing on F-Droid | F-Droid signs / reproducible build verified against our signature (needs our release builds on Linux x86_64, 01) | M9 |
 | O15 | Smart-skip thresholds (start: 2 min double, 60 s single, 600 ms / −30 dB silence, 350 ms tap window, 150 ms landing offset) | tune from jump logs | end of M8 |
 
 ## Log
@@ -111,3 +112,4 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — D30 — vendor rustls-platform-verifier's Kotlin component — upstream now ships it only as a prebuilt AAR from a GitHub-hosted Maven repo, which F-Droid's source builds would reject; the AAR also forces `-dontobfuscate` app-wide.
 - 2026-12-08 — D31 — ktlint over detekt — detekt's last stable (1.23.8) predates Kotlin 2.5 and detekt 2 is alpha.
 - 2026-12-08 — note — exported async calls spawn onto core's runtime — found on the emulator: UniFFI polled the TLS handshake on the UI thread and the verifier's Java revocation fetch hit `NetworkOnMainThreadException`.
+- 2026-12-08 — note — M0 build checks: same-host builds are byte-identical (two clean clones, `.so` and unsigned APK); F-Droid build and scanner pass and the APK runs; 64-bit libraries are 16 KB-aligned, so no JNA workaround is needed. macOS and Linux builds differ in every crate with a build script or proc-macro dependency (host-dependent Cargo metadata hashes), which raises O16.
