@@ -61,27 +61,33 @@ pub enum SinkError {
 
 /// An audio output stream. One per session; reopened only on route changes or after a
 /// long pause (02).
+///
+/// Lifecycle: [`Sink::open`] picks the device and reports its format, so the caller can
+/// build a renderer for it; [`Sink::start`] installs that renderer and starts the stream;
+/// [`Sink::stop`] stops it and drops the renderer. Starting again takes a new renderer,
+/// built for the format the latest `open` reported (a route change can change it).
 pub trait Sink: Send {
-    /// Opens the stream with `render` as its callback. Does not start it.
+    /// Selects the output device and reports its native format. Nothing plays yet.
     ///
     /// # Errors
     /// [`SinkError`] if no device is available or the backend refuses the stream.
-    fn open(
-        &mut self,
-        config: SinkConfig,
-        render: Box<dyn RenderFn>,
-    ) -> Result<SinkInfo, SinkError>;
+    fn open(&mut self, config: SinkConfig) -> Result<SinkInfo, SinkError>;
 
+    /// Starts the stream, calling `render` from the device's real-time thread.
+    ///
     /// # Errors
-    /// [`SinkError::Backend`] if the stream can't start.
-    fn start(&mut self) -> Result<(), SinkError>;
+    /// [`SinkError::Backend`] if the stream can't start, or `open` wasn't called.
+    fn start(&mut self, render: Box<dyn RenderFn>) -> Result<(), SinkError>;
 
+    /// Stops the stream and drops the renderer.
+    ///
     /// # Errors
     /// [`SinkError::Backend`] if the stream can't stop.
     fn stop(&mut self) -> Result<(), SinkError>;
 
-    /// Device frames actually presented to the listener, and when, if the backend knows.
-    /// Compared with the frames the renderer has produced, this gives the output latency.
+    /// Device frames presented to the listener since the last [`Sink::start`], and when,
+    /// if the backend knows. Same units as the renderer's rendered-frame count, so the
+    /// difference is the output latency; `render::Timeline` maps it to the audible frame.
     fn presented_frames(&self) -> Option<(u64, Instant)>;
 
     fn session_id(&self) -> Option<i32>;

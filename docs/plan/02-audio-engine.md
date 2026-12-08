@@ -29,13 +29,19 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - The fade lives on the render side (after the ring), so pause and seek take effect at once
   rather than after the 2–4 s of buffered audio. 10 ms linear fade in and out.
 - Pause: fade out, then hold; nothing is consumed while paused, so position stays put.
-- Seek = flush handshake: the decode thread stops feeding and requests a flush; the renderer
-  fades out, discards the ring and acknowledges; the decode thread then feeds from the new
-  position and records a clock segment.
-- Running dry while playing = underrun (state `Buffering`); the next audio fades in.
-- Counters: ring frames written (feeder), ring frames consumed (played or discarded) and device
-  frames rendered (silence included). Position = clock segment lookup of
-  (consumed − output latency), latency = rendered − presented frames reported by the sink.
+- Seek = flush handshake, run by the decode thread (`Feeder::request_flush`): it stops
+  feeding; the renderer fades out, discards the ring and acknowledges; the decode thread then
+  feeds from the new position and records a clock segment. If the sink stopped (renderer
+  dropped), the flush counts as done.
+- Running dry while playing = state `Buffering`; the next audio fades in. It counts as an
+  underrun only if audio had played since the last start or seek.
+- Position: every callback records which device frames carried which ring frames. `Timeline`
+  maps the sink's presented device frame to the ring frame being heard (silence and flushed
+  audio never map), and `Clock` maps that ring frame to (source, ms). Exact across seeks and
+  pauses. Without a presented count from the sink, use the rendered count (no latency).
+- `Sink` lifecycle: `open()` reports the device format; `start(renderer)` installs a renderer
+  built for that format; `stop()` drops it. Restarting (after a long pause or a route change)
+  builds a new ring at the current position.
 
 ## Buffering and the clock (L1, R2, R6)
 - Decode thread keeps ≥2 s decoded audio in the ring (target 4 s on streams).

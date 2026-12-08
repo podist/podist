@@ -46,6 +46,10 @@
 - **D30 rustls-platform-verifier's Kotlin component is vendored** at the exact version in
   `Cargo.lock` and built from source; `scripts/check-vendored.sh` enforces both.
 - **D31 Kotlin style linter: ktlint** (`org.jlleitschuh.gradle.ktlint`).
+- **D32 Render-side fades, flush handshake, timeline positions.** The 10 ms pause/seek fade
+  runs in the renderer after the ring; seeks discard the ring via a handshake started by the
+  decode thread; position comes from per-callback checkpoints (device frames → ring frames),
+  not from a latency estimate.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -113,3 +117,4 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — D31 — ktlint over detekt — detekt's last stable (1.23.8) predates Kotlin 2.5 and detekt 2 is alpha.
 - 2026-12-08 — note — exported async calls spawn onto core's runtime — found on the emulator: UniFFI polled the TLS handshake on the UI thread and the verifier's Java revocation fetch hit `NetworkOnMainThreadException`.
 - 2026-12-08 — note — M0 build checks: same-host builds are byte-identical (two clean clones, `.so` and unsigned APK); F-Droid build and scanner pass and the APK runs; 64-bit libraries are 16 KB-aligned, so no JNA workaround is needed. macOS and Linux builds differ in every crate with a build script or proc-macro dependency (host-dependent Cargo metadata hashes), which raises O16.
+- 2026-12-08 — D32 — fade after the ring, flush handshake, checkpoint timeline — a fade before the ring (as 02 first had it) would delay pause and seek by the 2–4 s buffer; a latency estimate (rendered − presented) misreports position right after a seek (discarded frames) and while paused (silence in flight).

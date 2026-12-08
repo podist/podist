@@ -37,8 +37,11 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// # Panics
+    /// If `sample_rate` is zero.
     #[must_use]
     pub fn new(sample_rate: u32) -> Self {
+        assert!(sample_rate > 0, "sample_rate must be non-zero");
         Self {
             sample_rate: f64::from(sample_rate),
             segments: VecDeque::new(),
@@ -118,6 +121,12 @@ mod tests {
 
     fn ms(clock: &Clock, frame: u64) -> u64 {
         clock.position(frame).unwrap().ms
+    }
+
+    #[test]
+    #[should_panic(expected = "non-zero")]
+    fn zero_sample_rate_is_rejected() {
+        let _ = Clock::new(0);
     }
 
     #[test]
