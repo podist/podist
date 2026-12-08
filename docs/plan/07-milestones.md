@@ -7,11 +7,11 @@ Tick boxes as tasks land. Each milestone ends with its acceptance check passing.
 - [x] Cargo workspace with all crates from 01 (empty APIs compile)
 - [x] Root LICENSE (GPL-3.0-or-later), MIT LICENSE in each audio crate, SPDX headers
 - [x] `rust-toolchain.toml`, `--locked` builds, `deny.toml` + `cargo deny` in CI
-- [ ] Gradle builds Rust for arm64-v8a, armeabi-v7a, x86_64 (cargo-ndk); bindings generated at build
-- [ ] UniFFI wired: `App::new` + `version()` callable from Kotlin
-- [ ] Android init shim + rustls-platform-verifier; an HTTPS request works on device
-- [ ] R8 keep rules for JNA and generated UniFFI classes
-- [ ] Compose app shows version string from Rust; all text from `strings.xml`
+- [x] Gradle builds Rust for arm64-v8a, armeabi-v7a, x86_64 (cargo-ndk); bindings generated at build
+- [x] UniFFI wired: `App::new` + `version()` callable from Kotlin
+- [x] Android init shim + rustls-platform-verifier; an HTTPS request works on device
+- [x] R8 keep rules for JNA and generated UniFFI classes
+- [x] Compose app shows version string from Rust; all text from `strings.xml`
 - [ ] F-Droid metadata in `fastlane/metadata/android/en-US/` (title, descriptions, changelogs,
       source and issue tracker URLs); tags `vX.Y.Z` with `versionCode` in Gradle
 - [ ] Local F-Droid build check (fdroidserver in a container) from a clean checkout;

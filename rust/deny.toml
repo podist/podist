@@ -2,10 +2,23 @@
 
 [graph]
 all-features = true
+# Only the targets we build: Android ABIs, Linux (CI, F-Droid) and macOS (dev).
+targets = [
+    "aarch64-linux-android",
+    "armv7-linux-androideabi",
+    "x86_64-linux-android",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
 
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # basic-toml is unmaintained (not vulnerable). Reached only through uniffi_bindgen
+    # (feature `bindgen`), a host build tool that is never shipped in the app.
+    { id = "RUSTSEC-2026-0374", reason = "host-only bindgen tool dependency" },
+]
 
 [licenses]
 version = 2

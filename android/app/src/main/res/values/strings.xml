@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="app_name" translatable="false">podist</string>
+    <string name="version_label">podist %1$s</string>
+    <string name="https_check_pending">https check…</string>
+    <string name="https_check_ok">https check: %1$s</string>
+    <string name="https_check_failed">https check failed: %1$s</string>
+</resources>

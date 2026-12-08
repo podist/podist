@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! podist core: library, feeds, database, search, artwork, downloads and policies.
 
+pub mod net;
+
 /// The podist version, from the workspace manifest.
 #[must_use]
 pub fn version() -> &'static str {

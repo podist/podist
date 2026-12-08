@@ -43,7 +43,7 @@
 | Thread | Owner | Does |
 |--------|-------|------|
 | Android main | Kotlin | UI, Media3 session, focus callbacks |
-| tokio runtime (2–4 workers) | core | network, feed parsing, db writes, artwork, skip tap counter (10) |
+| tokio runtime (2 workers at M0) | core (owned by `App`) | network, feed parsing, db writes, artwork, skip tap counter (10) |
 | engine control | audio-engine | commands, stream lifecycle |
 | decode | audio-engine | read, decode, resample, stretch, push to ring |
 | analysis (low priority) | core | silence analysis of the download file, incremental behind the download frontier (10) |
@@ -107,7 +107,12 @@ pub trait AppEvents: Send + Sync {
     fn smart_skip_landed(&self);                   // UI haptic tick
 }
 ```
-- `async` exports become Kotlin `suspend` functions.
+- `async` exports become Kotlin `suspend` functions. Each spawns its work onto core's tokio
+  runtime and only awaits the handle: UniFFI polls a future on whatever thread Kotlin awaits
+  from (often the UI thread), and TLS verification calls back into Java networking, which
+  Android forbids on the main thread.
+- The sketch above is the target; `AppConfig` fields and `AppEvents` are added when a feature
+  first needs them.
 - Callbacks arrive on Rust threads. Kotlin hops to the main looper before touching Media3 or UI.
 - `AppConfig`: `data_dir`, `cache_dir`, `downloads_dir`, user agent, Podcast Index read-only key.
 
@@ -119,24 +124,33 @@ from `App` queries after `library_changed`. One process; `App` is created in
 
 ## Errors
 `thiserror` enums in core, mapped to one `AppError` (UniFFI error) with a user-safe message
-and a `kind` (Network, NotAFeed, Unsupported, Storage, Internal).
+and a `kind` (Network, NotAFeed, Unsupported, Storage, Internal). It is a flat error
+(`#[uniffi(flat_error)]`): Kotlin gets `AppException.<Kind>` whose `message` is the Rust
+`Display` text. Network messages include the full cause chain. Kinds are added as used.
 
 ## Android init shim (the one JNI exception)
 UniFFI loads the library through JNA, which does not call `JNI_OnLoad`, so Rust never
 receives the JavaVM or Context. `rustls-platform-verifier` needs both.
-- Kotlin: `System.loadLibrary("podist_ffi")` then `NativeInit.init(applicationContext)` in
+- Kotlin: `NativeInit` loads `podist_ffi`; `NativeInit.init(applicationContext)` runs in
   `Application.onCreate`, before `App.new`.
-- Rust: `JNI_OnLoad` stores the JavaVM; the `init` JNI function initialises the verifier.
+- Rust: one function, `Java_io_github_podist_app_core_NativeInit_init`, calls
+  `rustls_platform_verifier::android::init_with_env`, which stores the JavaVM itself. No
+  `JNI_OnLoad`. Errors and panics become a Kotlin `RuntimeException`.
 
 ## TLS
-`reqwest` with rustls and `rustls-platform-verifier`: Android's system trust store,
-including user-installed certificates. Verify in M0 that its Android component builds
-from source under F-Droid.
+`reqwest` with rustls (aws-lc-rs provider, D29) and `rustls-platform-verifier`: Android's
+system trust store, including user-installed certificates. The verifier's Kotlin component
+is vendored and built from source (D30, `android/bindings/src/vendor/`). Checked on an
+emulator in M0: valid certificates pass; expired, self-signed and wrong-host ones fail.
 
 ## Build reproducibility (F-Droid)
 - `rust-toolchain.toml` pins Rust; `Cargo.lock` committed; builds use `--locked`.
-- Gradle runs cargo-ndk for arm64-v8a, armeabi-v7a, x86_64. UniFFI bindings are generated
-  from a host (debug) build of the ffi crate during the Gradle build; nothing generated is committed.
+- Gradle runs cargo-ndk for arm64-v8a, armeabi-v7a, x86_64 (`:bindings:cargoNdk`, always
+  `--release`). UniFFI bindings are generated from a host (debug) build of the ffi crate
+  (`:bindings:uniffiBindgen`, `--features bindgen`); nothing generated is committed. The app
+  sets `abiFilters` to those three ABIs, since JNA ships more.
+- Gradle wrapper pinned with `distributionSha256Sum`; the daemon runs on JDK 21
+  (`gradle/gradle-daemon-jvm.properties`, no auto-download).
 - No prebuilt native libraries in the repo.
 - Rust native libs must be byte-reproducible: pinned NDK version, `--remap-path-prefix`
   (or `trim-paths`) for the cargo registry, workspace and NDK paths, symbols stripped. Checked in M0.

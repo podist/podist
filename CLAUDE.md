@@ -59,14 +59,15 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 
 ## Branch close-out (before every merge)
 1. **Gates.** All must pass; no merging with a failure. Same list as `.github/workflows/ci.yml`.
-   - `./scripts/check-spdx.sh` and `./scripts/check-deps.sh`
+   - `./scripts/check-spdx.sh`, `./scripts/check-deps.sh`, `./scripts/check-vendored.sh`
    - in `rust/`: `cargo fmt --all --check`
    - `cargo clippy --workspace --all-targets --locked -- -D warnings` (lint policy below)
    - `cargo test --workspace --locked`
    - `cargo deny check`
    - `cargo llvm-cov --workspace --locked` (coverage report)
-   - `cargo check --workspace --locked --target <t>` for each Android target
-   - once Android exists: `./gradlew testDebugUnitTest lintDebug` (Android Lint, warnings as errors)
+   - `cargo ndk -t <abi> --platform 28 check --workspace --locked` for arm64-v8a,
+     armeabi-v7a, x86_64 (needs the NDK C compiler: aws-lc-sys builds C)
+   - in `android/`: `./gradlew ktlintCheck lintDebug testDebugUnitTest` (Android Lint, warnings as errors)
 2. **Coverage.** Aim for near 100% line coverage. Every uncovered region is either tested
    or listed in the summary with its reason (e.g. AAudio callback glue, JNI shim, code only
    reachable on a device). Pure policy functions have no exceptions.
@@ -85,7 +86,8 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 - Suppress only with `#[expect(lint, reason = "...")]`, never a bare `#[allow]` (enforced by
   `allow_attributes` and `allow_attributes_without_reason`).
 - Product names that pedantic `doc_markdown` flags go in `clippy.toml` `doc-valid-idents`.
-- Kotlin: Android Lint with warnings as errors; style linter (ktlint or detekt) chosen in M0.
+- Kotlin: Android Lint with warnings as errors, plus ktlint (D31). Vendored code is excluded
+  from ktlint and SPDX checks but not from Android Lint.
 
 ## Repo layout (created in M0)
 ```
@@ -114,4 +116,6 @@ docs/plan/                   this plan
 - `cargo run -p podist-cli -- play <path-or-url> [--speed 1.4]`
 - `cargo run -p podist-cli -- import <feed-url>`
 - `cargo run -p podist-cli -- silences <file>` (smart-skip tuning, see 10)
-- `./gradlew :app:installDebug` (Gradle invokes cargo-ndk and uniffi-bindgen)
+- `./gradlew :app:installDebug` from `android/` (Gradle invokes cargo-ndk and uniffi-bindgen;
+  needs no env vars: JDK 21, SDK and NDK are found by Gradle, cargo via PATH or ~/.cargo/bin)
+- `.env` (via direnv) is only for running `cargo ndk`, `adb` and `sdkmanager` by hand
