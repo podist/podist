@@ -86,11 +86,28 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - Fallback if speech quality isn't good enough: Signalsmith Stretch via `signalsmith-stretch`
   or `ssstretch` (C++ build). Decided in M6 (O6).
 
-## Decoding
-- symphonia features: `mp3`, `aac`, `isomp4`, `ogg`, `vorbis`, `flac`, `wav`.
+## Decoding (`audio-engine::decode`)
+- symphonia 0.6 features: `mp3`, `aac`, `isomp4`, `ogg`, `vorbis`, `flac`, `wav`, `pcm`.
+- `Decoder` trait: native format, duration, `next_chunk` (interleaved f32), sample-accurate
+  `seek`. After a seek, output before the target is dropped per packet using the packet's own
+  timestamps (decoders differ in what they emit right after a reset; Vorbis emits nothing for
+  the first packet).
+- Gapless trim verified: MP3 (LAME/Xing) and FLAC decode to exactly the encoded length. Ogg
+  follows its granule positions. AAC in MP4/ADTS keeps its priming (accepted).
+- Errors: a read failure is `Io`, never `Unsupported`, even during probing (symphonia's probe
+  hides read errors; the decoder watches its source to tell them apart). A read failure
+  mid-stream is an error, not an ending. Damaged packets are skipped.
 - HE-AAC, Opus, or any symphonia failure → NDK `AMediaCodec` (`ndk` `media` feature) behind
   the same `Decoder` trait. Android only.
 - Probe by content, not file extension or MIME type.
+
+## Resampling and channels (`audio-engine::resample`)
+- rubato's FFT resampler (fixed ratio; rubato's highest-quality mode, and fast). Equal rates
+  bypass it: samples pass through bit-identical (R1).
+- Startup delay trimmed, tail flushed at end of stream: `n` input frames give exactly
+  `round(n × out/in)` output frames, so no silence is added at episode boundaries (R2).
+- Channel mapping: same count copies; mono to every channel; to mono averages; otherwise the
+  first channels are kept.
 
 ## Sources
 - `FileSource`: downloaded episode (preferred).

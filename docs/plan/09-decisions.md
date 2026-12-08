@@ -75,6 +75,7 @@ this table if a later version is taken.
 | serde | 1.0.229 | |
 | image | 0.25.10 | |
 | uniffi | 0.33.0 | |
+| audioadapter-buffers | 5.2.0 | rubato's buffer adapters |
 | jni | 0.22.4 | android only; same version rustls-platform-verifier uses |
 | aws-lc-rs | 1.19.0 | via reqwest (D29) |
 | Gradle | 9.9.3 | wrapper, SHA-256 pinned; daemon on JDK 21 |

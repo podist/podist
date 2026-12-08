@@ -12,5 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+audioadapter-buffers = "5.2.0"
 rtrb = "0.4.1"
+rubato = "5.1.0"
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "isomp4", "ogg", "vorbis", "flac", "wav", "pcm"] }
 thiserror = "2.0.21"
