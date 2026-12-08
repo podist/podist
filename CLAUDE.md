@@ -29,7 +29,8 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 - `audio-engine`, `audio-aaudio`, `audio-cpal` are MIT, must not depend on `core`, `ffi`,
   any GPL crate, Android UI, or podcast concepts. They are reused by future audio projects.
 - The app and `core`, `ffi`, `cli` are GPL-3.0-or-later. Every source file has an SPDX header.
-  `cargo deny check licenses` enforces the split in CI.
+  `cargo deny check licenses` enforces the split; `scripts/check-deps.sh` enforces which
+  crate may depend on which (01).
 - 100% free software. No proprietary dependencies, services, analytics, or crash reporters.
   Every build must work from a clean checkout on F-Droid's build servers.
 - Local-first: no accounts, no sync, no server of our own.
@@ -58,7 +59,7 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 
 ## Branch close-out (before every merge)
 1. **Gates.** All must pass; no merging with a failure. Same list as `.github/workflows/ci.yml`.
-   - `./scripts/check-spdx.sh`
+   - `./scripts/check-spdx.sh` and `./scripts/check-deps.sh`
    - in `rust/`: `cargo fmt --all --check`
    - `cargo clippy --workspace --all-targets --locked -- -D warnings` (lint policy below)
    - `cargo test --workspace --locked`

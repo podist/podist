@@ -35,10 +35,8 @@ exceptions = [
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-# D20: the MIT audio crates must never depend on GPL code.
-deny = [
-    { crate = "podist-core", wrappers = ["podist-ffi", "podist-cli"] },
-]
+# Which crate may depend on which (01, D20) is checked by scripts/check-deps.sh;
+# cargo-deny can't express "nothing may depend on this crate".
 
 [sources]
 unknown-registry = "deny"

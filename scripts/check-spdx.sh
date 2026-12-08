@@ -1,19 +1,21 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Fails if a source file lacks an SPDX header in its first 3 lines, or if an MIT audio
-# crate contains a GPL header (01, D20).
+# Every source file needs an SPDX header in its first 3 lines: MIT in the audio crates,
+# GPL-3.0-or-later everywhere else (01, D17, D20).
 set -eu
 cd "$(dirname "$0")/.."
-status=0
-for f in $(git ls-files --cached --others --exclude-standard -- '*.rs' '*.kt' '*.kts' '*.sh'); do
-  if ! head -n 3 "$f" | grep -q 'SPDX-License-Identifier: '; then
-    echo "missing SPDX header: $f"; status=1
-  fi
-  case "$f" in
-    rust/crates/audio-*)
-      if head -n 3 "$f" | grep -q 'SPDX-License-Identifier: GPL'; then
-        echo "GPL header in MIT crate: $f"; status=1
-      fi ;;
-  esac
-done
-exit $status
+failures=$(git ls-files --cached --others --exclude-standard -- '*.rs' '*.kt' '*.kts' '*.sh' |
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue   # tracked but deleted in the working tree
+    case "$f" in
+      (rust/crates/audio-*) want=MIT ;;
+      (*) want=GPL-3.0-or-later ;;
+    esac
+    if ! head -n 3 "$f" | grep -qx "\(//\|#\) SPDX-License-Identifier: $want"; then
+      echo "$f: expected SPDX-License-Identifier: $want"
+    fi
+  done)
+if [ -n "$failures" ]; then
+  printf '%s\n' "$failures"
+  exit 1
+fi

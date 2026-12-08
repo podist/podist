@@ -8,5 +8,8 @@ fn prints_version() {
         .output()
         .expect("run podist-cli");
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "podist 0.1.0\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("podist {}\n", env!("CARGO_PKG_VERSION"))
+    );
 }

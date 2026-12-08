@@ -39,9 +39,9 @@
   `cache.db` (feed metadata, downloads, silences, artwork; rebuildable, never backed up).
 - **D26 Silence analysis reads the download file only**, incrementally behind the frontier.
   No analysis tap on the decode thread; `RangeSource` audio is never analysed.
-- **D28 Package names `podist-core`, `podist-ffi`, `podist-cli`** (directories unchanged).
 - **D27 Metered pacing:** playback-started downloads on metered networks stay 5 min ahead
   of playback instead of fetching the whole file.
+- **D28 Package names `podist-core`, `podist-ffi`, `podist-cli`** (directories unchanged).
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update

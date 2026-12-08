@@ -12,7 +12,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_matches_manifest() {
-        assert_eq!(version(), "0.1.0");
+    fn version_is_semver() {
+        let parts: Vec<&str> = version().split('.').collect();
+        assert_eq!(parts.len(), 3, "{}", version());
+        assert!(
+            parts.iter().all(|p| p.parse::<u32>().is_ok()),
+            "{}",
+            version()
+        );
     }
 }
