@@ -3,7 +3,7 @@
 Tick boxes as tasks land. Each milestone ends with its acceptance check passing.
 
 ## M0 — Skeleton
-- [ ] Repo `github.com/podist/podist`, applicationId `io.github.podist.app`
+- [x] Repo `github.com/podist/podist`, applicationId `io.github.podist.app`
 - [x] Cargo workspace with all crates from 01 (empty APIs compile)
 - [x] Root LICENSE (GPL-3.0-or-later), MIT LICENSE in each audio crate, SPDX headers
 - [x] `rust-toolchain.toml`, `--locked` builds, `deny.toml` + `cargo deny` in CI
@@ -12,12 +12,13 @@ Tick boxes as tasks land. Each milestone ends with its acceptance check passing.
 - [x] Android init shim + rustls-platform-verifier; an HTTPS request works on device
 - [x] R8 keep rules for JNA and generated UniFFI classes
 - [x] Compose app shows version string from Rust; all text from `strings.xml`
-- [ ] F-Droid metadata in `fastlane/metadata/android/en-US/` (title, descriptions, changelogs,
-      source and issue tracker URLs); tags `vX.Y.Z` with `versionCode` in Gradle
-- [ ] Local F-Droid build check (fdroidserver in a container) from a clean checkout;
-      scanner passes with JNA and the rustls-platform-verifier Maven repo (01)
-- [ ] Two clean builds produce identical `.so` files (path remapping, pinned NDK, strip)
-- [ ] JNA native lib 16 KB page alignment checked; workaround recorded in 09 if needed
+- [x] F-Droid metadata in `fastlane/metadata/android/en-US/` (title, descriptions, changelogs,
+      source and issue tracker URLs in `fdroid/io.github.podist.app.yml`); tags `vX.Y.Z`
+      with `versionCode` in Gradle (01)
+- [x] Local F-Droid build check (fdroidserver in a container) from a clean checkout;
+      scanner passes with JNA and the vendored rustls-platform-verifier (01, D30)
+- [x] Two clean builds produce identical `.so` files (path remapping, pinned NDK, strip)
+- [x] JNA native lib 16 KB page alignment checked; workaround recorded in 09 if needed
 - [x] Record crate versions in 09
 Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local F-Droid build succeeds.
 

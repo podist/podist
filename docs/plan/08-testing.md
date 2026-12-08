@@ -68,3 +68,6 @@ no underruns in an 8 h run.
 ## CI
 `cargo test`, `clippy -D warnings`, `cargo deny check`, Gradle unit tests, local F-Droid
 build, and a reproducibility check (build the release APK twice from clean checkouts and compare).
+Reproducibility only holds on the same host platform (01), so the CI check runs on Linux x86_64
+like F-Droid. `scripts/fdroid-build.sh` is the local F-Droid build (~25 min on Apple silicon,
+emulated); run it at each milestone end and before every release.

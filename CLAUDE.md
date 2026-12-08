@@ -119,3 +119,5 @@ docs/plan/                   this plan
 - `./gradlew :app:installDebug` from `android/` (Gradle invokes cargo-ndk and uniffi-bindgen;
   needs no env vars: JDK 21, SDK and NDK are found by Gradle, cargo via PATH or ~/.cargo/bin)
 - `.env` (via direnv) is only for running `cargo ndk`, `adb` and `sdkmanager` by hand
+- `scripts/fdroid-build.sh [ref]`: F-Droid build of a commit in Docker (~25 min); at each
+  milestone end and before releases
