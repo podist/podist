@@ -21,6 +21,16 @@ Source ──► Demux/Decode ──► f32 frames @ source rate
   Exposed via `audio_session_id()`.
 - After 60 s paused, stop the stream to save power; reopen with the same session ID on play.
 
+## AAudio sink (`audio-aaudio`)
+- Opens without a rate (device native, f32, data callback), usage Media, content Speech,
+  performance/sharing from `SinkConfig` (`ndk` with `api-level-28`). `open` opens a probe
+  stream to learn the format and allocate the session ID, then closes it; `start` opens the
+  real stream and refuses one whose format differs from what `open` reported.
+- The stream lives on its own thread (AAudio streams aren't `Send`). Presented frames come
+  from `AAudioStream_getTimestamp` in the callback (never decreasing). A disconnect from the
+  error callback sets `Sink::is_disconnected`; the engine reopens on a normal thread.
+- Only verifiable on a device or emulator; the code is linted for all three ABIs in the gates.
+
 ## Real-time callback rules
 No allocation, locks, syscalls, logging, or panics. Pop frames from the ring; on shortfall,
 fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic in callbacks.

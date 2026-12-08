@@ -69,8 +69,9 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
    - `cargo test --workspace --locked`
    - `cargo deny check`
    - `cargo llvm-cov --workspace --locked` (coverage report)
-   - `cargo ndk -t <abi> --platform 28 check --workspace --locked` for arm64-v8a,
-     armeabi-v7a, x86_64 (needs the NDK C compiler: aws-lc-sys builds C)
+   - `cargo ndk -t <abi> --platform 28 clippy --workspace --locked -- -D warnings` for
+     arm64-v8a, armeabi-v7a, x86_64 (Android-only code is only linted here; needs the NDK C
+     compiler: aws-lc-sys builds C)
    - in `android/`: `./gradlew ktlintCheck lintDebug testDebugUnitTest` (Android Lint, warnings as errors)
 2. **Coverage.** Aim for near 100% line coverage. Every uncovered region is either tested
    or listed in the summary with its reason (e.g. AAudio callback glue, JNI shim, code only

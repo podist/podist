@@ -53,12 +53,12 @@ jobs:
       - name: Pinned NDK
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
       # aws-lc-sys compiles C, so checking the Android targets needs the NDK.
-      - name: Android targets compile
+      - name: Android targets lint (Android-only code is only compiled here)
         working-directory: rust
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            cargo ndk -t "$abi" --platform 28 check --workspace --locked
+            cargo ndk -t "$abi" --platform 28 clippy --workspace --locked -- -D warnings
           done
       - name: Gradle gates
         working-directory: android

@@ -30,8 +30,9 @@ gate clippy rust cargo clippy --workspace --all-targets --locked -- -D warnings
 gate test rust cargo test --workspace --locked
 gate deny rust cargo deny check
 gate coverage rust cargo llvm-cov --workspace --locked
+# Android-only code (the AAudio sink, the JNI shim) is only compiled, and so only linted, here.
 for abi in arm64-v8a armeabi-v7a x86_64; do
-  gate "android-check-$abi" rust cargo ndk -t "$abi" --platform 28 check --workspace --locked
+  gate "android-clippy-$abi" rust cargo ndk -t "$abi" --platform 28 clippy --workspace --locked -- -D warnings
 done
 gate gradle android ./gradlew ktlintCheck lintDebug testDebugUnitTest
 

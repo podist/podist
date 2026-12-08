@@ -91,4 +91,10 @@ pub trait Sink: Send {
     fn presented_frames(&self) -> Option<(u64, Instant)>;
 
     fn session_id(&self) -> Option<i32>;
+
+    /// Whether the stream died underneath us (headphones unplugged, Bluetooth switch): the
+    /// engine then reopens it on a normal thread (02, never from the callback).
+    fn is_disconnected(&self) -> bool {
+        false
+    }
 }
