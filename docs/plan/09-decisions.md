@@ -50,6 +50,10 @@
   runs in the renderer after the ring; seeks discard the ring via a handshake started by the
   decode thread; position comes from per-callback checkpoints (device frames → ring frames),
   not from a latency estimate.
+- **D34 Sink lifecycle: `open` reports the format, `start(renderer)` runs it.** AAudio opens a
+  probe stream in `open` (format, session ID) and the real one in `start`; a mismatch is
+  `SinkError::FormatChanged`. Dead streams are reported by `Sink::is_disconnected` and reopened
+  by the engine, never from the callback.
 - **D33 Speed changes apply at once** by discarding buffered audio and refilling from the
   audible position at the new speed (10 ms fade), instead of a 50 ms glide.
 
@@ -124,3 +128,4 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — D32 — fade after the ring, flush handshake, checkpoint timeline — a fade before the ring (as 02 first had it) would delay pause and seek by the 2–4 s buffer; a latency estimate (rendered − presented) misreports position right after a seek (discarded frames) and while paused (silence in flight).
 - 2026-12-08 — D33 — speed change = flush + refill at the new speed — a glide on audio already in the ring would only be heard after the 2–4 s buffer; the refill is immediate with the standard 10 ms fade.
 - 2026-12-08 — O6/D33 — M1 listening check: wsola speech clear enough at 2.0x, so O6 stays for the M6 review; instant speed changes (D33) confirmed by ear.
+- 2026-12-08 — D34 — sink lifecycle and AAudio probe stream — the renderer needs the device format before the stream starts; AAudio timestamps are sampled off the callback because `getTimestamp` can block on the legacy path.

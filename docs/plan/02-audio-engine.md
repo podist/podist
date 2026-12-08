@@ -27,8 +27,11 @@ Source ──► Demux/Decode ──► f32 frames @ source rate
   stream to learn the format and allocate the session ID, then closes it; `start` opens the
   real stream and refuses one whose format differs from what `open` reported.
 - The stream lives on its own thread (AAudio streams aren't `Send`). Presented frames come
-  from `AAudioStream_getTimestamp` in the callback (never decreasing). A disconnect from the
-  error callback sets `Sink::is_disconnected`; the engine reopens on a normal thread.
+  from `AAudioStream_getTimestamp`, sampled every 100 ms by the stream's owner thread (not in
+  the callback: it can take locks) and extrapolated to now, capped at frames rendered. The
+  callback's buffer is written as f32 only after the stream's format is verified to be f32.
+  Any error callback marks the stream dead (`Sink::is_disconnected`); the engine reopens on a
+  normal thread (M2 engine-lifecycle branch; until then a disconnect leaves playback silent).
 - Only verifiable on a device or emulator; the code is linted for all three ABIs in the gates.
 
 ## Real-time callback rules
@@ -185,12 +188,14 @@ Never reopen from inside the callback.
 ## Sink trait (reused by future projects)
 ```rust
 pub trait Sink: Send {
-    fn open(&mut self, cfg: SinkConfig, render: Box<dyn RenderFn>) -> Result<SinkInfo>;
-    fn start(&mut self) -> Result<()>;
-    fn stop(&mut self) -> Result<()>;
+    fn open(&mut self, cfg: SinkConfig) -> Result<SinkInfo, SinkError>;      // device format
+    fn start(&mut self, render: Box<dyn RenderFn>) -> Result<(), SinkError>; // renderer for it
+    fn stop(&mut self) -> Result<(), SinkError>;                            // drops the renderer
     fn presented_frames(&self) -> Option<(u64, Instant)>;
     fn session_id(&self) -> Option<i32>;
+    fn is_disconnected(&self) -> bool { false }  // stream died: reopen (route change)
 }
+// SinkError::FormatChanged(SinkInfo): start found a different format than open; re-open.
 ```
 `SinkConfig` includes performance mode and sharing mode, so a future project can request
 LowLatency + Exclusive (MMAP) through the same crate.
