@@ -325,7 +325,7 @@ fn seeking_past_the_end_lands_at_the_end() {
     assert_eq!(d.seek(60_000).unwrap(), 1000);
     let mut chunk = vec![1.0];
     assert!(!d.next_chunk(&mut chunk).unwrap(), "then the end");
-    assert!(chunk.is_empty());
+    assert_eq!(chunk.len(), 0);
     // And a later seek back works normally.
     assert_eq!(d.seek(500).unwrap(), 500);
     assert_eq!(decode_all(&mut d).len() / 2, 22_050);

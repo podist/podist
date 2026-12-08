@@ -58,7 +58,10 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
   The user runs the physical-device and car checks in 08 from a short checklist Claude provides.
 
 ## Branch close-out (before every merge)
-1. **Gates.** All must pass; no merging with a failure. Same list as `.github/workflows/ci.yml`.
+1. **Gates.** All must pass; no merging with a failure. Run them with `./scripts/gates.sh`,
+   which stops at the first failure and prints test counts, coverage and uncovered lines.
+   Never run gates through a pipe (`| tail`): the pipe's exit status hides failures (this
+   once let a clippy failure reach `main`). Same list as `.github/workflows/ci.yml`:
    - `./scripts/check-spdx.sh`, `./scripts/check-deps.sh`, `./scripts/check-vendored.sh`,
      `./scripts/check-ndk.sh`
    - in `rust/`: `cargo fmt --all --check`
