@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Mirrors the branch close-out gates in CLAUDE.md. Runs on push; the project works
+# locally until the full app is built, so this mostly guards main once pushing starts.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.19.8,cargo-llvm-cov@0.9.4
+      - run: ../scripts/check-spdx.sh
+      - run: ../scripts/check-deps.sh
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo deny check
+      - run: cargo llvm-cov --workspace --locked
+      - name: Android targets compile
+        run: |
+          for t in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
+            cargo check --workspace --locked --target "$t"
+          done

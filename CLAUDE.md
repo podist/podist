@@ -29,7 +29,8 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 - `audio-engine`, `audio-aaudio`, `audio-cpal` are MIT, must not depend on `core`, `ffi`,
   any GPL crate, Android UI, or podcast concepts. They are reused by future audio projects.
 - The app and `core`, `ffi`, `cli` are GPL-3.0-or-later. Every source file has an SPDX header.
-  `cargo deny check licenses` enforces the split in CI.
+  `cargo deny check licenses` enforces the split; `scripts/check-deps.sh` enforces which
+  crate may depend on which (01).
 - 100% free software. No proprietary dependencies, services, analytics, or crash reporters.
   Every build must work from a clean checkout on F-Droid's build servers.
 - Local-first: no accounts, no sync, no server of our own.
@@ -57,12 +58,14 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
   The user runs the physical-device and car checks in 08 from a short checklist Claude provides.
 
 ## Branch close-out (before every merge)
-1. **Gates.** All must pass; no merging with a failure.
-   - `cargo fmt --all --check`
-   - `cargo clippy --workspace --all-targets -- -D warnings` (lint policy below)
-   - `cargo test --workspace`
+1. **Gates.** All must pass; no merging with a failure. Same list as `.github/workflows/ci.yml`.
+   - `./scripts/check-spdx.sh` and `./scripts/check-deps.sh`
+   - in `rust/`: `cargo fmt --all --check`
+   - `cargo clippy --workspace --all-targets --locked -- -D warnings` (lint policy below)
+   - `cargo test --workspace --locked`
    - `cargo deny check`
-   - `cargo llvm-cov --workspace` (coverage report)
+   - `cargo llvm-cov --workspace --locked` (coverage report)
+   - `cargo check --workspace --locked --target <t>` for each Android target
    - once Android exists: `./gradlew testDebugUnitTest lintDebug` (Android Lint, warnings as errors)
 2. **Coverage.** Aim for near 100% line coverage. Every uncovered region is either tested
    or listed in the summary with its reason (e.g. AAudio callback glue, JNI shim, code only
@@ -79,7 +82,9 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 - clippy `all` + `pedantic` at warn (denied by `-D warnings`).
 - `unwrap_used`, `expect_used`, `panic` denied outside tests (`clippy.toml`:
   `allow-unwrap-in-tests`, `allow-expect-in-tests`).
-- Suppress only with `#[expect(lint, reason = "...")]`, never a bare `#[allow]`.
+- Suppress only with `#[expect(lint, reason = "...")]`, never a bare `#[allow]` (enforced by
+  `allow_attributes` and `allow_attributes_without_reason`).
+- Product names that pedantic `doc_markdown` flags go in `clippy.toml` `doc-valid-idents`.
 - Kotlin: Android Lint with warnings as errors; style linter (ktlint or detekt) chosen in M0.
 
 ## Repo layout (created in M0)
@@ -92,9 +97,9 @@ rust/
     audio-engine/   (MIT)    sources, decode, resample, stretch, ring, silence analysis, Sink trait
     audio-aaudio/   (MIT)    AAudio Sink (android only)
     audio-cpal/     (MIT)    host Sink for desktop dev/testing
-    core/           (GPL)    library, feeds, db, search, artwork, downloads, policies, smart skip
-    ffi/            (GPL)    UniFFI surface + AndroidInit shim; the only crate Kotlin sees
-    cli/            (GPL)    desktop dev tool
+    core/           (GPL)    package podist-core;    library, feeds, db, search, artwork, downloads, policies, smart skip
+    ffi/            (GPL)    package podist-ffi;    UniFFI surface + AndroidInit shim; the only crate Kotlin sees
+    cli/            (GPL)    package podist-cli;    desktop dev tool
 android/
   app/                       Compose UI, Application init
   playback/                  PlaybackService (MediaLibraryService), RustPlayer
@@ -106,7 +111,7 @@ docs/plan/                   this plan
 
 ## Commands (wired up in M0)
 - `cargo test --workspace`
-- `cargo run -p cli -- play <path-or-url> [--speed 1.4]`
-- `cargo run -p cli -- import <feed-url>`
-- `cargo run -p cli -- silences <file>` (smart-skip tuning, see 10)
+- `cargo run -p podist-cli -- play <path-or-url> [--speed 1.4]`
+- `cargo run -p podist-cli -- import <feed-url>`
+- `cargo run -p podist-cli -- silences <file>` (smart-skip tuning, see 10)
 - `./gradlew :app:installDebug` (Gradle invokes cargo-ndk and uniffi-bindgen)
