@@ -36,9 +36,51 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 - All user-visible text lives in `strings.xml` (Compose `stringResource`), never hard-coded.
 - Work milestone by milestone (07). Tick checkboxes when a task lands. Record any design
   decision in 09 before or with the code.
-- Before calling a task done: `cargo test --workspace`, `cargo clippy --workspace -- -D warnings`,
-  `cargo deny check`, and `./gradlew testDebugUnitTest`.
+- Before merging any branch: run the full branch close-out below.
 - If the plan and the code disagree, stop and update the plan (or ask) rather than drift.
+
+## Working process
+- **Branches.** One branch per M0 step or milestone task group (e.g. `m0-rust-workspace`).
+  Never commit to `main` directly. Small commits, one per task where possible; the commit
+  that completes a task ticks its box in 07 and adds a 09 entry if a decision was made.
+  Plan docs change in the same branch as the code that changes them.
+- **Local only.** No pushing and no PRs until the full app is built. `main` changes only by
+  merging a closed-out branch after the user approves.
+- **Stop and ask; don't decide alone:**
+  - anything that changes how a feature from 00 (R1–R15) behaves for the user: smart skip,
+    skip at start, playback, gapless transitions, speed, downloads, cleanup, played rule,
+    episode order, search, artwork, notification controls, and so on
+  - the plan and the code disagree, or a crate/API doesn't behave as the plan assumes
+  - anything that would add a decision to 09
+  Small, reversible implementation choices: make them and list them in the close-out summary.
+- **Devices.** Claude drives the emulator and adb (install, logcat, `am kill`, screenshots).
+  The user runs the physical-device and car checks in 08 from a short checklist Claude provides.
+
+## Branch close-out (before every merge)
+1. **Gates.** All must pass; no merging with a failure.
+   - `cargo fmt --all --check`
+   - `cargo clippy --workspace --all-targets -- -D warnings` (lint policy below)
+   - `cargo test --workspace`
+   - `cargo deny check`
+   - `cargo llvm-cov --workspace` (coverage report)
+   - once Android exists: `./gradlew testDebugUnitTest lintDebug` (Android Lint, warnings as errors)
+2. **Coverage.** Aim for near 100% line coverage. Every uncovered region is either tested
+   or listed in the summary with its reason (e.g. AAudio callback glue, JNI shim, code only
+   reachable on a device). Pure policy functions have no exceptions.
+3. **Code review.** Run `/code-review high` on the branch diff against `main`, plus a full
+   read-through of the diff. Fix confirmed findings, then re-run the gates.
+4. **Plan in sync.** 07 boxes ticked, 09 updated, docs match the code.
+5. **Summary to the user:** what landed; gate results with numbers (test count, coverage %);
+   review findings and how each was handled; choices made; anything surprising.
+   Merge with `git merge --no-ff` only after the user approves, then delete the branch.
+
+## Lint policy
+- `[workspace.lints]` in `rust/Cargo.toml`; every crate sets `lints.workspace = true`.
+- clippy `all` + `pedantic` at warn (denied by `-D warnings`).
+- `unwrap_used`, `expect_used`, `panic` denied outside tests (`clippy.toml`:
+  `allow-unwrap-in-tests`, `allow-expect-in-tests`).
+- Suppress only with `#[expect(lint, reason = "...")]`, never a bare `#[allow]`.
+- Kotlin: Android Lint with warnings as errors; style linter (ktlint or detekt) chosen in M0.
 
 ## Repo layout (created in M0)
 ```
