@@ -12,4 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+audio-cpal = { version = "0.1.0", path = "../audio-cpal" }
+audio-engine = { version = "0.1.0", path = "../audio-engine" }
+crossterm = "0.29.0"
 podist-core = { version = "0.1.0", path = "../core" }

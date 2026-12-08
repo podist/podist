@@ -65,7 +65,7 @@ this table if a later version is taken.
 | wsola | 0.3.0 | O6; built optimized in dev/test |
 | rtrb | 0.4.1 | |
 | ndk | 0.9.0 | android only |
-| cpal | 0.18.2 | |
+| cpal | 0.18.2 | stream owned by its own thread (not `Send` everywhere); f32 devices only for now; needs `libasound2-dev` on Linux |
 | rusqlite | 0.43.0 | `bundled` |
 | reqwest | 0.13.5 | `rustls` feature: rustls-platform-verifier + aws-lc-rs (D29) |
 | rustls | 0.23.48 | |
@@ -78,6 +78,7 @@ this table if a later version is taken.
 | image | 0.25.10 | |
 | uniffi | 0.33.0 | |
 | audioadapter-buffers | 5.2.0 | rubato's buffer adapters |
+| crossterm | 0.29.0 | cli key input |
 | jni | 0.22.4 | android only; same version rustls-platform-verifier uses |
 | aws-lc-rs | 1.19.0 | via reqwest (D29) |
 | Gradle | 9.9.3 | wrapper, SHA-256 pinned; daemon on JDK 21 |

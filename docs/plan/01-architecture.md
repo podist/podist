@@ -28,7 +28,7 @@
 | audio-cpal | MIT | audio-engine, cpal | core, ffi, any GPL crate |
 | core | GPL-3.0-or-later | audio-engine, rusqlite (bundled), reqwest (rustls), rustls-platform-verifier, tokio, feed-rs, quick-xml, image, serde | ffi, ndk |
 | ffi | GPL-3.0-or-later | core, audio-aaudio (android), audio-cpal (host), uniffi, jni (init shim only) | — |
-| cli | GPL-3.0-or-later | core, audio-cpal | ffi |
+| cli | GPL-3.0-or-later | core, audio-engine, audio-cpal, crossterm | ffi |
 
 - Package names: `core`, `ffi` and `cli` live in `crates/core` etc. but are packaged as
   `podist-core`, `podist-ffi`, `podist-cli` (D28). The audio crates keep their names.

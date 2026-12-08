@@ -16,6 +16,9 @@ jobs:
         working-directory: rust
     steps:
       - uses: actions/checkout@v4
+      # cpal (audio-cpal) builds against ALSA on Linux.
+      - name: ALSA headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: taiki-e/install-action@v2
