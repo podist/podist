@@ -20,16 +20,21 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny@0.19.8,cargo-llvm-cov@0.9.4
+          tool: cargo-deny@0.19.8,cargo-llvm-cov@0.9.4,cargo-ndk@4.1.2
       - run: ../scripts/check-spdx.sh
       - run: ../scripts/check-deps.sh
+      - run: ../scripts/check-vendored.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo deny check
       - run: cargo llvm-cov --workspace --locked
+      # aws-lc-sys compiles C, so this needs the NDK (preinstalled on GitHub's Ubuntu image;
+      # the pinned NDK version is enforced by the Gradle build, not here).
       - name: Android targets compile
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
-          for t in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
-            cargo check --workspace --locked --target "$t"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cargo ndk -t "$abi" --platform 28 check --workspace --locked
           done

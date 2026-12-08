@@ -42,6 +42,10 @@
 - **D27 Metered pacing:** playback-started downloads on metered networks stay 5 min ahead
   of playback instead of fetching the whole file.
 - **D28 Package names `podist-core`, `podist-ffi`, `podist-cli`** (directories unchanged).
+- **D29 TLS crypto provider: aws-lc-rs** (reqwest's `rustls` feature).
+- **D30 rustls-platform-verifier's Kotlin component is vendored** at the exact version in
+  `Cargo.lock` and built from source; `scripts/check-vendored.sh` enforces both.
+- **D31 Kotlin style linter: ktlint** (`org.jlleitschuh.gradle.ktlint`).
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -57,7 +61,7 @@ this table if a later version is taken.
 | ndk | 0.9.0 | android only |
 | cpal | 0.18.2 | |
 | rusqlite | 0.43.0 | `bundled` |
-| reqwest | 0.13.5 | its `rustls` feature already pulls in rustls-platform-verifier with the aws-lc-rs provider; provider choice (ring vs aws-lc-rs) in M0 step 2 |
+| reqwest | 0.13.5 | `rustls` feature: rustls-platform-verifier + aws-lc-rs (D29) |
 | rustls | 0.23.48 | |
 | rustls-platform-verifier | 0.7.1 | |
 | tokio | 1.54.1 | |
@@ -66,6 +70,19 @@ this table if a later version is taken.
 | quick-xml | 0.42.0 | |
 | serde | 1.0.229 | |
 | image | 0.25.10 | |
+| uniffi | 0.33.0 | |
+| jni | 0.22.4 | android only; same version rustls-platform-verifier uses |
+| aws-lc-rs | 1.19.0 | via reqwest (D29) |
+| Gradle | 9.9.3 | wrapper, SHA-256 pinned; daemon on JDK 21 |
+| Android Gradle Plugin | 9.5.3 | built-in Kotlin |
+| Kotlin | 2.5.0 | |
+| Compose BOM | 2026.12.00 | needs compileSdk ≥ 37.1 |
+| activity-compose | 1.13.0 | |
+| kotlinx-coroutines | 1.11.0 | used by generated bindings |
+| JNA | 5.19.1 | aar |
+| ktlint Gradle plugin | 15.0.0 | D31 |
+| NDK | 30.0.16248370 | |
+| compileSdk / targetSdk / minSdk | 37.2 / 37 / 28 | |
 
 ## Open (decide at the listed milestone)
 | ID | Question | Options | Decide by |
@@ -90,3 +107,7 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — D18 — snap at start on a stream waits up to ~3 s for the download to cover `skip_start_s` + 5 s, then snaps; else plain value — the download already starts from byte 0.
 - 2026-12-08 — D27 — metered pacing for playback-started downloads — single-file streaming would otherwise fetch a whole episode on mobile data for a short listen.
 - 2026-12-08 — D28 — app crates packaged as `podist-core`/`podist-ffi`/`podist-cli` — a package named `core` shadows Rust's built-in `core` crate, and a cdylib named `ffi` would produce `libffi.so`, the name of a common system library.
+- 2026-12-08 — D29 — aws-lc-rs over ring — rustls 0.23.48 deprecated its ring provider (no post-quantum key exchange); aws-lc-rs cross-compiles for Android with plain cc (no cmake), costs ~1.6 MB per ABI. Its license no longer includes OpenSSL terms.
+- 2026-12-08 — D30 — vendor rustls-platform-verifier's Kotlin component — upstream now ships it only as a prebuilt AAR from a GitHub-hosted Maven repo, which F-Droid's source builds would reject; the AAR also forces `-dontobfuscate` app-wide.
+- 2026-12-08 — D31 — ktlint over detekt — detekt's last stable (1.23.8) predates Kotlin 2.5 and detekt 2 is alpha.
+- 2026-12-08 — note — exported async calls spawn onto core's runtime — found on the emulator: UniFFI polled the TLS handshake on the UI thread and the verifier's Java revocation fetch hit `NetworkOnMainThreadException`.

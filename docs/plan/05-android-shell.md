@@ -8,8 +8,10 @@ backup configuration, the JNI init shim, and Android-only settings intents.
 - `app`: `Application` runs `NativeInit` then creates `App` (Rust); Compose UI.
 - `playback`: `PlaybackService : MediaLibraryService`, `RustPlayer : SimpleBasePlayer`.
 - `work`: `RefreshWorker`, `DownloadWorker`, `UserDownloadJobService` (UIDT).
-- `bindings`: generated UniFFI Kotlin (JNA aar dependency) and `NativeInit`.
-  R8/ProGuard keep rules for JNA and generated classes.
+- `bindings`: generated UniFFI Kotlin (JNA aar dependency), `NativeInit`, and the vendored
+  rustls-platform-verifier Kotlin component (D30). R8 keep rules for JNA, generated classes
+  and the verifier ship as consumer rules.
+- `playback` and `work` are created when M2 and M5 need them.
 
 ## RustPlayer (L3)
 - Extends Media3 `SimpleBasePlayer`. `getState()` is built from the latest `PlayerState`;
