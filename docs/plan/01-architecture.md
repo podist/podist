@@ -153,9 +153,16 @@ emulator in M0: valid certificates pass; expired, self-signed and wrong-host one
   (`gradle/gradle-daemon-jvm.properties`, no auto-download).
 - No prebuilt native libraries in the repo.
 - Native libs are byte-reproducible on the same host platform: pinned NDK; `cargoNdk` maps
-  the cargo home and the checkout to `/cargo` and `/podist` (`--remap-path-prefix` for Rust,
-  `-ffile-prefix-map` for C); release profile strips symbols. Verified in M0: two clean clones
-  at different paths give identical `.so` files and an identical unsigned APK.
+  the cargo home, the checkout and the NDK to `/cargo`, `/podist` and `/ndk`
+  (`--remap-path-prefix` for Rust; `-ffile-prefix-map` in per-target `CFLAGS_<triple>` and
+  `CXXFLAGS_<triple>` for C/C++); release profile strips symbols. Verified in M0: two clean
+  clones at different paths give identical `.so` files and an identical unsigned APK, and so
+  does a checkout whose path contains a space built with a separate `CARGO_HOME`. No build
+  produces absolute paths in the `.so`. (The NDK location itself wasn't moved in a test.)
+- Gradle's Rust build sets `CARGO_ENCODED_RUSTFLAGS`, which replaces any `RUSTFLAGS` or
+  cargo-config `rustflags`: put Android rustflags in `cargoNdk`, not in `.cargo/config.toml`.
+- The NDK version is pinned in Gradle, CI and the F-Droid recipe; `scripts/check-ndk.sh`
+  checks they agree.
 - Not reproducible across host platforms (macOS vs Linux): Cargo hashes the host-built build
   scripts and proc-macros into downstream crates' metadata, which changes symbol names and
   code layout. Anything compared with F-Droid's build must be built on Linux x86_64 (O16).

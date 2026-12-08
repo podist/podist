@@ -59,7 +59,8 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 
 ## Branch close-out (before every merge)
 1. **Gates.** All must pass; no merging with a failure. Same list as `.github/workflows/ci.yml`.
-   - `./scripts/check-spdx.sh`, `./scripts/check-deps.sh`, `./scripts/check-vendored.sh`
+   - `./scripts/check-spdx.sh`, `./scripts/check-deps.sh`, `./scripts/check-vendored.sh`,
+     `./scripts/check-ndk.sh`
    - in `rust/`: `cargo fmt --all --check`
    - `cargo clippy --workspace --all-targets --locked -- -D warnings` (lint policy below)
    - `cargo test --workspace --locked`
