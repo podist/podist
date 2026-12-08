@@ -2,10 +2,13 @@
 //! UniFFI surface for the Android app. The only crate Kotlin sees.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use podist_core::net::{Http, NetError};
 use tokio::runtime::{Handle, Runtime};
+use tokio::task::{JoinError, JoinHandle};
 
 #[cfg(target_os = "android")]
 mod android_init;
@@ -97,22 +100,40 @@ impl App {
 }
 
 impl App {
-    /// Runs `work` on the core runtime and waits for it.
+    /// Runs `work` on the core runtime and waits for it. If Kotlin cancels the call
+    /// (UniFFI drops this future), the work is aborted too.
     async fn run<T, F>(&self, work: F) -> Result<T, AppError>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, AppError>> + Send + 'static,
     {
-        self.handle
-            .spawn(work)
+        AbortOnDrop(self.handle.spawn(work))
             .await
             .map_err(|e| AppError::Internal(format!("task failed: {e}")))?
+    }
+}
+
+/// A `JoinHandle` that aborts its task when dropped; tokio's own handle just detaches.
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> Future for AbortOnDrop<T> {
+    type Output = Result<T, JoinError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx)
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -153,6 +174,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_the_call_aborts_the_work() {
+        let app = app();
+        let (alive, gone) = tokio::sync::oneshot::channel::<()>();
+        let call = app.run(async move {
+            let _alive = alive; // dropped only if the task is aborted
+            std::future::pending::<Result<(), AppError>>().await
+        });
+        // Kotlin cancelling = the call future being dropped before it completes.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), call)
+                .await
+                .is_err()
+        );
+        let aborted = tokio::time::timeout(Duration::from_secs(5), gone).await;
+        assert!(
+            matches!(aborted, Ok(Err(_))),
+            "task still running: {aborted:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn panicking_work_is_an_internal_error() {
         let err = app()
             .run::<(), _>(async { panic!("boom") })
@@ -167,12 +209,9 @@ mod tests {
 
     #[tokio::test]
     async fn network_failure_maps_to_app_error() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Nothing can ever accept on port 0.
         let err = app()
-            .http_status(format!("http://{closed}/"))
+            .http_status("http://127.0.0.1:0/".into())
             .await
             .unwrap_err();
         assert!(

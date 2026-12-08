@@ -58,16 +58,22 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    /// Serves one request with `response` and returns the request bytes it received.
+    /// Serves one request with `response` and returns the request head it received.
     async fn serve_once(response: &'static [u8]) -> (String, tokio::task::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let handle = tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 4096];
-            let n = sock.read(&mut buf).await.unwrap();
+            // TCP may split the head; read until the blank line that ends it.
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(n > 0, "client closed before sending the request head");
+                head.extend_from_slice(&buf[..n]);
+            }
             sock.write_all(response).await.unwrap();
-            String::from_utf8_lossy(&buf[..n]).into_owned()
+            String::from_utf8_lossy(&head).into_owned()
         });
         (url, handle)
     }
@@ -94,13 +100,10 @@ mod tests {
 
     #[tokio::test]
     async fn connection_failure_is_a_network_error() {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Nothing can ever accept on port 0, unlike a freed port another test may reuse.
         let err = Http::new("t")
             .unwrap()
-            .status(&format!("http://{closed}/"))
+            .status("http://127.0.0.1:0/")
             .await
             .unwrap_err();
         assert!(matches!(err, NetError::Http(_)));

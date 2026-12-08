@@ -117,4 +117,5 @@ docs/plan/                   this plan
 - `cargo run -p podist-cli -- import <feed-url>`
 - `cargo run -p podist-cli -- silences <file>` (smart-skip tuning, see 10)
 - `./gradlew :app:installDebug` from `android/` (Gradle invokes cargo-ndk and uniffi-bindgen;
-  needs `.env` loaded, e.g. via direnv)
+  needs no env vars: JDK 21, SDK and NDK are found by Gradle, cargo via PATH or ~/.cargo/bin)
+- `.env` (via direnv) is only for running `cargo ndk`, `adb` and `sdkmanager` by hand

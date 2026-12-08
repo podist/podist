@@ -6,7 +6,12 @@ set -eu
 cd "$(dirname "$0")/.."
 dir=android/bindings/src/vendor/rustls-platform-verifier
 want=$(cat "$dir/VERSION")
+# Each [[package]] block lists name, then version.
 have=$(awk '$0 == "name = \"rustls-platform-verifier\"" { getline; gsub(/version = |"/, ""); print }' rust/Cargo.lock)
+if [ "$(printf '%s\n' "$have" | grep -c .)" -gt 1 ]; then
+  echo "Cargo.lock has several rustls-platform-verifier versions ($(echo $have)); the Kotlin side can match only one"
+  exit 1
+fi
 if [ "$want" != "$have" ]; then
   echo "vendored rustls-platform-verifier is $want but Cargo.lock has ${have:-nothing}; see $dir/README.md"
   exit 1

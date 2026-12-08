@@ -22,9 +22,18 @@ val rustSources =
         rustRoot.file("rust-toolchain.toml"),
     )
 
-// `cargo` on PATH, falling back to rustup's default location (IDE-launched daemons often
-// lack ~/.cargo/bin).
-fun pathWithCargo(): String = listOfNotNull(System.getenv("PATH"), "${System.getProperty("user.home")}/.cargo/bin").joinToString(":")
+// rustup's default bin dir, appended to PATH: IDE-launched Gradle daemons often lack it.
+val cargoBin = "${System.getProperty("user.home")}/.cargo/bin"
+
+fun pathWithCargo(): String = listOfNotNull(System.getenv("PATH"), cargoBin).joinToString(":")
+
+// Gradle resolves an executable with its own PATH, not the child's, so find cargo here.
+fun cargoExecutable(): String =
+    pathWithCargo()
+        .split(":")
+        .map { File(it, "cargo") }
+        .firstOrNull { it.canExecute() }
+        ?.path ?: "cargo"
 
 abstract class CargoNdkTask : DefaultTask() {
     @get:Inject abstract val exec: ExecOperations
@@ -37,9 +46,14 @@ abstract class CargoNdkTask : DefaultTask() {
 
     @get:Input abstract val minSdk: Property<Int>
 
+    /** An input so that changing `ndkVersion` rebuilds the libraries. */
+    @get:Input abstract val ndkVersion: Property<String>
+
     @get:Internal abstract val rustDir: DirectoryProperty
 
     @get:Internal abstract val ndkDir: DirectoryProperty
+
+    @get:Internal abstract val cargo: Property<String>
 
     @get:Internal abstract val searchPath: Property<String>
 
@@ -54,7 +68,7 @@ abstract class CargoNdkTask : DefaultTask() {
             environment("ANDROID_NDK_HOME", ndkDir.get().asFile.path)
             environment("PATH", searchPath.get())
             commandLine(
-                listOf("cargo", "ndk", "--platform", minSdk.get().toString()) +
+                listOf(cargo.get(), "ndk", "--platform", minSdk.get().toString()) +
                     abis.get().flatMap { listOf("-t", it) } +
                     listOf("-o", out.path, "build", "-p", "podist-ffi", "--lib", "--release", "--locked"),
             )
@@ -73,6 +87,8 @@ abstract class UniffiBindgenTask : DefaultTask() {
 
     @get:Internal abstract val searchPath: Property<String>
 
+    @get:Internal abstract val cargo: Property<String>
+
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
@@ -81,19 +97,32 @@ abstract class UniffiBindgenTask : DefaultTask() {
         val out = outputDir.get().asFile
         out.deleteRecursively()
         val hostLib = if (System.getProperty("os.name").startsWith("Mac")) "libpodist_ffi.dylib" else "libpodist_ffi.so"
+        // Explicit, so CARGO_TARGET_DIR or a cargo config can't move the outputs we read.
+        val targetDir = rust.resolve("target")
         // One host (debug) build gives both the library to read and the generator binary.
         exec.exec {
             workingDir = rust
             environment("PATH", searchPath.get())
-            commandLine("cargo", "build", "-p", "podist-ffi", "--features", "bindgen", "--locked")
+            commandLine(
+                cargo.get(),
+                "build",
+                "-p",
+                "podist-ffi",
+                "--features",
+                "bindgen",
+                "--locked",
+                "--target-dir",
+                targetDir.path,
+            )
         }
         exec.exec {
             workingDir = rust
+            environment("PATH", searchPath.get()) // the generator runs `cargo metadata`
             commandLine(
-                rust.resolve("target/debug/uniffi-bindgen").path,
+                targetDir.resolve("debug/uniffi-bindgen").path,
                 "generate",
                 "--library",
-                rust.resolve("target/debug/$hostLib").path,
+                targetDir.resolve("debug/$hostLib").path,
                 "--language",
                 "kotlin",
                 "--no-format",
@@ -110,8 +139,10 @@ val cargoNdk =
         abis.set(listOf("arm64-v8a", "armeabi-v7a", "x86_64"))
         minSdk.set(28)
         rustDir.set(rustRoot)
+        ndkVersion.set(android.ndkVersion)
         ndkDir.set(androidComponents.sdkComponents.ndkDirectory)
         searchPath.set(pathWithCargo())
+        cargo.set(cargoExecutable())
         outputDir.set(layout.buildDirectory.dir("generated/rustJniLibs"))
     }
 
@@ -120,6 +151,7 @@ val uniffiBindgen =
         sources.from(rustSources)
         rustDir.set(rustRoot)
         searchPath.set(pathWithCargo())
+        cargo.set(cargoExecutable())
         outputDir.set(layout.buildDirectory.dir("generated/uniffi"))
     }
 

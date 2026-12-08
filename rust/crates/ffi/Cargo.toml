@@ -33,4 +33,4 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["rt", "macros", "net", "io-util"] }
+tokio = { version = "1.54.1", features = ["rt", "macros", "net", "io-util", "time", "sync"] }
