@@ -86,11 +86,27 @@ impl Clock {
         })
     }
 
+    /// Drops segments starting at or after `ring_frame`: their audio was discarded unheard.
+    pub fn truncate(&mut self, ring_frame: u64) {
+        while self
+            .segments
+            .back()
+            .is_some_and(|s| s.ring_frame >= ring_frame)
+        {
+            self.segments.pop_back();
+        }
+    }
+
     /// Forgets segments that ended before `ring_frame`, keeping the one in effect there.
     pub fn prune(&mut self, ring_frame: u64) {
         while self.segments.len() > 1 && self.segments[1].ring_frame <= ring_frame {
             self.segments.pop_front();
         }
+    }
+
+    /// The recorded segments, oldest first.
+    pub fn segments(&self) -> impl Iterator<Item = &Segment> {
+        self.segments.iter()
     }
 
     #[must_use]
@@ -201,9 +217,17 @@ mod tests {
         c.push(seg(200, 1, 0.0, 1.0));
         c.prune(150);
         assert_eq!(c.len(), 2);
+        assert_eq!(c.segments().next().unwrap().ring_frame, 100);
         assert!(c.position(150).is_some());
         c.prune(10_000);
         assert_eq!(c.len(), 1);
+        c.push(seg(300, 2, 0.0, 1.0));
+        c.truncate(300);
+        assert_eq!(
+            c.len(),
+            1,
+            "the discarded segment is gone, the one in effect stays"
+        );
         assert!(!c.is_empty());
     }
 }

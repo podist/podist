@@ -50,6 +50,8 @@
   runs in the renderer after the ring; seeks discard the ring via a handshake started by the
   decode thread; position comes from per-callback checkpoints (device frames → ring frames),
   not from a latency estimate.
+- **D33 Speed changes apply at once** by discarding buffered audio and refilling from the
+  audible position at the new speed (10 ms fade), instead of a 50 ms glide.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -60,7 +62,7 @@ this table if a later version is taken.
 | Rust toolchain | 1.100.1 | `rust-toolchain.toml`, edition 2024 |
 | symphonia | 0.6.1 | |
 | rubato | 5.1.0 | |
-| wsola | 0.3.0 | O6 |
+| wsola | 0.3.0 | O6; built optimized in dev/test |
 | rtrb | 0.4.1 | |
 | ndk | 0.9.0 | android only |
 | cpal | 0.18.2 | |
@@ -119,3 +121,4 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — note — exported async calls spawn onto core's runtime — found on the emulator: UniFFI polled the TLS handshake on the UI thread and the verifier's Java revocation fetch hit `NetworkOnMainThreadException`.
 - 2026-12-08 — note — M0 build checks: same-host builds are byte-identical (two clean clones, `.so` and unsigned APK); F-Droid build and scanner pass and the APK runs; 64-bit libraries are 16 KB-aligned, so no JNA workaround is needed. macOS and Linux builds differ in every crate with a build script or proc-macro dependency (host-dependent Cargo metadata hashes), which raises O16.
 - 2026-12-08 — D32 — fade after the ring, flush handshake, checkpoint timeline — a fade before the ring (as 02 first had it) would delay pause and seek by the 2–4 s buffer; a latency estimate (rendered − presented) misreports position right after a seek (discarded frames) and while paused (silence in flight).
+- 2026-12-08 — D33 — speed change = flush + refill at the new speed — a glide on audio already in the ring would only be heard after the 2–4 s buffer; the refill is immediate with the standard 10 ms fade.

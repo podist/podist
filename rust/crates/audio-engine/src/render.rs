@@ -39,7 +39,12 @@ const CHECKPOINTS: usize = 1024;
 struct Shared {
     playing: AtomicBool,
     flush_requested: AtomicU64,
+    /// Ring frames written when the latest flush was requested: only frames before this are
+    /// discarded, so audio pushed after the request survives even if the flush is late.
+    flush_upto: AtomicU64,
     flush_done: AtomicU64,
+    /// Ring frame where the latest completed flush started discarding.
+    discarded_from: AtomicU64,
     rendered: AtomicU64,
     underruns: AtomicU64,
     starved: AtomicBool,
@@ -148,11 +153,21 @@ impl Feeder {
         self.written
     }
 
-    /// Asks the renderer to fade out and discard everything pushed so far. Returns the
-    /// sequence number for [`Feeder::flush_done`]; don't push until it reports done.
+    /// Asks the renderer to fade out and discard everything pushed so far (and nothing
+    /// pushed later). Returns the sequence number for [`Feeder::flush_done`].
     #[must_use]
     pub fn request_flush(&mut self) -> u64 {
+        self.shared
+            .flush_upto
+            .store(self.written, Ordering::Release);
         self.shared.flush_requested.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// The ring frame where the latest completed flush started discarding: the first frame
+    /// that was not heard.
+    #[must_use]
+    pub fn discarded_from(&self) -> u64 {
+        self.shared.discarded_from.load(Ordering::Acquire)
     }
 
     /// Whether flush `seq` has completed, i.e. everything pushed before it was consumed or
@@ -251,13 +266,20 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// Discards everything buffered and acknowledges flush `requested`.
+    /// Discards what was buffered when flush `requested` was asked for, records where the
+    /// discard began, and acknowledges.
     fn flush(&mut self, requested: u64) {
-        let samples = self.consumer.slots();
-        if let Ok(chunk) = self.consumer.read_chunk(samples) {
+        let upto = self.shared.flush_upto.load(Ordering::Acquire);
+        let available = (self.consumer.slots() / self.channels) as u64;
+        let frames = upto.saturating_sub(self.consumed).min(available);
+        #[expect(clippy::cast_possible_truncation, reason = "bounded by the ring size")]
+        if let Ok(chunk) = self.consumer.read_chunk(frames as usize * self.channels) {
             chunk.commit_all();
         }
-        self.consumed += (samples / self.channels) as u64;
+        self.shared
+            .discarded_from
+            .store(self.consumed, Ordering::Release);
+        self.consumed += frames;
         self.armed = false;
         self.shared.flush_done.store(requested, Ordering::Release);
     }
@@ -519,6 +541,26 @@ mod tests {
         let l = left(&render(&mut renderer, 20));
         assert_eq!(l[0], 0.0);
         assert!((l[19] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn flush_reports_where_it_discarded_and_keeps_later_audio() {
+        let RingEnds {
+            mut feeder,
+            mut renderer,
+            transport,
+            ..
+        } = setup(100);
+        feeder.push(&ones(60));
+        transport.play();
+        render(&mut renderer, 20); // ring 0..20 played
+        let seq = feeder.request_flush();
+        // Audio pushed after the request (a late flush, e.g. after a device stall) is kept.
+        feeder.push(&[0.5; 2 * 10]);
+        render(&mut renderer, 20); // 10 frames of fade (ring 20..30), then the discard
+        assert!(feeder.flush_done(seq));
+        assert_eq!(feeder.discarded_from(), 30, "first frame not heard");
+        assert_eq!(feeder.buffered_frames(), 10, "the 10 later frames survive");
     }
 
     #[test]

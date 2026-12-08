@@ -30,9 +30,10 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   rather than after the 2–4 s of buffered audio. 10 ms linear fade in and out.
 - Pause: fade out, then hold; nothing is consumed while paused, so position stays put.
 - Seek = flush handshake, run by the decode thread (`Feeder::request_flush`): it stops
-  feeding; the renderer fades out, discards the ring and acknowledges; the decode thread then
-  feeds from the new position and records a clock segment. If the sink stopped (renderer
-  dropped), the flush counts as done.
+  feeding; the renderer fades out, discards what was written before the request (audio
+  pushed later survives a late flush) and reports the first ring frame it discarded; the
+  decode thread then feeds from the new position and records a clock segment. If the sink
+  stopped (renderer dropped), the flush counts as done.
 - Running dry while playing = state `Buffering`; the next audio fades in. It counts as an
   underrun only if audio had played since the last start or seek.
 - Position: every callback records which device frames carried which ring frames. `Timeline`
@@ -80,7 +81,9 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 
 ## Speed (R10)
 - `wsola` crate, range 0.5–3.0x, step 0.1. Exactly 1.0x bypasses the stretcher (R1).
-- Ratio changes glide over ~50 ms; push a new clock segment at the change point.
+- A speed change takes effect at once (D33): buffered audio is discarded and refilled from the
+  audible position at the new speed, with the usual 10 ms fade, and a new clock segment
+  starts there. (A glide on audio already in the ring would only be heard 2–4 s later.)
 - `wsola` is young (0.3.0 at M0, MIT, pure Rust, developed inside another podcast app's repo), so
   M1 includes a quick speech listening check rather than waiting for M6.
 - Fallback if speech quality isn't good enough: Signalsmith Stretch via `signalsmith-stretch`
@@ -132,6 +135,32 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - Range requests send `If-Range` with the ETag (or Last-Modified). A `200` instead of `206`,
   or a changed `Content-Length`, means the file changed (dynamic ads): discard the partial
   file, restart, seek by time. Never splice (L1).
+
+## Pipeline and engine (`audio-engine::pipeline`, `audio-engine::engine`)
+- `Pipeline` (synchronous, testable offline): items (decoder + opaque id + start ms) → channel
+  map → resample → stretch → device-format blocks, plus events keyed by ring frame: clock
+  segment starts, item ends, item failures. At an item's end the resampler and stretcher are
+  flushed and the queued item continues in the same output stream; that next item is started
+  in the same step, so after an `ItemEnded` event `queue_next` lines up the one after it.
+- Recently ended items (up to 4) stay seekable: their audio may still be in the ring while
+  later items decode ahead, and a seek targets the audible item. The items after it go back to
+  the front of the queue, rewound to their starts, ahead of anything queued with
+  `queue_next`. A seek naming an unknown item does nothing.
+- `Engine`: opens the sink, runs the decode thread (pipeline → ring), and gives the caller
+  load / queue_next / play / pause / seek / set_speed plus `update()` (state, position, speed,
+  underruns) and events: `Started`, `Ended` (last frame heard), `Failed`. Events come from the
+  segment boundaries and item ends crossed since the last update, in time order, so nothing is
+  missed between polls. States: Idle, Playing, Paused, Buffering, Ended.
+- Every discard (load, seek, speed) truncates what the decode thread had published at the
+  renderer's reported discard point: clock segments, item ends and failures for unheard audio
+  are dropped, so no event refers to audio that never played. A speed change resumes from the
+  position at that point (so it also works before anything has played).
+- Failures carry the ring frame where their item's audio stops and are reported once
+  everything before it has been heard, in time order with `Started`/`Ended`.
+- Flushes skip when nothing is buffered and wait at most 1 s for the renderer (a stalled device
+  must not hang the engine). Frames discarded before reaching the ring are subtracted from
+  segment positions.
+- Dependencies are built optimized even in dev/test builds: unoptimized DSP runs near real time.
 
 ## Analysis hooks
 - No analysis on the playback decode thread. Silence analysis reads the download file
