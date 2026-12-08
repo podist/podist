@@ -28,7 +28,8 @@ Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local
 - [x] symphonia decode of MP3/AAC/M4A/OGG; resample to sink rate
 - [x] Position clock with segment map; pause/seek ramps
 - [x] Gapless file-to-file transition; wsola speed with 1.0x bypass
-- [ ] Quick listen to wsola on speech at 1.5x and 2.0x; if clearly poor, pull O6 forward
+- [x] Quick listen to wsola on speech at 1.5x and 2.0x; if clearly poor, pull O6 forward
+      (2026-12-08: clear enough at 2.0x; O6 stays with M6)
 - [x] `cli play` with keys for pause, seek, speed, next (local files; URLs come with streaming, M5)
 Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
 
