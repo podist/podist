@@ -2,18 +2,28 @@
 
 Covers R5, R6, R7, R8, R9, R15, L2, L6.
 
-## Schema (v1; migrations via rusqlite_migration or refinery)
+## Databases (D25)
+Two SQLite files, split by one question: can it be re-downloaded or recomputed?
+- `userdata.db`: only what the user created and we can't fetch again: subscriptions,
+  per-podcast and global settings, listening state, listen history. The only file backed up
+  (05). Small: stays far below Auto Backup's 25 MB cap.
+- `cache.db`: everything rebuilt by refreshing feeds or re-running analysis: feed and episode
+  metadata, download state, silences, artwork. Never backed up; deleting it loses nothing.
+
+Both open on one connection (`cache.db` via `ATTACH ... AS cache`) so queries can join them.
+Foreign keys can't span files, so the link is by value: `subscription_id` plus episode `guid`.
+Nothing in `userdata.db` references a `cache.db` row id, so a rebuilt cache lines up again.
+Writes that touch both commit `userdata.db` first; on startup, delete `cache.db` rows whose
+`subscription_id` no longer exists. Migrations per file (rusqlite_migration or refinery).
+
+## Schema v1: userdata.db
 ```sql
-CREATE TABLE podcast (
+CREATE TABLE subscription (
   id                 INTEGER PRIMARY KEY,
   feed_url           TEXT NOT NULL UNIQUE,
-  title              TEXT NOT NULL,
-  author             TEXT,
-  description        TEXT,
-  artwork_url        TEXT,
-  itunes_type        TEXT,                 -- 'serial' | 'episodic' | NULL
-  episode_order      TEXT NOT NULL CHECK (episode_order IN ('oldest_first','newest_first')),
-  order_set_by_user  INTEGER NOT NULL DEFAULT 0,
+  added_at           INTEGER NOT NULL,
+  episode_order      TEXT CHECK (episode_order IN ('oldest_first','newest_first')),
+                                            -- NULL = follow the feed's itunes:type
   auto_play_next     INTEGER NOT NULL DEFAULT 1,
   auto_download      INTEGER NOT NULL DEFAULT 1,
   keep_downloaded    INTEGER NOT NULL DEFAULT 2,
@@ -21,16 +31,54 @@ CREATE TABLE podcast (
   played_tail_s      INTEGER NOT NULL DEFAULT 30,   -- 0 disables the tail rule
   skip_start_s       INTEGER NOT NULL DEFAULT 0,    -- 0 = off
   skip_start_snap    INTEGER NOT NULL DEFAULT 0,
-  smart_single_tap   INTEGER,                       -- NULL = use global setting
+  smart_single_tap   INTEGER                        -- NULL = use global setting
+);
+
+CREATE TABLE episode_state (                -- never written by feed refresh (L2)
+  subscription_id  INTEGER NOT NULL REFERENCES subscription(id) ON DELETE CASCADE,
+  guid             TEXT NOT NULL,
+  position_ms      INTEGER NOT NULL DEFAULT 0,
+  played           INTEGER NOT NULL DEFAULT 0,
+  played_at        INTEGER,
+  last_listened_at INTEGER,
+  kept             INTEGER NOT NULL DEFAULT 0,
+  state_updated_at INTEGER NOT NULL,
+  PRIMARY KEY (subscription_id, guid)
+);
+
+CREATE TABLE listen_session (
+  id              INTEGER PRIMARY KEY,
+  subscription_id INTEGER NOT NULL REFERENCES subscription(id) ON DELETE CASCADE,
+  guid            TEXT NOT NULL,
+  started_at      INTEGER NOT NULL,
+  ended_at        INTEGER NOT NULL,
+  from_ms         INTEGER NOT NULL,
+  to_ms           INTEGER NOT NULL
+);
+
+CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+-- includes the last played episode as (subscription_id, guid) for playback resumption
+```
+A row in `episode_state` exists only once the user has touched the episode; no row means
+unplayed at position 0.
+
+## Schema v1: cache.db
+```sql
+CREATE TABLE feed (
+  subscription_id    INTEGER PRIMARY KEY,   -- = userdata subscription.id
+  title              TEXT NOT NULL,
+  author             TEXT,
+  description        TEXT,
+  artwork_url        TEXT,
+  itunes_type        TEXT,                  -- 'serial' | 'episodic' | NULL
   http_etag          TEXT,
   http_last_modified TEXT,
-  last_checked_at    INTEGER,
-  added_at           INTEGER NOT NULL
+  last_checked_at    INTEGER
 );
 
 CREATE TABLE episode (
-  id               INTEGER PRIMARY KEY,
-  podcast_id       INTEGER NOT NULL REFERENCES podcast(id) ON DELETE CASCADE,
+  id               INTEGER PRIMARY KEY,     -- EpisodeId over FFI; not stable across cache rebuilds
+  subscription_id  INTEGER NOT NULL REFERENCES feed(subscription_id) ON DELETE CASCADE,
   guid             TEXT NOT NULL,
   title            TEXT NOT NULL,
   description      TEXT,
@@ -42,30 +90,13 @@ CREATE TABLE episode (
   enclosure_type   TEXT,
   enclosure_length INTEGER,
   artwork_url      TEXT,
-  -- listening state (never overwritten by feed refresh)
-  position_ms      INTEGER NOT NULL DEFAULT 0,
-  played           INTEGER NOT NULL DEFAULT 0,
-  played_at        INTEGER,
-  last_listened_at INTEGER,
-  kept             INTEGER NOT NULL DEFAULT 0,
-  state_updated_at INTEGER NOT NULL,
-  -- download state
   download_state   TEXT NOT NULL DEFAULT 'none'
                    CHECK (download_state IN ('none','queued','partial','complete','failed')),
   file_path        TEXT,
   file_bytes       INTEGER,
   file_etag        TEXT,
   downloaded_at    INTEGER,
-  UNIQUE (podcast_id, guid)
-);
-
-CREATE TABLE listen_session (
-  id          INTEGER PRIMARY KEY,
-  episode_id  INTEGER NOT NULL REFERENCES episode(id) ON DELETE CASCADE,
-  started_at  INTEGER NOT NULL,
-  ended_at    INTEGER NOT NULL,
-  from_ms     INTEGER NOT NULL,
-  to_ms       INTEGER NOT NULL
+  UNIQUE (subscription_id, guid)
 );
 
 CREATE TABLE silence (                      -- see 10
@@ -82,22 +113,23 @@ CREATE TABLE artwork (
   width      INTEGER, height INTEGER,
   fetched_at INTEGER
 );
-
-CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ```
+After a restore, `cache.db` is empty: the app refreshes every subscription and the listening
+state reattaches by `(subscription_id, guid)`.
 
 ## Feed refresh
 - Conditional GET with `If-None-Match` / `If-Modified-Since`; store new validators.
 - Parse with `feed-rs` (RSS 2.0, Atom, iTunes and Podcasting 2.0 tags as available).
 - Episode identity: `guid`; fall back to a hash of the enclosure URL when missing.
-- Refresh updates metadata only; never the listening-state columns (L2).
-- Feed moves: on HTTP 301 or `itunes:new-feed-url`, update `feed_url`.
-- If `itunes:type` changes and `order_set_by_user = 0`, update `episode_order`.
+- Refresh writes only `cache.db`; it never touches `userdata.db` listening state (L2).
+- Feed moves: on HTTP 301 or `itunes:new-feed-url`, update `subscription.feed_url`.
+- If `itunes:type` changes, podcasts with `episode_order` NULL follow it automatically.
 - Concurrency: 4 feeds at a time, 20 s timeout each, per-host politeness.
 
 ## Episode order default
-On subscribe: `itunes:type = serial` → `oldest_first`; anything else → `newest_first`.
-The user can override per podcast (sets `order_set_by_user = 1`). Order is shown and
+Effective order = `subscription.episode_order` if set, else from the feed:
+`itunes:type = serial` → `oldest_first`; anything else → `newest_first`.
+The user can override per podcast (stores a non-NULL `episode_order`). Order is shown and
 changed only on the podcast screen.
 
 ## Listening state rules (L2)
@@ -131,7 +163,10 @@ There is no global queue: each podcast continues to its own next episode.
   practice for server-less open-source apps), proper `User-Agent`.
   Auth headers per their docs: `User-Agent`, `X-Auth-Date` (unix seconds), `X-Auth-Key`,
   `Authorization` = sha1 hex of key+secret+date. Verify against current docs in M4.
-- Fallback: the keyless Podcast Index `/search` endpoint.
+- Fallback: the keyless `https://api.podcastindex.org/search?term=<q>` endpoint. Returns
+  iTunes-Search-compatible JSON (`results[].feedUrl`, `collectionName`, `artworkUrl600`);
+  verified working without auth on 2026-12-08. The keyed `/api/1.0/search/byterm` returns 401
+  without auth headers.
 - Cache results 24 h. The search screen always offers "paste a feed URL".
 
 ## Artwork (R9)

@@ -15,7 +15,7 @@
   single taps, fixed-step fallback, no escalation, no automatic skipping.
 - **D8 Free software, F-Droid only.** No proprietary deps or services; reproducible builds.
 - **D9 Search via Podcast Index only**, read-only key in source, keyless fallback, no Apple endpoints.
-- **D10 Auto Backup of the database only**, plus OPML import/export in v1.
+- **D10 Auto Backup of `userdata.db` only**, plus OPML import/export in v1.
 - **D11 Default order from `itunes:type`** (serial → oldest first, otherwise newest first);
   order shown only on the podcast screen.
 - **D12 Played rule:** true end, or stop within a per-podcast tail (default 30 s) on a
@@ -34,11 +34,14 @@
 - **D22 Skip tap counting lives in core**, not audio-engine. The engine only receives seeks.
 - **D23 The downloader is the only writer of a `.part` file**, filling it in order from byte 0.
   Streaming reads behind it; seeks past it use a separate range request kept out of the file.
+- **D24 Silence analysis runs right after a download completes**, low priority, no charging requirement.
+- **D25 Two databases:** `userdata.db` (subscriptions, settings, listening state; backed up) and
+  `cache.db` (feed metadata, downloads, silences, artwork; rebuildable, never backed up).
 
 ## Open (decide at the listed milestone)
 | ID | Question | Options | Decide by |
 |----|----------|---------|-----------|
-| O6 | Time-stretch engine | wsola / Signalsmith Stretch | M6 |
+| O6 | Time-stretch engine | wsola / Signalsmith Stretch (`signalsmith-stretch`, `ssstretch`) | M6 (earlier if the M1 listen fails) |
 | O7 | Font and default accent | Selawik / alternative; magenta / other | M7 |
 | O8 | Wake lock during playback | none / partial wake lock | M2 |
 | O9 | Large-button custom notification | system media controls only / custom layout (spike S1) | M2 |
@@ -51,3 +54,6 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — D22 — tap counter and `resolve_skip` call moved from the engine control thread to core — `resolve_skip` is in core, and the MIT engine must not depend on core or know skip concepts (D20).
 - 2026-12-08 — D23 — single in-order writer for `.part`; out-of-range seeks stream from a separate, unsaved range request — streamer and downloader writing one file out of order would splice responses (L1).
 - 2026-12-08 — position persistence, resume, backup and browse tree moved from M2 to M3 — they need the schema, which lands in M3.
+- 2026-12-08 — D9 — keyless fallback confirmed: `api.podcastindex.org/search?term=` answers without auth (iTunes-compatible JSON) — M4 acceptance depends on it.
+- 2026-12-08 — D24 — silence analysis no longer waits for charging — analysis takes seconds; waiting left fresh downloads without smart skip.
+- 2026-12-08 — D25 — split into `userdata.db` / `cache.db`, linked by `(subscription_id, guid)`; `order_set_by_user` replaced by nullable `episode_order` — keeps the backup far below Auto Backup's 25 MB cap, which large feeds' show notes could exceed.

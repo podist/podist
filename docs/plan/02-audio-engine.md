@@ -60,8 +60,10 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 ## Speed (R10)
 - `wsola` crate, range 0.5–3.0x, step 0.1. Exactly 1.0x bypasses the stretcher (R1).
 - Ratio changes glide over ~50 ms; push a new clock segment at the change point.
-- Fallback if speech quality isn't good enough: Signalsmith Stretch via its Rust wrapper
-  (C++ build). Decided in M6 (O6).
+- `wsola` is young (0.1.0, single release, MIT, pure Rust, depends only on `thiserror`), so
+  M1 includes a quick speech listening check rather than waiting for M6.
+- Fallback if speech quality isn't good enough: Signalsmith Stretch via `signalsmith-stretch`
+  or `ssstretch` (C++ build). Decided in M6 (O6).
 
 ## Decoding
 - symphonia features: `mp3`, `aac`, `isomp4`, `ogg`, `vorbis`, `flac`, `wav`.

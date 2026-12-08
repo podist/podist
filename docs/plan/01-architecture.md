@@ -89,7 +89,7 @@ impl App {
     pub async fn run_cleanup(&self) -> Result<CleanupReport, AppError>;
     pub fn download_now(&self, episode: EpisodeId) -> Result<(), AppError>;
     pub fn set_network(&self, net: NetworkInfo);
-    pub fn checkpoint_db(&self);                     // WAL checkpoint before backup
+    pub fn checkpoint_db(&self);                     // WAL checkpoint of userdata.db before backup
 
     // settings
     pub fn settings(&self) -> GlobalSettings;
@@ -109,7 +109,8 @@ pub trait AppEvents: Send + Sync {
 - `AppConfig`: `data_dir`, `cache_dir`, `downloads_dir`, user agent, Podcast Index read-only key.
 
 ## State ownership
-Rust owns all state; SQLite is the source of truth. Kotlin holds view state only, rebuilt
+Rust owns all state; SQLite is the source of truth: `userdata.db` for what the user created,
+`cache.db` for everything re-downloadable (03). Kotlin holds view state only, rebuilt
 from `App` queries after `library_changed`. One process; `App` is created in
 `Application.onCreate` and shared with the service.
 
@@ -134,6 +135,12 @@ from source under F-Droid.
 - Gradle runs cargo-ndk for arm64-v8a, armeabi-v7a, x86_64. UniFFI bindings are generated
   from a host (debug) build of the ffi crate during the Gradle build; nothing generated is committed.
 - No prebuilt native libraries in the repo.
+- Rust native libs must be byte-reproducible: pinned NDK version, `--remap-path-prefix`
+  (or `trim-paths`) for the cargo registry, workspace and NDK paths, symbols stripped. Checked in M0.
+- Prebuilt artifacts pulled in by dependencies need an F-Droid scanner check in M0:
+  the JNA aar (bundles `libjnidispatch.so`) and the Maven repo that
+  `rustls-platform-verifier-android` ships inside its crate (use the crates.io copy, not a
+  GitHub-fetched aar). Also check JNA's native lib for 16 KB page alignment (Android 15+).
 - R8 keep rules for JNA and generated UniFFI classes from M0.
 - Workspace `Cargo.toml`: `repository = "https://github.com/podist/podist"`.
 - Kotlin package root `io.github.podist.app`; `uniffi.toml` `package_name = "io.github.podist.app.core"`.

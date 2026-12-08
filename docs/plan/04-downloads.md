@@ -12,7 +12,7 @@ Covers R11, R12, L1, L4.
 - The downloader is the only writer of the `.part` file, always in order from byte 0.
   Streaming reads behind the frontier; seeks past it use a separate range request that
   never touches the file (02, D23).
-- A completed download queues full-file silence analysis (10), low priority, prefers charging.
+- A completed download queues full-file silence analysis (10) right away, at low priority.
 
 ## Scheduling (Kotlin decides when, Rust decides what)
 | Trigger | Mechanism | Calls |

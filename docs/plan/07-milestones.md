@@ -14,7 +14,10 @@ Tick boxes as tasks land. Each milestone ends with its acceptance check passing.
 - [ ] Compose app shows version string from Rust; all text from `strings.xml`
 - [ ] F-Droid metadata in `fastlane/metadata/android/en-US/` (title, descriptions, changelogs,
       source and issue tracker URLs); tags `vX.Y.Z` with `versionCode` in Gradle
-- [ ] Local F-Droid build check (fdroidserver in a container) from a clean checkout
+- [ ] Local F-Droid build check (fdroidserver in a container) from a clean checkout;
+      scanner passes with JNA and the rustls-platform-verifier Maven repo (01)
+- [ ] Two clean builds produce identical `.so` files (path remapping, pinned NDK, strip)
+- [ ] JNA native lib 16 KB page alignment checked; workaround recorded in 09 if needed
 - [ ] Record crate versions in 09
 Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local F-Droid build succeeds.
 
@@ -23,6 +26,7 @@ Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local
 - [ ] symphonia decode of MP3/AAC/M4A/OGG; resample to sink rate
 - [ ] Position clock with segment map; pause/seek ramps
 - [ ] Gapless file-to-file transition; wsola speed with 1.0x bypass
+- [ ] Quick listen to wsola on speech at 1.5x and 2.0x; if clearly poor, pull O6 forward
 - [ ] `cli play` with keys for pause, seek, speed, next
 Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
 
@@ -40,7 +44,7 @@ Accept: 08 device checklist sections A and B pass on two devices, except reboot 
 (needs the library; M3).
 
 ## M3 — Library (R5, R6, R8, R15)
-- [ ] Schema + migrations; subscribe by URL; refresh with conditional GET
+- [ ] `userdata.db` + `cache.db` schemas and migrations (03); subscribe by URL; refresh with conditional GET
 - [ ] Order default from `itunes:type`; user override
 - [ ] Next-episode policy + auto-play wired to engine preload
 - [ ] Played rule with per-podcast tail
@@ -51,7 +55,7 @@ Accept: 08 device checklist sections A and B pass on two devices, except reboot 
 - [ ] Auto Backup rules + WAL checkpoint on background
 Accept: subscribe to 3 real feeds; finish an episode; next plays in the configured order,
 starting at its skip point. `am kill` and reboot resume the last episode; backup restore
-(08 D) brings back podcasts and positions.
+(08 D) brings back podcasts and positions after the cache rebuilds.
 
 ## M4 — Search and artwork (R7, R9, L6)
 - [ ] Podcast Index search (read-only key) + keyless fallback

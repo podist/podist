@@ -80,9 +80,9 @@ Whether playback with the screen off needs a partial wake lock is tested in M2 (
 ## Backup (D10)
 - `android:allowBackup="true"`, `android:dataExtractionRules` (API 31+),
   `android:fullBackupContent` (API 28–30).
-- Include the SQLite database only. Exclude downloads, `.part` files, artwork cache, temp files.
+- Include `userdata.db` only (03). Exclude `cache.db`, downloads, `.part` files, artwork cache, temp files.
 - Call `App.checkpoint_db()` when the app goes to the background so a backup never captures
-  a half-written database. Auto Backup is capped at 25 MB per app.
+  a half-written database. Auto Backup is capped at 25 MB per app; `userdata.db` stays far below it.
 
 ## Android Auto readiness (D15)
 - From M2 the service is a `MediaLibraryService`; from M3 a `MediaLibrarySession.Callback` serves a browse tree

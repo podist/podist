@@ -39,8 +39,9 @@ A 10 ms fade (02) prevents clicks.
 - Stored in the `silence` table (03) as `(start_ms, end_ms)`.
 
 ## When analysis runs
-- Downloaded files: full analysis after the download completes, low-priority thread,
-  prefers charging, never the playback decode thread.
+- Downloaded files: full analysis right after the download completes, on a low-priority
+  thread, never the playback decode thread. No charging requirement: it takes seconds per
+  episode, and waiting would leave fresh downloads without smart skip (D24).
 - Streams: incremental analysis on the decode thread's look-ahead tap (02); only the buffered
   region is known, so long jumps fall back to the fixed step.
 - Results are tied to the exact file version (`file_etag` + byte length, L1). A new fetch
