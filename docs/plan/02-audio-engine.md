@@ -7,7 +7,7 @@ Covers R1, R2, R3, R6, R10, R15 and lessons L1, L4.
 Source ──► Demux/Decode ──► f32 frames @ source rate
 (file or progressive HTTP)   (symphonia; NDK MediaCodec fallback)
    ──► Resample to device rate (rubato) ──► Time-stretch (wsola, bypass at 1.0x)
-   ──► Ramp/gain (click-free pause, seek) ──► SPSC ring (≥2 s) ──► Sink (AAudio)
+   ──► SPSC ring (≥2 s) ──► Renderer: fade (click-free pause, seek) ──► Sink (AAudio)
 ```
 
 ## Stream policy
@@ -24,6 +24,18 @@ Source ──► Demux/Decode ──► f32 frames @ source rate
 ## Real-time callback rules
 No allocation, locks, syscalls, logging, or panics. Pop frames from the ring; on shortfall,
 fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic in callbacks.
+
+## Renderer, pause and seek (`audio-engine::render`)
+- The fade lives on the render side (after the ring), so pause and seek take effect at once
+  rather than after the 2–4 s of buffered audio. 10 ms linear fade in and out.
+- Pause: fade out, then hold; nothing is consumed while paused, so position stays put.
+- Seek = flush handshake: the decode thread stops feeding and requests a flush; the renderer
+  fades out, discards the ring and acknowledges; the decode thread then feeds from the new
+  position and records a clock segment.
+- Running dry while playing = underrun (state `Buffering`); the next audio fades in.
+- Counters: ring frames written (feeder), ring frames consumed (played or discarded) and device
+  frames rendered (silence included). Position = clock segment lookup of
+  (consumed − output latency), latency = rendered − presented frames reported by the sink.
 
 ## Buffering and the clock (L1, R2, R6)
 - Decode thread keeps ≥2 s decoded audio in the ring (target 4 s on streams).
