@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use audio_engine::decode::{DecodeError, Decoder, Format, SymphoniaDecoder};
 use audio_engine::engine::{Engine, EngineConfig, EngineError, EngineEvent, State};
+
+const DEFAULT_IDLE: Duration = audio_engine::engine::DEFAULT_IDLE_STOP;
 use audio_engine::pipeline::Item;
 use audio_engine::sink::{RenderFn, Sink, SinkConfig, SinkError, SinkInfo};
 
@@ -424,4 +426,155 @@ fn reported_speed_is_the_clamped_one() {
     assert!((e.update().speed - 3.0).abs() < f32::EPSILON);
     e.set_speed(f32::NAN);
     assert!((e.update().speed - 1.0).abs() < f32::EPSILON);
+}
+
+/// A sink the test scripts: its format, whether its stream died, and a record of opens.
+struct Scripted {
+    renderer: Slot,
+    format: Arc<Mutex<(u32, u16)>>,
+    dead: Arc<std::sync::atomic::AtomicBool>,
+    sessions: Arc<Mutex<Vec<Option<i32>>>>,
+}
+
+impl Sink for Scripted {
+    fn open(&mut self, config: SinkConfig) -> Result<SinkInfo, SinkError> {
+        self.sessions.lock().unwrap().push(config.session_id);
+        let (sample_rate, channels) = *self.format.lock().unwrap();
+        Ok(SinkInfo {
+            sample_rate,
+            channels,
+            session_id: Some(7),
+        })
+    }
+    fn start(&mut self, render: Box<dyn RenderFn>) -> Result<(), SinkError> {
+        self.dead.store(false, std::sync::atomic::Ordering::SeqCst);
+        *self.renderer.lock().unwrap() = Some(render);
+        Ok(())
+    }
+    fn stop(&mut self) -> Result<(), SinkError> {
+        *self.renderer.lock().unwrap() = None;
+        Ok(())
+    }
+    fn presented_frames(&self) -> Option<(u64, Instant)> {
+        None
+    }
+    fn session_id(&self) -> Option<i32> {
+        Some(7)
+    }
+    fn is_disconnected(&self) -> bool {
+        self.dead.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+struct Rig {
+    engine: Engine,
+    slot: Slot,
+    format: Arc<Mutex<(u32, u16)>>,
+    dead: Arc<std::sync::atomic::AtomicBool>,
+    sessions: Arc<Mutex<Vec<Option<i32>>>>,
+}
+
+fn rig(idle_stop: Duration) -> Rig {
+    let slot: Slot = Arc::new(Mutex::new(None));
+    let format = Arc::new(Mutex::new((RATE, 2)));
+    let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sessions = Arc::new(Mutex::new(Vec::new()));
+    let sink = Scripted {
+        renderer: Arc::clone(&slot),
+        format: Arc::clone(&format),
+        dead: Arc::clone(&dead),
+        sessions: Arc::clone(&sessions),
+    };
+    let config = EngineConfig {
+        idle_stop,
+        ..EngineConfig::default()
+    };
+    Rig {
+        engine: Engine::new(Box::new(sink), config).unwrap(),
+        slot,
+        format,
+        dead,
+        sessions,
+    }
+}
+
+/// Renders `ms` in 10 ms callbacks at `rate` × `channels`, at real-time pace.
+fn render_as(slot: &Slot, ms: u64, rate: u32, channels: usize) {
+    let mut block = vec![0.0; rate as usize / 100 * channels];
+    for _ in 0..ms / 10 {
+        slot.lock().unwrap().as_mut().unwrap().render(&mut block);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn paused_long_enough_the_stream_stops_and_play_restarts_it() {
+    let mut r = rig(Duration::from_millis(50));
+    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 200, RATE, 2);
+    r.engine.pause();
+    render_as(&r.slot, 30, RATE, 2); // the fade-out
+    let held = r.engine.update().position.unwrap().ms;
+    thread::sleep(Duration::from_millis(80));
+    r.engine.update();
+    assert!(
+        r.slot.lock().unwrap().is_none(),
+        "stopped after the idle time"
+    );
+    assert_eq!(
+        r.engine.update().position.unwrap().ms,
+        held,
+        "position kept"
+    );
+    r.engine.play();
+    assert!(r.slot.lock().unwrap().is_some(), "play restarts the stream");
+    render_as(&r.slot, 200, RATE, 2);
+    let ms = r.engine.update().position.unwrap().ms;
+    assert!(ms.abs_diff(held + 200) <= 30, "continues from {held}: {ms}");
+}
+
+#[test]
+fn a_dead_stream_is_reopened_with_the_same_session() {
+    let mut r = rig(DEFAULT_IDLE);
+    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 200, RATE, 2);
+    let before = r.engine.update().position.unwrap().ms;
+    r.dead.store(true, std::sync::atomic::Ordering::SeqCst); // headphones pulled
+    r.engine.update();
+    assert_eq!(
+        *r.sessions.lock().unwrap(),
+        [None, Some(7)],
+        "same session: effects stay"
+    );
+    render_as(&r.slot, 200, RATE, 2);
+    let ms = r.engine.update().position.unwrap().ms;
+    assert!(
+        ms.abs_diff(before + 200) <= 30,
+        "carries on from {before}: {ms}"
+    );
+    assert_eq!(r.engine.update().underruns, 0, "buffered audio kept");
+}
+
+#[test]
+fn a_new_device_format_rebuilds_and_continues_from_the_same_place() {
+    let mut r = rig(DEFAULT_IDLE);
+    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 200, RATE, 2);
+    let before = r.engine.update().position.unwrap().ms;
+    *r.format.lock().unwrap() = (44_100, 1); // e.g. a Bluetooth device
+    r.dead.store(true, std::sync::atomic::Ordering::SeqCst);
+    r.engine.update();
+    assert_eq!(r.engine.sink_info().sample_rate, 44_100);
+    settle();
+    render_as(&r.slot, 300, 44_100, 1);
+    let s = r.engine.update();
+    let ms = s.position.unwrap().ms;
+    assert!(ms.abs_diff(before + 300) <= 40, "from {before}: {ms}");
+    assert_eq!(s.state, State::Playing);
 }

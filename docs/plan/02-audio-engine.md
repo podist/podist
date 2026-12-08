@@ -31,7 +31,7 @@ Source ──► Demux/Decode ──► f32 frames @ source rate
   the callback: it can take locks) and extrapolated to now, capped at frames rendered. The
   callback's buffer is written as f32 only after the stream's format is verified to be f32.
   Any error callback marks the stream dead (`Sink::is_disconnected`); the engine reopens on a
-  normal thread (M2 engine-lifecycle branch; until then a disconnect leaves playback silent).
+  normal thread (below).
 - Only verifiable on a device or emulator; the code is linted for all three ABIs in the gates.
 
 ## Real-time callback rules
@@ -174,6 +174,20 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   must not hang the engine). Frames discarded before reaching the ring are subtracted from
   segment positions.
 - Dependencies are built optimized even in dev/test builds: unoptimized DSP runs near real time.
+
+## Stream lifecycle (`Engine::update` housekeeping)
+- The renderer is shared behind a lock the device callback only `try_lock`s (never blocks;
+  contended only while a stream is swapped), so a restarted or reopened stream keeps the ring,
+  buffered audio and position. Presented frames from a new stream are offset by the frames
+  rendered before it started.
+- Paused for `idle_stop` (60 s): the stream stops; `play` starts it again.
+- Dead stream (`is_disconnected`): stop, `open` again with the same session ID (R3), and start
+  with the same renderer. If the device format changed (e.g. a Bluetooth device), a new ring is
+  built and the decode thread reconfigures the pipeline and seeks to the audible position
+  (recently ended items stay seekable through it). A failed reopen (no device) is retried on
+  each update.
+- Up to the device latency of audio may be skipped when a stream stops (frames already handed
+  to the device but not yet played are gone).
 
 ## Analysis hooks
 - No analysis on the playback decode thread. Silence analysis reads the download file

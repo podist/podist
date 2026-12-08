@@ -12,20 +12,24 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::clock::{Clock, Position, Segment, SourceId};
 use crate::pipeline::{Event, Item, Pipeline, clamp_speed};
-use crate::render::{Feeder, RingEnds, Timeline, Transport, channel};
-use crate::sink::{Sink, SinkConfig, SinkError, SinkInfo};
+use crate::render::{Feeder, Renderer, RingEnds, Timeline, Transport, channel};
+use crate::sink::{RenderFn, Sink, SinkConfig, SinkError, SinkInfo};
 
 /// Ring size (02: at least 2 s; 4 s target for streams).
 pub const DEFAULT_BUFFER_MS: u32 = 4000;
+
+/// Paused this long, the stream stops to save power (02).
+pub const DEFAULT_IDLE_STOP: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineConfig {
     pub sink: SinkConfig,
     pub buffer_ms: u32,
+    pub idle_stop: Duration,
 }
 
 impl Default for EngineConfig {
@@ -33,6 +37,22 @@ impl Default for EngineConfig {
         Self {
             sink: SinkConfig::default(),
             buffer_ms: DEFAULT_BUFFER_MS,
+            idle_stop: DEFAULT_IDLE_STOP,
+        }
+    }
+}
+
+/// The renderer, shared so that a restarted or reopened stream keeps the same ring, position
+/// and buffered audio. The device callback only ever `try_lock`s it (never blocks); the lock
+/// is contended only while a stream is being swapped, when silence is the right output.
+#[derive(Debug, Clone)]
+struct SharedRenderer(Arc<Mutex<Renderer>>);
+
+impl RenderFn for SharedRenderer {
+    fn render(&mut self, out: &mut [f32]) {
+        match self.0.try_lock() {
+            Ok(mut r) => r.render(out),
+            Err(_) => out.fill(0.0),
         }
     }
 }
@@ -88,6 +108,13 @@ enum Command {
     },
     /// Applied from the first unheard frame (where the flush starts discarding).
     SetSpeed(f32),
+    /// The device format changed: continue on a new ring, from `resume`.
+    Reconfigure {
+        feeder: Feeder,
+        rate: u32,
+        channels: u16,
+        resume: Option<Position>,
+    },
     Shutdown,
 }
 
@@ -113,9 +140,17 @@ fn lock(p: &Mutex<Published>) -> std::sync::MutexGuard<'_, Published> {
 /// See the module docs.
 pub struct Engine {
     sink: Box<dyn Sink>,
+    config: EngineConfig,
     info: SinkInfo,
+    renderer: SharedRenderer,
     transport: Transport,
     timeline: Timeline,
+    /// Rendered frames when the current stream started: a new stream counts presented frames
+    /// from 0, the renderer (and the timeline) from when the ring was made.
+    presented_offset: u64,
+    /// The stream is stopped (idle, or waiting to be reopened after a failure).
+    stopped: bool,
+    paused_since: Option<Instant>,
     published: Arc<Mutex<Published>>,
     commands: SyncSender<Command>,
     thread: Option<JoinHandle<()>>,
@@ -166,7 +201,8 @@ impl Engine {
             load_gen: 0,
         }));
         let (commands, rx) = mpsc::sync_channel(16);
-        sink.start(Box::new(renderer))?;
+        let renderer = SharedRenderer(Arc::new(Mutex::new(renderer)));
+        sink.start(Box::new(renderer.clone()))?;
         let thread = {
             let published = Arc::clone(&published);
             let channels = usize::from(info.channels);
@@ -177,9 +213,14 @@ impl Engine {
         };
         Ok(Self {
             sink,
+            config,
             info,
+            renderer,
             transport,
             timeline,
+            presented_offset: 0,
+            stopped: false,
+            paused_since: Some(Instant::now()),
             published,
             commands,
             thread: Some(thread),
@@ -209,12 +250,117 @@ impl Engine {
         self.send(Command::QueueNext(item));
     }
 
-    pub fn play(&self) {
+    pub fn play(&mut self) {
+        self.paused_since = None;
+        if self.stopped {
+            self.restart();
+        }
         self.transport.play();
     }
 
-    pub fn pause(&self) {
+    pub fn pause(&mut self) {
+        self.paused_since.get_or_insert_with(Instant::now);
         self.transport.pause();
+    }
+
+    /// Starts the stream again with the same renderer. On failure the stream stays stopped
+    /// and `update` retries.
+    fn restart(&mut self) {
+        let offset = self.transport.rendered_frames();
+        match self.sink.start(Box::new(self.renderer.clone())) {
+            Ok(()) => {
+                self.presented_offset = offset;
+                self.stopped = false;
+            }
+            Err(SinkError::FormatChanged(_)) => self.reopen(),
+            Err(_) => self.stopped = true,
+        }
+    }
+
+    /// The stream died (route change) or must be reopened: open again with the same session
+    /// (effects stay attached, R3). Same format: same renderer. New format: a new ring, and
+    /// the decode thread continues from the audible position.
+    fn reopen(&mut self) {
+        let _ = self.sink.stop();
+        self.stopped = true;
+        let mut sink_config = self.config.sink;
+        sink_config.session_id = self.sink.session_id().or(sink_config.session_id);
+        let Ok(info) = self.sink.open(sink_config) else {
+            return; // no device right now; `update` retries
+        };
+        if info.sample_rate != self.info.sample_rate || info.channels != self.info.channels {
+            self.rebuild(info);
+        }
+        self.info = info;
+        self.restart();
+    }
+
+    /// A new ring for a new device format; the decode thread resumes where the listener is.
+    fn rebuild(&mut self, info: SinkInfo) {
+        let resume = self.update_position();
+        let capacity =
+            (u64::from(info.sample_rate) * u64::from(self.config.buffer_ms) / 1000).max(1);
+        let RingEnds {
+            feeder,
+            renderer,
+            transport,
+            timeline,
+        } = channel(
+            usize::try_from(capacity).unwrap_or(usize::MAX),
+            info.channels,
+            info.sample_rate,
+        );
+        if self.transport.is_playing() {
+            transport.play();
+        }
+        self.renderer = SharedRenderer(Arc::new(Mutex::new(renderer)));
+        self.transport = transport;
+        self.timeline = timeline;
+        self.presented_offset = 0;
+        self.last_audible = None;
+        {
+            let mut p = lock(&self.published);
+            p.clock = Clock::new(info.sample_rate);
+            p.ends.clear();
+            p.failures.clear();
+        }
+        self.send(Command::Reconfigure {
+            feeder,
+            rate: info.sample_rate,
+            channels: info.channels,
+            resume,
+        });
+    }
+
+    /// The audible position, without collecting events.
+    fn update_position(&mut self) -> Option<Position> {
+        let audible = self.timeline.audible_ring_frame(self.presented());
+        audible.and_then(|f| lock(&self.published).clock.position(f))
+    }
+
+    /// Device frames heard, in the renderer's count.
+    fn presented(&self) -> u64 {
+        self.sink.presented_frames().map_or_else(
+            || self.transport.rendered_frames(),
+            |(frames, _)| (self.presented_offset + frames).min(self.transport.rendered_frames()),
+        )
+    }
+
+    /// Stream housekeeping, from `update`: reopen a dead stream, stop an idle one.
+    fn housekeeping(&mut self) {
+        if self.stopped {
+            if self.paused_since.is_none() {
+                self.restart(); // play was pressed while it couldn't start; keep trying
+            }
+        } else if self.sink.is_disconnected() {
+            self.reopen();
+        } else if self
+            .paused_since
+            .is_some_and(|since| since.elapsed() >= self.config.idle_stop)
+        {
+            let _ = self.sink.stop();
+            self.stopped = true;
+        }
     }
 
     /// Moves the audible item to `ms`, discarding buffered audio (click-free, 02). Near the
@@ -235,10 +381,8 @@ impl Engine {
     /// Current status; also collects events for [`Engine::take_events`]. Call regularly
     /// (e.g. 4 Hz while playing, 02).
     pub fn update(&mut self) -> Status {
-        let presented = self
-            .sink
-            .presented_frames()
-            .map_or_else(|| self.transport.rendered_frames(), |(frames, _)| frames);
+        self.housekeeping();
+        let presented = self.presented();
         let audible = self.timeline.audible_ring_frame(presented);
         let mut published = lock(&self.published);
         let position = audible.and_then(|f| published.clock.position(f));
@@ -337,7 +481,7 @@ fn decode_loop(
     mut feeder: Feeder,
     rx: &Receiver<Command>,
     published: &Mutex<Published>,
-    channels: usize,
+    mut channels: usize,
 ) {
     let mut pending: Vec<f32> = Vec::new();
     let mut offset = 0; // samples of `pending` already pushed
@@ -389,6 +533,24 @@ fn decode_loop(
                     Command::SetSpeed(speed) => {
                         pipeline.set_speed(speed);
                         if let Some(pos) = resume {
+                            pipeline.seek(Some(pos.source), pos.ms, &mut events);
+                        }
+                    }
+                    Command::Reconfigure {
+                        feeder: new_feeder,
+                        rate,
+                        channels: new_channels,
+                        resume,
+                    } => {
+                        // A new ring: nothing pending carries over, frame counts restart.
+                        feeder = new_feeder;
+                        channels = usize::from(new_channels);
+                        pending.clear();
+                        offset = 0;
+                        skipped = 0;
+                        if pipeline.reconfigure(rate, new_channels, &mut events)
+                            && let Some(pos) = resume
+                        {
                             pipeline.seek(Some(pos.source), pos.ms, &mut events);
                         }
                     }
