@@ -1,0 +1,15 @@
+podist is a small podcast player that does a few things well: it plays without glitches, remembers where you were, and has your next episode ready before you need it.
+
+<ul>
+<li>Gapless playback, with speed control that keeps voices natural</li>
+<li>Each podcast continues to its own next episode, oldest or newest first</li>
+<li>Smart downloads when conditions are good, and automatic cleanup of played episodes</li>
+<li>Smart skip: double-tap forward to jump to the next pause, handy for ad breaks</li>
+<li>Skip intros, set per podcast</li>
+<li>Search with Podcast Index, or paste any RSS feed; OPML import and export</li>
+<li>Works with system equalizers, Bluetooth, headset and lock-screen controls</li>
+</ul>
+
+No account, no tracking, no ads. Your listening history stays on your phone.
+
+podist is free software, licensed under the GPL-3.0-or-later.

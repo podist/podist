@@ -7,3 +7,4 @@ local.properties
 /android/build/
 /android/*/build/
 /android/.idea/
+/build/
