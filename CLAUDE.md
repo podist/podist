@@ -46,7 +46,7 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
   that completes a task ticks its box in 07 and adds a 09 entry if a decision was made.
   Plan docs change in the same branch as the code that changes them.
 - **Local only.** No pushing and no PRs until the full app is built. `main` changes only by
-  merging a closed-out branch after the user approves.
+  merging a closed-out branch.
 - **Stop and ask; don't decide alone:**
   - anything that changes how a feature from 00 (R1–R15) behaves for the user: smart skip,
     skip at start, playback, gapless transitions, speed, downloads, cleanup, played rule,
@@ -77,7 +77,9 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 4. **Plan in sync.** 07 boxes ticked, 09 updated, docs match the code.
 5. **Summary to the user:** what landed; gate results with numbers (test count, coverage %);
    review findings and how each was handled; choices made; anything surprising.
-   Merge with `git merge --no-ff` only after the user approves, then delete the branch.
+   If nothing in it needs the user's input, merge (`git merge --no-ff`), delete the branch
+   and continue with the next one. If it holds a question or a decision for the user (see
+   "Stop and ask"), wait for their answer before merging.
 
 ## Lint policy
 - `[workspace.lints]` in `rust/Cargo.toml`; every crate sets `lints.workspace = true`.

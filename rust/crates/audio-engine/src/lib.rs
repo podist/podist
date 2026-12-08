@@ -4,5 +4,7 @@
 //! Must not depend on `podist-core`, `podist-ffi`, any GPL crate, or podcast concepts.
 
 pub mod clock;
+pub mod decode;
 pub mod render;
+pub mod resample;
 pub mod sink;
