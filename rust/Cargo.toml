@@ -9,6 +9,9 @@ rust-version = "1.100"
 repository = "https://github.com/podist/podist"
 publish = false
 
+[profile.release]
+strip = "symbols" # smaller, and no build-machine symbol names; JNI exports stay in .dynsym
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

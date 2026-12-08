@@ -57,16 +57,26 @@ abstract class CargoNdkTask : DefaultTask() {
 
     @get:Internal abstract val searchPath: Property<String>
 
+    @get:Internal abstract val cargoHome: Property<String>
+
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun build() {
         val out = outputDir.get().asFile
         out.deleteRecursively()
+        // Reproducible output (01): map machine-specific paths (the crate registry and this
+        // checkout) to fixed names, for Rust panic locations and C __FILE__ strings alike.
+        val maps = mapOf(cargoHome.get() to "/cargo", rustDir.get().asFile.path to "/podist")
         exec.exec {
             workingDir = rustDir.get().asFile
             environment("ANDROID_NDK_HOME", ndkDir.get().asFile.path)
             environment("PATH", searchPath.get())
+            environment(
+                "CARGO_ENCODED_RUSTFLAGS",
+                maps.entries.joinToString("\u001f") { (from, to) -> "--remap-path-prefix=$from=$to" },
+            )
+            environment("CFLAGS", maps.entries.joinToString(" ") { (from, to) -> "-ffile-prefix-map=$from=$to" })
             commandLine(
                 listOf(cargo.get(), "ndk", "--platform", minSdk.get().toString()) +
                     abis.get().flatMap { listOf("-t", it) } +
@@ -143,6 +153,7 @@ val cargoNdk =
         ndkDir.set(androidComponents.sdkComponents.ndkDirectory)
         searchPath.set(pathWithCargo())
         cargo.set(cargoExecutable())
+        cargoHome.set(System.getenv("CARGO_HOME") ?: "${System.getProperty("user.home")}/.cargo")
         outputDir.set(layout.buildDirectory.dir("generated/rustJniLibs"))
     }
 
