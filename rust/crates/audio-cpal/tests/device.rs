@@ -20,6 +20,11 @@ impl RenderFn for Silence {
 
 #[test]
 fn renders_on_the_default_device() {
+    // CI runners have no sound card, but ALSA still reports a default device that then fails
+    // to open; only run this where there is real audio hardware.
+    if std::env::var_os("CI").is_some() {
+        return;
+    }
     let mut sink = CpalSink::new();
     let info = match sink.open(SinkConfig::default()) {
         Ok(info) => info,

@@ -10,7 +10,7 @@ use std::time::Duration;
 use audio_cpal::CpalSink;
 use audio_engine::decode::{Decoder, SymphoniaDecoder};
 use audio_engine::engine::{Engine, EngineConfig, EngineEvent, State, Status};
-use audio_engine::pipeline::Item;
+use audio_engine::pipeline::{Item, clamp_speed};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 
@@ -87,12 +87,91 @@ fn open(path: &Path) -> Result<Box<dyn Decoder>, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Opens every file first, so a bad path fails before any audio device is touched.
+/// Opens every file once, so a bad path fails before any audio device is touched. Returns
+/// each file's duration.
 ///
 /// # Errors
 /// The first file that can't be opened or decoded.
-pub fn open_all(files: &[PathBuf]) -> Result<Vec<Box<dyn Decoder>>, String> {
-    files.iter().map(|f| open(f)).collect()
+pub fn check_all(files: &[PathBuf]) -> Result<Vec<Option<u64>>, String> {
+    files
+        .iter()
+        .map(|f| open(f).map(|d| d.duration_ms()))
+        .collect()
+}
+
+/// What the player asks the engine to do with file `n` (an index into the list).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Load(usize),
+    Queue(usize),
+}
+
+/// Which file plays when. Pure, so it is tested without audio.
+#[derive(Debug)]
+pub struct Playlist {
+    len: usize,
+    current: usize,
+    queued: Option<usize>,
+}
+
+impl Playlist {
+    #[must_use]
+    pub fn new(len: usize) -> Self {
+        Self {
+            len,
+            current: 0,
+            queued: None,
+        }
+    }
+
+    #[must_use]
+    pub fn current(&self) -> usize {
+        self.current
+    }
+
+    fn queue(&mut self, n: usize, steps: &mut Vec<Step>) {
+        if n < self.len && self.queued != Some(n) {
+            self.queued = Some(n);
+            steps.push(Step::Queue(n));
+        }
+    }
+
+    /// Load the first file, queue the second.
+    pub fn start(&mut self) -> Vec<Step> {
+        let mut steps = Vec::new();
+        if self.len > 0 {
+            steps.push(Step::Load(0));
+            self.queue(1, &mut steps);
+        }
+        steps
+    }
+
+    /// File `n` became audible: line up the one after it.
+    pub fn started(&mut self, n: usize) -> Vec<Step> {
+        self.current = n;
+        let mut steps = Vec::new();
+        self.queue(n + 1, &mut steps);
+        steps
+    }
+
+    /// File `n` failed (perhaps before it ever started): the one after it must still play.
+    pub fn failed(&mut self, n: usize) -> Vec<Step> {
+        let mut steps = Vec::new();
+        self.queue(n + 1, &mut steps);
+        steps
+    }
+
+    /// The user skipped to the next file.
+    pub fn skip(&mut self) -> Vec<Step> {
+        if self.current + 1 >= self.len {
+            return Vec::new();
+        }
+        self.current += 1;
+        self.queued = None;
+        let mut steps = vec![Step::Load(self.current)];
+        self.queue(self.current + 1, &mut steps);
+        steps
+    }
 }
 
 /// Restores the terminal however `run` exits.
@@ -100,7 +179,9 @@ struct RawMode;
 
 impl RawMode {
     fn enable() -> Result<Self, String> {
-        terminal::enable_raw_mode().map_err(|e| e.to_string())?;
+        terminal::enable_raw_mode().map_err(|e| {
+            format!("can't read keys from this terminal ({e}); run it in a terminal")
+        })?;
         Ok(Self)
     }
 }
@@ -111,17 +192,84 @@ impl Drop for RawMode {
     }
 }
 
+/// Carries out playlist steps, opening each file fresh (a file deleted since the check
+/// counts as failed and is skipped).
+fn apply(engine: &mut Engine, playlist: &mut Playlist, files: &[PathBuf], mut steps: Vec<Step>) {
+    while let Some(step) = steps.pop() {
+        let n = match step {
+            Step::Load(n) | Step::Queue(n) => n,
+        };
+        match open(&files[n]) {
+            Ok(decoder) => {
+                let item = Item {
+                    id: n as u64,
+                    decoder,
+                    start_ms: 0,
+                };
+                match step {
+                    Step::Load(_) => engine.load(item),
+                    Step::Queue(_) => engine.queue_next(item),
+                }
+            }
+            Err(e) => {
+                print!("\r\n{e}\r\n");
+                steps.extend(playlist.failed(n));
+            }
+        }
+    }
+}
+
+/// Carries out a key's action. Returns `false` to quit.
+fn handle(
+    action: Action,
+    status: &Status,
+    engine: &mut Engine,
+    playlist: &mut Playlist,
+    files: &[PathBuf],
+) -> bool {
+    let position = status.position.map(|p| p.ms);
+    match action {
+        Action::TogglePause if status.state == State::Paused => engine.play(),
+        Action::TogglePause => engine.pause(),
+        // Seeking needs a known position (none while starting or right after a skip).
+        Action::Back => {
+            if let Some(ms) = position {
+                engine.seek(ms.saturating_sub(BACK_MS));
+            }
+        }
+        Action::Forward => {
+            if let Some(ms) = position {
+                engine.seek(ms + FORWARD_MS);
+            }
+        }
+        Action::Faster | Action::Slower => {
+            let step = if action == Action::Faster {
+                SPEED_STEP
+            } else {
+                -SPEED_STEP
+            };
+            let speed = clamp_speed(status.speed + step);
+            // At a limit nothing changes; don't flush and refill for nothing.
+            if (speed - status.speed).abs() > f32::EPSILON {
+                engine.set_speed(speed);
+            }
+        }
+        Action::Next => {
+            let steps = playlist.skip();
+            apply(engine, playlist, files, steps.into_iter().rev().collect());
+        }
+        Action::Quit => return false,
+    }
+    true
+}
+
 /// Plays `files` until the last one ends or the user quits.
 ///
 /// # Errors
-/// A message if a file can't be opened or there is no usable audio output.
+/// A message if a file can't be opened, the terminal can't deliver keys, or there is no
+/// usable audio output.
 pub fn run(files: &[PathBuf], speed: f32) -> Result<(), String> {
-    let mut decoders: Vec<Option<Box<dyn Decoder>>> =
-        open_all(files)?.into_iter().map(Some).collect();
-    let durations: Vec<Option<u64>> = decoders
-        .iter()
-        .map(|d| d.as_ref().and_then(|d| d.duration_ms()))
-        .collect();
+    let durations = check_all(files)?;
     let names: Vec<String> = files
         .iter()
         .map(|f| {
@@ -131,52 +279,52 @@ pub fn run(files: &[PathBuf], speed: f32) -> Result<(), String> {
             )
         })
         .collect();
+    println!("{KEYS}");
+    // Before any audio starts: without a terminal for keys, fail first.
+    let _raw = RawMode::enable()?;
     let mut engine = Engine::new(Box::new(CpalSink::new()), EngineConfig::default())
         .map_err(|e| e.to_string())?;
-    let mut take = |i: usize| -> Option<Item> {
-        let decoder = decoders.get_mut(i)?.take()?;
-        Some(Item {
-            id: i as u64,
-            decoder,
-            start_ms: 0,
-        })
-    };
-    if let Some(first) = take(0) {
-        engine.load(first);
-    }
-    if let Some(second) = take(1) {
-        engine.queue_next(second);
-    }
+    let mut playlist = Playlist::new(files.len());
+    let steps = playlist.start();
+    // Steps are applied last-first; keep the load ahead of the queue.
+    apply(
+        &mut engine,
+        &mut playlist,
+        files,
+        steps.into_iter().rev().collect(),
+    );
     engine.set_speed(speed);
     engine.play();
 
-    println!("{KEYS}");
-    let _raw = RawMode::enable()?;
-    let mut current = 0usize;
     let mut out = std::io::stdout();
     loop {
         let status = engine.update();
         for event in engine.take_events() {
-            match event {
-                EngineEvent::Started(id) => {
-                    current = usize::try_from(id).unwrap_or(0);
-                    if let Some(next) = take(current + 1) {
-                        engine.queue_next(next);
-                    }
-                }
+            let steps = match event {
+                EngineEvent::Started(id) => playlist.started(usize::try_from(id).unwrap_or(0)),
                 EngineEvent::Failed { id, error } => {
-                    let name = usize::try_from(id).ok().and_then(|i| names.get(i));
-                    print!("\r\n{}: {error}\r\n", name.map_or("?", String::as_str));
+                    let n = usize::try_from(id).unwrap_or(0);
+                    print!(
+                        "\r\n{}: {error}\r\n",
+                        names.get(n).map_or("?", String::as_str)
+                    );
+                    playlist.failed(n)
                 }
-                EngineEvent::Ended(_) => {}
-            }
+                EngineEvent::Ended(_) => Vec::new(),
+            };
+            apply(
+                &mut engine,
+                &mut playlist,
+                files,
+                steps.into_iter().rev().collect(),
+            );
         }
         if status.state == State::Ended {
             print!("\r\n");
             return Ok(());
         }
-        let line = status_line(&status, &names[current], durations[current]);
-        print!("\r{line}\x1b[K");
+        let n = playlist.current();
+        print!("\r{}\x1b[K", status_line(&status, &names[n], durations[n]));
         let _ = out.flush();
 
         if !event::poll(Duration::from_millis(250)).map_err(|e| e.to_string())? {
@@ -185,27 +333,12 @@ pub fn run(files: &[PathBuf], speed: f32) -> Result<(), String> {
         let Event::Key(key) = event::read().map_err(|e| e.to_string())? else {
             continue;
         };
-        let position = status.position.map_or(0, |p| p.ms);
-        match action_for(key) {
-            Some(Action::TogglePause) if status.state == State::Paused => engine.play(),
-            Some(Action::TogglePause) => engine.pause(),
-            Some(Action::Back) => engine.seek(position.saturating_sub(BACK_MS)),
-            Some(Action::Forward) => engine.seek(position + FORWARD_MS),
-            Some(Action::Faster) => engine.set_speed(status.speed + SPEED_STEP),
-            Some(Action::Slower) => engine.set_speed(status.speed - SPEED_STEP),
-            Some(Action::Next) => {
-                if let Some(next) = take(current + 1) {
-                    engine.load(next);
-                    if let Some(after) = take(current + 2) {
-                        engine.queue_next(after);
-                    }
-                }
-            }
-            Some(Action::Quit) => {
-                print!("\r\n");
-                return Ok(());
-            }
-            None => {}
+        let Some(action) = action_for(key) else {
+            continue;
+        };
+        if !handle(action, &status, &mut engine, &mut playlist, files) {
+            print!("\r\n");
+            return Ok(());
         }
     }
 }
@@ -280,11 +413,44 @@ mod tests {
 
     #[test]
     fn bad_files_fail_before_touching_audio() {
-        let err = open_all(&["/nonexistent/x.mp3".into()]).err().unwrap();
+        let err = check_all(&["/nonexistent/x.mp3".into()]).err().unwrap();
         assert!(err.contains("/nonexistent/x.mp3"), "{err}");
         let not_audio = std::env::temp_dir().join("podist-cli-not-audio.txt");
         std::fs::write(&not_audio, b"hello").unwrap();
-        let err = open_all(&[not_audio]).err().unwrap();
+        let err = check_all(&[not_audio]).err().unwrap();
         assert!(err.contains("unsupported audio"), "{err}");
+        let wav = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../audio-engine/tests/fixtures/tone_48k_mono.wav");
+        assert_eq!(check_all(&[wav]).unwrap(), [Some(500)]);
+    }
+
+    #[test]
+    fn playlist_runs_through_in_order() {
+        let mut p = Playlist::new(3);
+        assert_eq!(p.start(), [Step::Load(0), Step::Queue(1)]);
+        assert_eq!(p.started(0), [], "1 is already queued");
+        assert_eq!(p.started(1), [Step::Queue(2)]);
+        assert_eq!(p.current(), 1);
+        assert_eq!(p.started(2), [], "nothing after the last");
+    }
+
+    #[test]
+    fn skipping_loads_the_next_and_queues_the_one_after() {
+        let mut p = Playlist::new(3);
+        p.start();
+        assert_eq!(p.skip(), [Step::Load(1), Step::Queue(2)]);
+        assert_eq!(p.skip(), [Step::Load(2)]);
+        assert_eq!(p.skip(), [], "no next after the last");
+        assert_eq!(p.current(), 2);
+    }
+
+    #[test]
+    fn a_failed_file_does_not_stop_the_playlist() {
+        let mut p = Playlist::new(3);
+        p.start();
+        // File 1 fails before it ever starts: file 2 must still be queued.
+        assert_eq!(p.failed(1), [Step::Queue(2)]);
+        assert_eq!(p.failed(2), []);
+        assert_eq!(Playlist::new(0).start(), []);
     }
 }

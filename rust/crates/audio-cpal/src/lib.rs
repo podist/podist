@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! cpal `Sink` for `audio-engine`, for desktop development and testing.
 //!
-//! Opens the default output device in its native format, as `f32`. A `cpal::Stream` isn't
-//! `Send` on every platform, so the stream lives on its own thread for as long as it runs.
-//! The callback reports output latency from cpal's playback timestamps, which gives the
-//! presented-frame count the engine's timeline needs.
+//! Opens the default output device in its native format, as `f32` (devices without an f32
+//! format aren't supported yet). A `cpal::Stream` isn't `Send` on every platform, so the
+//! stream lives on its own thread for as long as it runs. The callback reports output latency
+//! from cpal's playback timestamps, which gives the presented-frame count the engine's
+//! timeline needs.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,11 +17,16 @@ use audio_engine::sink::{RenderFn, Sink, SinkConfig, SinkError, SinkInfo};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 
-/// The default output device's stream config, as `f32`.
-fn pick_config() -> Result<StreamConfig, SinkError> {
+/// The default output device and its stream config, as `f32`.
+fn pick_device() -> Result<(cpal::Device, StreamConfig), SinkError> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or(SinkError::NoDevice)?;
+    let config = pick_config(&device)?;
+    Ok((device, config))
+}
+
+fn pick_config(device: &cpal::Device) -> Result<StreamConfig, SinkError> {
     let default = device
         .default_output_config()
         .map_err(|e| SinkError::Backend(e.to_string()))?;
@@ -51,7 +57,9 @@ fn latency_frames(latency: std::time::Duration, rate: u32) -> u64 {
 #[derive(Debug, Default)]
 struct Counters {
     rendered: AtomicU64,
-    latency: AtomicU64,
+    /// Device frames heard so far. Only ever increases: a latency jump (a route change,
+    /// timestamp jitter) must not move it back, or the engine's timeline loses its place.
+    presented: AtomicU64,
 }
 
 struct Running {
@@ -62,7 +70,8 @@ struct Running {
 /// See the crate docs.
 #[derive(Default)]
 pub struct CpalSink {
-    config: Option<StreamConfig>,
+    /// The device and format `open` chose; `start` uses the same ones.
+    device: Option<(cpal::Device, StreamConfig)>,
     counters: Arc<Counters>,
     running: Option<Running>,
 }
@@ -70,7 +79,7 @@ pub struct CpalSink {
 impl std::fmt::Debug for CpalSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CpalSink")
-            .field("config", &self.config)
+            .field("config", &self.device.as_ref().map(|(_, c)| c))
             .field("running", &self.running.is_some())
             .finish_non_exhaustive()
     }
@@ -85,19 +94,20 @@ impl CpalSink {
 
 impl Sink for CpalSink {
     fn open(&mut self, _config: SinkConfig) -> Result<SinkInfo, SinkError> {
-        let config = pick_config()?;
+        let (device, config) = pick_device()?;
         let info = SinkInfo {
             sample_rate: config.sample_rate,
             channels: config.channels,
             session_id: None,
         };
-        self.config = Some(config);
+        self.device = Some((device, config));
         Ok(info)
     }
 
     fn start(&mut self, mut render: Box<dyn RenderFn>) -> Result<(), SinkError> {
-        let config = self
-            .config
+        let (device, config) = self
+            .device
+            .clone()
             .ok_or_else(|| SinkError::Backend("start before open".into()))?;
         self.stop()?;
         self.counters = Arc::new(Counters::default());
@@ -109,31 +119,29 @@ impl Sink for CpalSink {
             .spawn(move || {
                 let channels = u64::from(config.channels);
                 let rate = config.sample_rate;
-                let stream = cpal::default_host()
-                    .default_output_device()
-                    .ok_or(SinkError::NoDevice)
-                    .and_then(|device| {
-                        device
-                            .build_output_stream(
-                                config,
-                                move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
-                                    render.render(data);
-                                    let ts = info.timestamp();
-                                    let latency = ts.playback.duration_since(ts.callback);
-                                    counters
-                                        .latency
-                                        .store(latency_frames(latency, rate), Ordering::Release);
-                                    counters
-                                        .rendered
-                                        .fetch_add(data.len() as u64 / channels, Ordering::AcqRel);
-                                },
-                                // Route changes and device loss surface here; M2's AAudio sink
-                                // handles them. On desktop, playback just stops.
-                                |_err| {},
-                                None,
-                            )
-                            .map_err(|e| SinkError::Backend(e.to_string()))
-                    })
+                let stream = device
+                    .build_output_stream(
+                        config,
+                        move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                            render.render(data);
+                            // Frames before this buffer, minus the time until this buffer
+                            // starts playing, have been heard.
+                            let before = counters
+                                .rendered
+                                .fetch_add(data.len() as u64 / channels, Ordering::AcqRel);
+                            let ts = info.timestamp();
+                            let latency =
+                                latency_frames(ts.playback.duration_since(ts.callback), rate);
+                            counters
+                                .presented
+                                .fetch_max(before.saturating_sub(latency), Ordering::AcqRel);
+                        },
+                        // Route changes and device loss surface here; M2's AAudio sink handles
+                        // them. On desktop, playback just stops.
+                        |_err| {},
+                        None,
+                    )
+                    .map_err(|e| SinkError::Backend(e.to_string()))
                     .and_then(|stream| {
                         stream
                             .play()
@@ -171,9 +179,10 @@ impl Sink for CpalSink {
 
     fn presented_frames(&self) -> Option<(u64, Instant)> {
         self.running.as_ref()?;
-        let rendered = self.counters.rendered.load(Ordering::Acquire);
-        let latency = self.counters.latency.load(Ordering::Acquire);
-        Some((rendered.saturating_sub(latency), Instant::now()))
+        Some((
+            self.counters.presented.load(Ordering::Acquire),
+            Instant::now(),
+        ))
     }
 
     fn session_id(&self) -> Option<i32> {
