@@ -8,7 +8,6 @@ Source ──► Demux/Decode ──► f32 frames @ source rate
 (file or progressive HTTP)   (symphonia; NDK MediaCodec fallback)
    ──► Resample to device rate (rubato) ──► Time-stretch (wsola, bypass at 1.0x)
    ──► Ramp/gain (click-free pause, seek) ──► SPSC ring (≥2 s) ──► Sink (AAudio)
-                    └──► look-ahead analysis tap (mono, 11 kHz) for live silence detection
 ```
 
 ## Stream policy
@@ -55,6 +54,10 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   For streams, a target past the download frontier uses a `RangeSource` (see Sources).
 - With `skip_start_snap`, the target moves to the end of the nearest silence within ±5 s of
   `skip_start_s` when silence data covers that region; otherwise the plain value (10).
+  On an episode that isn't downloaded, its download already runs from byte 0 (D23):
+  playback shows `Buffering` until the frontier passes `skip_start_s` + 5 s (at most ~3 s),
+  core analyses the audio downloaded so far, then snaps. If the frontier doesn't get there
+  in time, use the plain value via a `RangeSource`.
 - Emits `PlayerState.skipped_intro_ms` so the UI can offer "from start".
 
 ## Speed (R10)
@@ -88,9 +91,9 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   file, restart, seek by time. Never splice (L1).
 
 ## Analysis hooks
-- The look-ahead tap feeds live silence detection on streamed audio (10). Must never block decoding.
-- Full-file analysis of downloaded episodes reuses the decoder on a separate low-priority
-  thread, never the playback decode thread.
+- No analysis on the playback decode thread. Silence analysis reads the download file
+  (complete or `.part` behind the frontier) with its own decoder on a separate low-priority
+  thread (10, D26). `RangeSource` audio is never analysed.
 
 ## Route changes and errors
 AAudio error callback (headphones out, Bluetooth switch) → signal the control thread →

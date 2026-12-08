@@ -39,11 +39,15 @@ A 10 ms fade (02) prevents clicks.
 - Stored in the `silence` table (03) as `(start_ms, end_ms)`.
 
 ## When analysis runs
-- Downloaded files: full analysis right after the download completes, on a low-priority
+- One path for downloads and streams (D26): the analysis thread reads the download file as
+  it grows (the `.part` behind the frontier, then the complete file), on a low-priority
   thread, never the playback decode thread. No charging requirement: it takes seconds per
   episode, and waiting would leave fresh downloads without smart skip (D24).
-- Streams: incremental analysis on the decode thread's look-ahead tap (02); only the buffered
-  region is known, so long jumps fall back to the fixed step.
+- Audio past the analysed region has no silence data, so skips there use the fixed step.
+  This covers `RangeSource` playback (02), which only happens after a long seek or a
+  mid-file resume with no file on disk. It heals itself: once the download passes the
+  playback position, the next skip lands in analysed audio and moves playback onto the file.
+- The reference level comes from everything analysed so far.
 - Results are tied to the exact file version (`file_etag` + byte length, L1). A new fetch
   invalidates them and re-runs analysis.
 
@@ -51,7 +55,8 @@ A 10 ms fade (02) prevents clicks.
 - `fn resolve_skip(pos_ms, direction, tap: Single|Double, settings, silences) -> target_ms`:
   pure, table-tested.
 - Skip at start with snap (R15) uses the same silence data: nearest silence end within
-  ±5 s of `skip_start_s`, else the plain value.
+  ±5 s of `skip_start_s`, else the plain value. On a stream, playback briefly waits for the
+  download to cover that region (02).
 - Core's tap counter receives every `skip_input`, waits out the 350 ms window on a tokio
   timer, calls `resolve_skip`, sends the engine a plain seek, and emits `smart_skip_landed`
   when the target came from a silence. The engine never sees taps or silences (D22).

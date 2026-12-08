@@ -37,6 +37,10 @@
 - **D24 Silence analysis runs right after a download completes**, low priority, no charging requirement.
 - **D25 Two databases:** `userdata.db` (subscriptions, settings, listening state; backed up) and
   `cache.db` (feed metadata, downloads, silences, artwork; rebuildable, never backed up).
+- **D26 Silence analysis reads the download file only**, incrementally behind the frontier.
+  No analysis tap on the decode thread; `RangeSource` audio is never analysed.
+- **D27 Metered pacing:** playback-started downloads on metered networks stay 5 min ahead
+  of playback instead of fetching the whole file.
 
 ## Open (decide at the listed milestone)
 | ID | Question | Options | Decide by |
@@ -57,3 +61,6 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — D9 — keyless fallback confirmed: `api.podcastindex.org/search?term=` answers without auth (iTunes-compatible JSON) — M4 acceptance depends on it.
 - 2026-12-08 — D24 — silence analysis no longer waits for charging — analysis takes seconds; waiting left fresh downloads without smart skip.
 - 2026-12-08 — D25 — split into `userdata.db` / `cache.db`, linked by `(subscription_id, guid)`; `order_set_by_user` replaced by nullable `episode_order` — keeps the backup far below Auto Backup's 25 MB cap, which large feeds' show notes could exceed.
+- 2026-12-08 — D26 — removed the decode-thread look-ahead analysis tap — since D23 all streamed audio lands in the `.part` file, so one analysis path covers downloads and streams; multi-minute seeks (the only `RangeSource` case) are place-finding, not ad skipping.
+- 2026-12-08 — D18 — snap at start on a stream waits up to ~3 s for the download to cover `skip_start_s` + 5 s, then snaps; else plain value — the download already starts from byte 0.
+- 2026-12-08 — D27 — metered pacing for playback-started downloads — single-file streaming would otherwise fetch a whole episode on mobile data for a short listen.

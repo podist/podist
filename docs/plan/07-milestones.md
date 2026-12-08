@@ -65,6 +65,7 @@ Accept: search works with the key removed; now-playing artwork is the original r
 
 ## M5 — Downloads (R11, R12, L1, L4)
 - [ ] Downloader with If-Range integrity rules; single-writer `.part` read by streaming (D23)
+- [ ] Metered pacing for playback-started downloads (D27)
 - [ ] Plan + cleanup pure functions with tests; reports in settings
 - [ ] WorkManager refresh/download workers; UIDT for user downloads
 Accept: DAI test server (08) never produces a spliced file, including when seeking past the
@@ -85,9 +86,8 @@ Accept: screens match 06; TalkBack can operate playback end to end.
 ## M8 — Smart skip (R14, R15)
 - [ ] Tap counter (350 ms window) in core for all skip inputs
 - [ ] `resolve_skip` with min/max distance and fallback rules
-- [ ] Offline silence analysis after download; invalidation on new `file_etag`
-- [ ] Live silence analysis on stream look-ahead
-- [ ] Skip-at-start snap to nearest silence
+- [ ] Silence analysis of the download file, incremental behind the frontier; invalidation on new `file_etag`
+- [ ] Skip-at-start snap to nearest silence, including the brief wait on streams
 - [ ] Settings: smart single tap (global + per-podcast), max distances, minimum silence
 - [ ] Haptic tick on silence landing
 - [ ] Debug-build jump log and `cli silences` landing replay for tuning (O15)

@@ -9,10 +9,12 @@ Covers R11, R12, L1, L4.
 - Resume with `Range` + `If-Range`. `200` instead of `206` → file changed: truncate and
   restart. Never splice responses (L1).
 - Max 2 concurrent downloads. Exponential backoff, 3 attempts, then `failed`.
+- Downloads started by playback (streaming) on a metered network run at full speed until
+  5 min of audio past the playback position, then stay 5 min ahead (D27). Unmetered: full speed.
 - The downloader is the only writer of the `.part` file, always in order from byte 0.
   Streaming reads behind the frontier; seeks past it use a separate range request that
   never touches the file (02, D23).
-- A completed download queues full-file silence analysis (10) right away, at low priority.
+- Silence analysis (10) follows the download as it grows, at low priority.
 
 ## Scheduling (Kotlin decides when, Rust decides what)
 | Trigger | Mechanism | Calls |
