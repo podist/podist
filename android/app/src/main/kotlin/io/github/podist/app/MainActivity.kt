@@ -65,6 +65,7 @@ private fun Root(app: PodistApplication) {
                 model == null -> {}
                 screen is Screen.Podcast -> PodcastScreen(app.core, model, app.events, screen.podcast, style)
                 screen == Screen.Debug -> DebugScreen(app.core, app.events, style)
+                screen == Screen.Search -> SearchScreen(model, style)
                 else -> LibraryScreen(model, style)
             }
         }

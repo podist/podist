@@ -1543,6 +1543,8 @@ dependencies = [
  "quick-xml",
  "reqwest",
  "rusqlite",
+ "serde",
+ "serde_json",
  "symphonia-core",
  "thiserror 2.0.21",
  "tokio",

@@ -11,6 +11,7 @@ use audio_engine::sink::Sink;
 use podist_core::db::Db;
 use podist_core::library::{self, Library, LibraryError};
 use podist_core::net::{Http, NetError};
+use podist_core::search::{Search, SearchError};
 use podist_core::stream::Cancel;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
@@ -46,6 +47,8 @@ pub struct AppConfig {
     pub data_dir: String,
     /// Where downloaded episodes go (the app's own external storage, 04).
     pub download_dir: String,
+    /// Search endpoint override (tests); `None` for Podcast Index.
+    pub search_url: Option<String>,
 }
 
 /// A podcast in the library.
@@ -90,6 +93,16 @@ impl From<library::DownloadState> for DownloadState {
     }
 }
 
+/// A podcast found by search.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SearchResult {
+    pub title: String,
+    pub author: Option<String>,
+    pub feed_url: String,
+    pub artwork_url: Option<String>,
+    pub episode_count: Option<u32>,
+}
+
 /// What refreshing every podcast did.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RefreshReport {
@@ -111,6 +124,12 @@ pub enum AppError {
     NotAFeed(String),
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+impl From<SearchError> for AppError {
+    fn from(e: SearchError) -> Self {
+        Self::Network(e.to_string())
+    }
 }
 
 impl From<LibraryError> for AppError {
@@ -146,6 +165,7 @@ pub struct App {
     runtime: Option<Runtime>,
     http: Http,
     library: Arc<Library>,
+    search: Arc<Search>,
     player: Player,
 }
 
@@ -259,6 +279,29 @@ impl App {
             .await
     }
 
+    /// Podcasts matching `query` by name (03: Podcast Index, keyless for now; cached 24 h).
+    ///
+    /// # Errors
+    /// [`AppError::Network`] if search can't be reached or answers with something else.
+    pub async fn search(&self, query: String) -> Result<Vec<SearchResult>, AppError> {
+        let search = Arc::clone(&self.search);
+        self.run(async move {
+            Ok(search
+                .search(&query)
+                .await?
+                .into_iter()
+                .map(|r| SearchResult {
+                    title: r.title,
+                    author: r.author,
+                    feed_url: r.feed_url,
+                    artwork_url: r.artwork_url,
+                    episode_count: r.episode_count,
+                })
+                .collect())
+        })
+        .await
+    }
+
     /// Refreshes every podcast (03: four at a time, conditional GET).
     ///
     /// # Errors
@@ -357,6 +400,13 @@ impl App {
             http.clone(),
             std::path::PathBuf::from(&config.download_dir),
         ));
+        let search = Arc::new(Search::new(
+            http.clone(),
+            config
+                .search_url
+                .as_deref()
+                .unwrap_or(podist_core::search::KEYLESS_URL),
+        ));
         let player = Player::start(make_sink, events)
             .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
         // Last: a runtime dropped on an earlier failure would block (and panic in an async
@@ -372,6 +422,7 @@ impl App {
             runtime: Some(runtime),
             http,
             library,
+            search,
             player,
         }))
     }
@@ -458,6 +509,7 @@ mod tests {
             user_agent: "podist-test".into(),
             data_dir: dir.display().to_string(),
             download_dir: dir.join("downloads").display().to_string(),
+            search_url: None,
         }
     }
 
@@ -1150,6 +1202,38 @@ mod tests {
             let s = app.player_state();
             s.item_id == Some(9) && s.state == PlaybackState::Playing
         });
+    }
+
+    #[tokio::test]
+    async fn search_by_name() {
+        let base = serve_with(|_| {
+            vec![
+                r#"{"results":[{"collectionName":"Show","artistName":"Host","feedUrl":"https://e/feed","trackCount":3}]}"#.into(),
+                "not json".into(),
+            ]
+        })
+        .await;
+        let app = App::build(
+            &AppConfig {
+                search_url: Some(base.replace("/feed", "/search")),
+                ..config()
+            },
+            Arc::new(Recorder::default()),
+            Box::new(default_sink),
+        )
+        .unwrap();
+        assert_eq!(
+            app.search("show".into()).await.unwrap(),
+            [SearchResult {
+                title: "Show".into(),
+                author: Some("Host".into()),
+                feed_url: "https://e/feed".into(),
+                artwork_url: None,
+                episode_count: Some(3),
+            }]
+        );
+        let err = app.search("other".into()).await.unwrap_err();
+        assert!(matches!(err, AppError::Network(_)), "{err:?}");
     }
 
     #[tokio::test]

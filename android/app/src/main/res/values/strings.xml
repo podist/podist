@@ -15,6 +15,16 @@
     <string name="library_refreshed">updated: %1$d · new episodes: %2$d · failed: %3$d</string>
     <string name="library_empty">no podcasts yet: paste a feed URL above</string>
     <string name="library_debug_player">debug player</string>
+    <string name="library_search">search podcasts</string>
+    <string name="search_title">search</string>
+    <string name="search_go">search</string>
+    <string name="search_searching">searching…</string>
+    <string name="search_nothing">nothing found</string>
+    <string name="search_open">subscribed · open</string>
+    <plurals name="search_episodes">
+        <item quantity="one">%1$d episode</item>
+        <item quantity="other">%1$d episodes</item>
+    </plurals>
     <string name="podcast_no_episodes">no episodes</string>
     <string name="list_separator" translatable="false">" · "</string>
     <string name="error_network">couldn\'t load it: check the address and your connection</string>

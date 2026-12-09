@@ -187,7 +187,10 @@ There is no global queue: each podcast continues to its own next episode.
   iTunes-Search-compatible JSON (`results[].feedUrl`, `collectionName`, `artworkUrl600`);
   verified working without auth on 2026-12-08. The keyed `/api/1.0/search/byterm` returns 401
   without auth headers.
-- Cache results 24 h. The search screen always offers "paste a feed URL".
+- Cache results 24 h. The search screen always offers "paste a feed URL" (for now on the
+  library screen). Results without a feed URL are left out, each feed once. A feed often
+  moves on subscribe (`itunes:new-feed-url`, redirects), so the search screen remembers
+  which result became which podcast instead of matching URLs.
 
 ## Artwork (R9)
 - Prefer the largest image the feed offers (`itunes:image`, Podcasting 2.0 image tags).

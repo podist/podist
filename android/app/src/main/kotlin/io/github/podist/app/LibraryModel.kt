@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.PodcastSummary
+import io.github.podist.app.core.SearchResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -19,6 +20,8 @@ sealed interface Screen {
     ) : Screen
 
     data object Debug : Screen
+
+    data object Search : Screen
 }
 
 /** Why a library action failed, shown from string resources. */
@@ -63,6 +66,29 @@ class LibraryModel(
     var notice by mutableStateOf<Notice?>(null)
         private set
 
+    /** The last search: its term, its results (null while it runs) and any failure. */
+    var searchTerm by mutableStateOf("")
+        private set
+    var searchResults by mutableStateOf<List<SearchResult>?>(emptyList())
+        private set
+    var searchFailure by mutableStateOf<Notice.Failed?>(null)
+        private set
+
+    fun search(term: String) {
+        searchTerm = term
+        searchResults = null
+        searchFailure = null
+        scope.launch {
+            searchResults =
+                try {
+                    core.search(term)
+                } catch (e: AppException) {
+                    searchFailure = Notice.Failed(e.failure(), e.message.orEmpty())
+                    emptyList()
+                }
+        }
+    }
+
     /** Episodes downloading now, started from the podcast screen. */
     var downloading by mutableStateOf(emptySet<Long>())
         private set
@@ -106,12 +132,21 @@ class LibraryModel(
         }
     }
 
+    /**
+     * Search results subscribed to this session, by the URL search gave, with the podcast
+     * it became: a feed often moves on subscribe (redirect, `itunes:new-feed-url`), so the
+     * stored URL can differ from the result's.
+     */
+    var subscribedFrom by mutableStateOf(emptyMap<String, Long>())
+        private set
+
     /** Subscribes to [url]; [onDone] runs if it worked (e.g. to clear the field). */
     fun subscribe(
         url: String,
         onDone: () -> Unit,
     ) = act {
-        core.subscribe(url)
+        val id = core.subscribe(url)
+        subscribedFrom = subscribedFrom + (url to id)
         onDone()
         null
     }

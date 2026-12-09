@@ -7,6 +7,7 @@ pub mod feed;
 pub mod library;
 pub mod net;
 pub mod policy;
+pub mod search;
 pub mod stream;
 #[cfg(test)]
 mod test_http;

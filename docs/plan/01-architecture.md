@@ -124,7 +124,8 @@ pub trait AppEvents: Send + Sync {
   thread; their database reads run on the blocking pool), and `AppError::NotAFeed`. (M2's
   speed button added `next_speed_preset`, D44.) The downloader adds
   `AppConfig.download_dir`, `download_now(episode)` and `EpisodeSummary.download`; streaming
-  adds `load_episode(episode, start_ms)` (Media3 media id `episode:<id>`).
+  adds `load_episode(episode, start_ms)` (Media3 media id `episode:<id>`). Search adds
+  async `search(query)` and `AppConfig.search_url` (a test override; `None` = Podcast Index).
 - Each control call returns its command number; `PlayerState.last_command` is the last one
   handled, so a state that carries it already reflects the call. `RustPlayer` keeps Media3's
   expected state (e.g. the seek target) until then instead of showing a stale state.
