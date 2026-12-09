@@ -200,7 +200,10 @@ class RustPlayer(
 
     /** One skip press (back or forward) from any source; [SkipInputs] routes them here. */
     fun skip(direction: SkipDirection) {
-        if (canPlay()) core.skipInput(direction)
+        if (!canPlay()) return
+        core.skipInput(direction)
+        // After the end Rust's transport is still on but focus was given back: ask again.
+        sound()
     }
 
     override fun getState(): State {
@@ -257,12 +260,17 @@ class RustPlayer(
         loaded = false
         if (next == null) {
             item = null
+            suppressed = false
+            focus.release()
             return handled(core.pause())
         }
         item = next
         itemId = itemIdOf(next.mediaId) ?: 0uL
         startMs = if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs
-        return if (prepared) load() else done()
+        if (!prepared) return done()
+        val loading = load()
+        // Loading keeps Rust's transport as it was: make it match, with focus.
+        return if (canPlay()) sound() else loading
     }
 
     /** Loads the current item into Rust; a bad item becomes a player error. */
@@ -321,7 +329,9 @@ class RustPlayer(
             startMs = ms
             return done()
         }
-        return handled(core.seekTo(ms.toULong()))
+        core.seekTo(ms.toULong())
+        // A seek after the end makes Rust sound again: with focus, or not at all.
+        return sound()
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {

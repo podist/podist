@@ -45,6 +45,8 @@ class AudioFocus(
                     .build(),
             ).setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener { change ->
+                // A change queued before release() arrives after it: not ours any more.
+                if (!requested) return@setOnAudioFocusChangeListener
                 when (change) {
                     AudioManager.AUDIOFOCUS_GAIN -> {
                         held = true
@@ -57,8 +59,8 @@ class AudioFocus(
                         onChange(FocusChange.LOSS_TRANSIENT)
                     }
                     AudioManager.AUDIOFOCUS_LOSS -> {
+                        // Still requested: the player's release() abandons it (05).
                         held = false
-                        requested = false
                         onChange(FocusChange.LOSS)
                     }
                 }
