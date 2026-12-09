@@ -470,6 +470,18 @@ mod tests {
                 "{extra:?}"
             );
         }
+        // The image too, from either side; an image without href is ignored.
+        for extra in ["", "<itunes:summary>S</itunes:summary>"] {
+            let x = xml(&format!(
+                "{extra}<itunes:image/><itunes:image href=\"https://e/i.jpg\"/>"
+            ));
+            let e = &parse(x.as_bytes()).unwrap().episodes[0];
+            assert_eq!(
+                e.artwork_url.as_deref(),
+                Some("https://e/i.jpg"),
+                "{extra:?}"
+            );
+        }
     }
 
     #[test]
@@ -487,6 +499,33 @@ mod tests {
         // Untouched when there is nothing to drop, or nothing readable.
         assert_eq!(drop_empty_elements(b"<a><b>x</b><c k=\"v\"/></a>"), None);
         assert_eq!(drop_empty_elements(b"<a></b>"), None);
+    }
+
+    #[test]
+    fn media_rss_duration_when_itunes_has_none() {
+        let xml = r#"<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>T</title>
+            <item><guid>a</guid><media:content url="https://e/a.mp3" type="audio/mpeg" duration="61"/></item>
+            </channel></rss>"#;
+        assert_eq!(
+            parse(xml.as_bytes()).unwrap().episodes[0].duration_ms,
+            Some(61_000)
+        );
+    }
+
+    #[test]
+    fn scan_reads_cdata_and_entities() {
+        let xml = r#"<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+            <itunes:type><![CDATA[ Serial ]]></itunes:type>
+            <itunes:new-feed-url>https://x/?q=&#38;&lt;&gt;&quot;&apos;&nope;</itunes:new-feed-url>
+            </channel></rss>"#;
+        let scan = scan(xml.as_bytes());
+        assert_eq!(
+            scan.channel,
+            Channel {
+                itunes_type: Some("serial".into()),
+                new_feed_url: Some("https://x/?q=&<>\"'".into()),
+            }
+        );
     }
 
     #[test]
@@ -559,6 +598,7 @@ mod tests {
             "<html><body>hi</body></html>",
             "hello",
             "<rss version=\"2.0\"><channel></channel></rss>",
+            "<rss version=\"2.0\"><channel><item><guid>post</guid></item></channel></rss>",
         ] {
             let err = parse(bad.as_bytes()).unwrap_err();
             assert!(err.to_string().starts_with("not a podcast feed: "), "{err}");

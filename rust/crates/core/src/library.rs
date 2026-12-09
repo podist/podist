@@ -466,6 +466,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn database_failures_are_db_errors() {
+        let lib = library();
+        lib.with_db(|db| {
+            db.conn()
+                .execute_batch("DROP TABLE cache.episode; DROP TABLE subscription")
+                .unwrap();
+        });
+        assert!(matches!(lib.episodes(1), Err(LibraryError::Db(_))));
+        let err = lib.subscribe("http://127.0.0.1:0/").await.unwrap_err();
+        assert!(err.to_string().starts_with("database: "), "{err}");
+    }
+
+    #[tokio::test]
     async fn feed_moves_update_the_url() {
         let (url, _s) = serve_seq(vec![
             ok(&feed_xml(&[("a", "A")], "")),
