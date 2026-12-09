@@ -72,6 +72,8 @@ Accept: 08 device checklist sections A and B pass on two devices, except reboot 
       `policy::next_episode`)
 - [ ] Played rule with per-podcast tail (policy done: `policy::is_played`; needs the engine's
       end-of-stream report and the library-backed player)
+- [ ] Speed remembered per podcast (D39): a speed change while an episode plays saves its
+      podcast's `default_speed`; episodes start at it
 - [ ] Skip at start (plain value) and "from start" (policy done: `policy::skip_start_ms`)
 - [ ] Podcast settings; basic UI: library list, podcast screen, play
 - [ ] Browse tree backed by `browse_children`

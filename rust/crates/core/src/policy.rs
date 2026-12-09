@@ -40,20 +40,19 @@ pub fn effective_order(chosen: Option<EpisodeOrder>, itunes_type: Option<&str>) 
     })
 }
 
-/// Speeds the notification's speed button cycles through, in order (D44).
-pub const SPEED_PRESETS: [f32; 7] = [1.0, 1.25, 1.5, 1.75, 2.0, 0.5, 0.75];
+/// The notification speed button's presets, ascending (D44).
+pub const SPEED_PRESETS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
-/// The speed after `current` on the notification's speed button: the next preset above it
-/// (a speed set in the app between presets goes up to the next one), wrapping from 2.0 to
-/// 0.5.
+/// The speed after `current` on the notification's speed button (D44): the next preset
+/// above it, wrapping from the top (2.0, or anything faster) to the slowest. From 1.0 that
+/// cycles 1.0 → 1.25 → 1.5 → 1.75 → 2.0 → 0.5 → 0.75 → 1.0; a speed set in the app between
+/// presets goes up to the next one.
 #[must_use]
 pub fn next_speed_preset(current: f32) -> f32 {
-    let mut ascending = SPEED_PRESETS;
-    ascending.sort_by(f32::total_cmp);
-    ascending
+    SPEED_PRESETS
         .into_iter()
-        .find(|&p| p > current + 0.01)
-        .unwrap_or(ascending[0])
+        .find(|&p| p > current + 0.001)
+        .unwrap_or(SPEED_PRESETS[0])
 }
 
 /// What the next-episode policy needs to know about an episode.
@@ -383,8 +382,12 @@ mod tests {
             "above all: wrap"
         );
         assert!(
-            (next_speed_preset(1.249) - 1.5).abs() < f32::EPSILON,
+            (next_speed_preset(1.2499) - 1.5).abs() < f32::EPSILON,
             "float noise"
+        );
+        assert!(
+            (next_speed_preset(0.995) - 1.0).abs() < f32::EPSILON,
+            "just below a preset"
         );
     }
 

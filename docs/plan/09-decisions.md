@@ -92,7 +92,8 @@
   neighbouring items ascend). Provisional until tried on real feeds.
 - **D44 Notification speed button cycles presets** 1.0 → 1.25 → 1.5 → 1.75 → 2.0 → 0.5 →
   0.75 → 1.0 (`policy::next_speed_preset`); from a speed set in the app between presets it
-  goes up to the next preset. The in-app control steps 0.1x (06).
+  goes up to the next preset, and from above 2.0x it wraps to 0.5x like 2.0 does. The in-app
+  control steps 0.1x (06).
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
