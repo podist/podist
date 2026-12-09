@@ -29,53 +29,79 @@ pub enum DownloadError {
     /// The connection ended before the whole file arrived.
     #[error("download ended early ({got} of {want} bytes)")]
     Short { got: u64, want: u64 },
+    /// The server keeps answering with a part of the file nobody asked for.
+    #[error("the server sent the wrong part of the file")]
+    BadRange,
+    /// The resume info couldn't be stored, so nothing was written (a resume after a crash
+    /// could otherwise be checked against the wrong response).
+    #[error("can't record the download: {0}")]
+    Record(String),
 }
 
 /// Fetches `url` into `part`, resuming what's there if `known` allows it. `on_start` gets
-/// the new [`PartInfo`] whenever a response starts the file from byte 0, so the caller can
-/// store it before any byte is written. Returns the file's length; the file is flushed to
-/// disk.
+/// the new [`PartInfo`] whenever a response starts the file from byte 0, and must store it
+/// before any byte is written (an error stops the fetch there). Returns the file's length;
+/// the file is flushed to disk.
 ///
 /// # Errors
-/// [`DownloadError`] on network failure, an early end, or a write failure. What was
-/// written stays, for a resume.
+/// [`DownloadError`] on network failure, an early end, a write failure, a server that
+/// keeps sending the wrong range, or `on_start` failing. What was written stays, for a
+/// resume.
 pub async fn fetch(
     http: &Http,
     url: &str,
     part: &Path,
     known: &PartInfo,
-    mut on_start: impl FnMut(&PartInfo),
+    mut on_start: impl FnMut(&PartInfo) -> Result<(), DownloadError>,
 ) -> Result<u64, DownloadError> {
     let mut known = known.clone();
+    let mut restarted = false;
     loop {
         let have = tokio::fs::metadata(part).await.map_or(0, |m| m.len());
+        // Every byte is already here (e.g. a crash before the rename): a range request
+        // would only get a 416.
+        if have > 0 && known.validator.is_some() && known.total == Some(have) {
+            return Ok(have);
+        }
         let resume = match (&known.validator, have) {
             (Some(v), 1..) => Some((have, v.as_str())),
             _ => None,
         };
         let mut response = http.get_download(url, resume).await?;
         let (append, total) = if response.status().as_u16() == 206 {
-            let range = content_range(&response);
-            match range {
+            match content_range(&response) {
                 // The continuation of the same file: same start, same total length.
                 Some((start, total))
-                    if start == have && (known.total.is_none() || total == known.total) =>
+                    if resume.is_some()
+                        && start == have
+                        && (known.total.is_none() || total == known.total) =>
                 {
                     (true, total)
                 }
-                // Not what we asked for: start over without resuming.
-                _ => {
+                // A plain request answered from byte 0 with a 206: the file starts here.
+                Some((0, total)) if resume.is_none() => {
+                    let info = PartInfo {
+                        validator: validator(&response),
+                        total,
+                    };
+                    on_start(&info)?;
+                    (false, info.total)
+                }
+                // Not what we asked for: start over once without resuming.
+                _ if !restarted => {
+                    restarted = true;
                     known = PartInfo::default();
                     tokio::fs::write(part, b"").await?;
                     continue;
                 }
+                _ => return Err(DownloadError::BadRange),
             }
         } else {
             let info = PartInfo {
                 validator: validator(&response),
                 total: response.content_length(),
             };
-            on_start(&info);
+            on_start(&info)?;
             (false, info.total)
         };
         let mut file = tokio::fs::OpenOptions::new()
@@ -164,6 +190,7 @@ mod tests {
         let mut started = Vec::new();
         let n = fetch(&http(), &url, &part, &PartInfo::default(), |i| {
             started.push(i.clone());
+            Ok(())
         })
         .await
         .unwrap();
@@ -194,9 +221,15 @@ mod tests {
             validator: Some("\"e1\"".into()),
             total: Some(11),
         };
-        let n = fetch(&http(), &url, &part, &known, |_| panic!("not restarted"))
-            .await
-            .unwrap();
+        let n = fetch(
+            &http(),
+            &url,
+            &part,
+            &known,
+            |_| -> Result<(), DownloadError> { panic!("not restarted") },
+        )
+        .await
+        .unwrap();
         assert_eq!(n, 11);
         assert_eq!(std::fs::read(&part).unwrap(), b"hello world");
         let head = &server.await.unwrap()[0];
@@ -220,9 +253,12 @@ mod tests {
             total: Some(11),
         };
         let mut started = Vec::new();
-        fetch(&http(), &url, &part, &known, |i| started.push(i.clone()))
-            .await
-            .unwrap();
+        fetch(&http(), &url, &part, &known, |i| {
+            started.push(i.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
         assert_eq!(std::fs::read(&part).unwrap(), b"NEW AUDIO FILE");
         assert_eq!(started[0].validator.as_deref(), Some("\"e2\""));
     }
@@ -245,7 +281,9 @@ mod tests {
             validator: Some("\"e1\"".into()),
             total: Some(11),
         };
-        fetch(&http(), &url, &part, &known, |_| {}).await.unwrap();
+        fetch(&http(), &url, &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&part).unwrap(), b"hello world");
         let heads = server.await.unwrap();
         assert!(
@@ -264,7 +302,9 @@ mod tests {
         ])
         .await;
         std::fs::write(&part, b"hello").unwrap();
-        fetch(&http(), &url, &part, &known, |_| {}).await.unwrap();
+        fetch(&http(), &url, &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read(&part).unwrap(),
             b"fresh",
@@ -280,6 +320,7 @@ mod tests {
         let mut started = Vec::new();
         fetch(&http(), &url, &part, &PartInfo::default(), |i| {
             started.push(i.clone());
+            Ok(())
         })
         .await
         .unwrap();
@@ -296,7 +337,7 @@ mod tests {
         ])
         .await;
         let part = part_path("short.part");
-        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| {})
+        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| Ok(()))
             .await
             .unwrap_err();
         assert!(
@@ -324,7 +365,7 @@ mod tests {
             validator: Some("\"e1\"".into()),
             total: Some(20),
         };
-        let err = fetch(&http(), &url, &part, &known, |_| {})
+        let err = fetch(&http(), &url, &part, &known, |_| Ok(()))
             .await
             .unwrap_err();
         assert!(
@@ -332,6 +373,75 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(err.to_string(), "download ended early (11 of 20 bytes)");
+    }
+
+    #[tokio::test]
+    async fn a_complete_part_needs_no_request() {
+        let part = part_path("complete.part");
+        std::fs::write(&part, b"hello world").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: Some(11),
+        };
+        // No server: any request would fail.
+        let n = fetch(&http(), "http://127.0.0.1:0/", &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(n, 11);
+    }
+
+    #[tokio::test]
+    async fn a_206_from_byte_0_starts_the_file_and_records_it() {
+        let (url, _s) = serve_seq(vec![response(
+            "206 Partial Content",
+            "ETag: \"e9\"\r\nContent-Range: bytes 0-4/5\r\n",
+            "hello",
+        )])
+        .await;
+        let part = part_path("206-start.part");
+        let mut started = Vec::new();
+        fetch(&http(), &url, &part, &PartInfo::default(), |i| {
+            started.push(i.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            started,
+            [PartInfo {
+                validator: Some("\"e9\"".into()),
+                total: Some(5)
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_keeps_sending_the_wrong_range_fails() {
+        let wrong = response(
+            "206 Partial Content",
+            "Content-Range: bytes 3-4/5\r\n",
+            "lo",
+        );
+        let (url, _s) = serve_seq(vec![wrong.clone(), wrong]).await;
+        let part = part_path("wrong-range.part");
+        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DownloadError::BadRange), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_record_writes_nothing() {
+        let (url, _s) = serve_seq(vec![response("200 OK", "ETag: \"e2\"\r\n", "NEW")]).await;
+        let part = part_path("record.part");
+        std::fs::write(&part, b"old").unwrap();
+        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| {
+            Err(DownloadError::Record("db locked".into()))
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(err, DownloadError::Record(_)), "{err:?}");
+        assert_eq!(std::fs::read(&part).unwrap(), b"old");
     }
 
     #[tokio::test]
@@ -349,11 +459,13 @@ mod tests {
         let mut started = Vec::new();
         fetch(&http(), &url, &part, &PartInfo::default(), |i| {
             started.push(i.clone());
+            Ok(())
         })
         .await
         .unwrap();
         fetch(&http(), &url, &part, &PartInfo::default(), |i| {
             started.push(i.clone());
+            Ok(())
         })
         .await
         .unwrap();
@@ -376,7 +488,7 @@ mod tests {
         ])
         .await;
         let part = part_path("status.part");
-        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| {})
+        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| Ok(()))
             .await
             .unwrap_err();
         assert!(
@@ -388,7 +500,9 @@ mod tests {
             validator: Some("\"e1\"".into()),
             total: None,
         };
-        let n = fetch(&http(), &url, &part, &known, |_| {}).await.unwrap();
+        let n = fetch(&http(), &url, &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
         assert_eq!(n, 11, "an unknown total is accepted at the end of the body");
     }
 }

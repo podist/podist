@@ -122,6 +122,8 @@ pub struct Library {
     /// Where episode files go (the app's downloads dir).
     downloads: PathBuf,
     download_slots: tokio::sync::Semaphore,
+    /// A lock per episode being downloaded (or done; they're small and few).
+    downloading: Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 fn now() -> i64 {
@@ -139,6 +141,7 @@ impl Library {
             http,
             downloads,
             download_slots: tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY),
+            downloading: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -151,6 +154,16 @@ impl Library {
     /// [`LibraryError`] if the episode doesn't exist, the download fails, or the database
     /// fails.
     pub async fn download(&self, episode: i64) -> Result<PathBuf, LibraryError> {
+        // One writer per `.part` (D23): a second call for the episode waits here, then
+        // sees what the first did.
+        let lock = Arc::clone(
+            self.downloading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(episode)
+                .or_default(),
+        );
+        let _writer = lock.lock().await;
         let (url, state, path, mut known) = self
             .with_db(|db| {
                 db.conn()
@@ -195,9 +208,11 @@ impl Library {
             let mut started = None;
             let result = download::fetch(&self.http, &url, &part, &known, |info| {
                 // Stored before any byte is written, so a resume after a crash is checked
-                // against the response that began the file.
-                let _ = self.set_download(episode, "partial", Some(&part), info);
+                // against the response that began the file; if it can't be, stop.
+                self.set_download(episode, "partial", Some(&part), info)
+                    .map_err(|e| DownloadError::Record(e.to_string()))?;
                 started = Some(info.clone());
+                Ok(())
             })
             .await;
             if let Some(info) = started {
@@ -218,10 +233,12 @@ impl Library {
         let file = self
             .downloads
             .join(format!("{episode}.{}", extension(&url)));
-        tokio::fs::rename(&part, &file)
-            .await
-            .map_err(DownloadError::from)?;
-        self.with_db(|db| {
+        if let Err(e) = tokio::fs::rename(&part, &file).await {
+            // The `.part` stays, whole: the next call completes it without a request.
+            self.set_download(episode, "failed", Some(&part), &known)?;
+            return Err(DownloadError::from(e).into());
+        }
+        let recorded = self.with_db(|db| {
             db.conn().execute(
                 "UPDATE cache.episode SET download_state = 'complete', file_path = ?2,
                    file_bytes = ?3, downloaded_at = ?4 WHERE id = ?1",
@@ -232,7 +249,12 @@ impl Library {
                     now()
                 ],
             )
-        })?;
+        });
+        if let Err(e) = recorded {
+            // Put the file back where the database says it is, so it isn't fetched again.
+            let _ = tokio::fs::rename(&file, &part).await;
+            return Err(e.into());
+        }
         Ok(file)
     }
 
@@ -1147,6 +1169,23 @@ mod tests {
             "kept for a resume"
         );
         assert_eq!(etag.as_deref(), Some("\"a1\""));
+    }
+
+    #[tokio::test]
+    async fn two_downloads_of_one_episode_fetch_it_once() {
+        let (url, server) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                response("200 OK", "ETag: \"a1\"\r\n", "AUDIO BYTES"),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        let (a, b) = tokio::join!(lib.download(episode), lib.download(episode));
+        assert_eq!(a.unwrap(), b.unwrap());
+        assert_eq!(server.await.unwrap().len(), 2, "feed + one download");
     }
 
     #[tokio::test]

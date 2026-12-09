@@ -115,6 +115,11 @@ impl From<LibraryError> for AppError {
     fn from(e: LibraryError) -> Self {
         match e {
             LibraryError::Net(e) => e.into(),
+            // Storage problems aren't the network's fault: show them as they are.
+            LibraryError::Download(
+                e @ (podist_core::download::DownloadError::Io(_)
+                | podist_core::download::DownloadError::Record(_)),
+            ) => Self::Internal(e.to_string()),
             LibraryError::Download(e) => Self::Network(e.to_string()),
             LibraryError::Feed(e) => Self::NotAFeed(e.to_string()),
             LibraryError::Db(_) | LibraryError::NotFound => Self::Internal(e.to_string()),
@@ -828,6 +833,13 @@ mod tests {
         ));
         assert!(
             matches!(&err, AppError::Network(m) if m.contains("ended early")),
+            "{err:?}"
+        );
+        let err = AppError::from(LibraryError::Download(
+            podist_core::download::DownloadError::Io(std::io::Error::other("disk full")),
+        ));
+        assert!(
+            matches!(&err, AppError::Internal(m) if m.contains("disk full")),
             "{err:?}"
         );
     }

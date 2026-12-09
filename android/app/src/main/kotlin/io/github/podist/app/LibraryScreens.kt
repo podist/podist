@@ -145,7 +145,8 @@ fun PodcastScreen(
     Column {
         BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = style.copy(fontSize = 28.sp))
         Spacer(Modifier.height(16.dp))
-        (error ?: model.downloadFailure)?.let { BasicText(failureText(it.failure, it.detail), style = style) }
+        val downloadFailure = model.downloadFailure?.takeIf { it.first == podcast.id }?.second
+        (error ?: downloadFailure)?.let { BasicText(failureText(it.failure, it.detail), style = style) }
         val list = episodes
         if (list != null && list.isEmpty()) BasicText(stringResource(R.string.podcast_no_episodes), style = style)
         val separator = stringResource(R.string.list_separator)
@@ -168,7 +169,7 @@ fun PodcastScreen(
                         BasicText(
                             stringResource(label),
                             style = link,
-                            modifier = Modifier.clickable { model.download(e.id) }.padding(vertical = 4.dp),
+                            modifier = Modifier.clickable { model.download(podcast.id, e.id) }.padding(vertical = 4.dp),
                         )
                     }
                 }

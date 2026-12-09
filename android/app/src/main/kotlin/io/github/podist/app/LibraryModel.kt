@@ -71,12 +71,15 @@ class LibraryModel(
     var downloadsChanged by mutableStateOf(0)
         private set
 
-    /** The last download failure, for the podcast screen. */
-    var downloadFailure by mutableStateOf<Notice.Failed?>(null)
+    /** The last download failure and the podcast it belongs to (shown only there). */
+    var downloadFailure by mutableStateOf<Pair<Long, Notice.Failed>?>(null)
         private set
 
-    /** Downloads an episode in the background (it keeps going if the screen goes away). */
-    fun download(episode: Long) {
+    /** Downloads an episode of [podcast] in the background (it keeps going if the screen goes away). */
+    fun download(
+        podcast: Long,
+        episode: Long,
+    ) {
         if (episode in downloading) return
         downloading = downloading + episode
         downloadFailure = null
@@ -84,7 +87,7 @@ class LibraryModel(
             try {
                 core.downloadNow(episode)
             } catch (e: AppException) {
-                downloadFailure = Notice.Failed(e.failure(), e.message.orEmpty())
+                downloadFailure = podcast to Notice.Failed(e.failure(), e.message.orEmpty())
             }
             downloading = downloading - episode
             downloadsChanged++

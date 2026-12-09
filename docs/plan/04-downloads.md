@@ -4,8 +4,12 @@ Covers R11, R12, L1, L4.
 
 ## Downloader (Rust)
 - `reqwest` + `tokio`, files in the app-specific downloads dir from `AppConfig`.
-- Write to `<episode_id>.part`; on completion verify length (and `enclosure_length` when
-  plausible), fsync, rename, record `file_etag`.
+- Write to `<episode_id>.part`; on completion verify length against the response's own
+  total (Content-Length, or Content-Range on a resume), fsync, rename, record `file_etag`.
+  Not against the feed's `enclosure_length`: with dynamic ads every request's file differs
+  in length (one Serial episode: 36.0 MB and 35.97 MB a minute apart), so it would reject
+  good files. A `.part` already as long as its recorded total completes without a request.
+  One writer per episode, enforced in core.
 - Resume with `Range` + `If-Range`. `200` instead of `206` → file changed: truncate and
   restart. Never splice responses (L1). A `206` must start at the file's length and report
   the same total as the response that began the file, else restart. The validator is a
