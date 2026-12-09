@@ -81,7 +81,8 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - Applies only when an episode starts at position 0: play on an unplayed episode, auto-play
   next, or a start from the notification or Android Auto.
 - Never applies when resuming, or when the user seeks to the start or uses "from start".
-- Ignored if `skip_start_s` ≥ duration − 10 s.
+- Otherwise always applies, also with the duration unknown; only an episode no longer than
+  `skip_start_s` plays from 0 (D42).
 - The seek happens before any audio is output; no fragment of the intro is heard.
   For streams, a target past the download frontier uses a `RangeSource` (see Sources).
 - With `skip_start_snap`, the target moves to the end of the nearest silence within ±5 s of

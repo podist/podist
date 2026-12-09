@@ -36,7 +36,7 @@ which commands go in which slot, not their size. Up to 5 slots; collapsed view s
   (`SLOT_FORWARD` custom button). No previous/next episode buttons.
 - Overflow: speed (cycles presets), mark played.
 - Bold, heavy-stroke glyphs so they read at the system's fixed size.
-- Spike S1 (O9): test a custom large-button layout using
+- Spike S1 (O9, decided D41: system controls only): tested a custom large-button layout using
   `MediaStyleNotificationHelper.DecoratedMediaCustomViewStyle` on Android 13–17. Ship only
   if the system media player in quick settings and on the lock screen still works and
   nothing conflicts with Media3's notification provider.
@@ -61,7 +61,7 @@ which commands go in which slot, not their size. Up to 5 slots; collapsed view s
   </intent-filter>
 </service>
 ```
-Whether playback with the screen off needs a partial wake lock is tested in M2 (O8).
+No wake lock of our own: the audio framework holds one while the stream plays (D40).
 
 ## Audio focus and noisy
 - Request `AUDIOFOCUS_GAIN` with an `AudioFocusRequest` (usage media, content speech,

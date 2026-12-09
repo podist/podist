@@ -71,6 +71,24 @@
   Media3's expected state (seek target, new speed) until Rust's state includes the call.
   All back/forward inputs, including previous/next from headsets and cars, reach
   `skip_input` through a `ForwardingPlayer` (`SkipInputs`).
+- **D39 Speed is remembered per podcast.** Changing speed while an episode plays stores it
+  in that podcast's `subscription.default_speed`; every episode of the podcast starts at it
+  (1.0x until the user changes it). There is no global speed.
+- **D40 No wake lock of our own** (O8). While an AAudio stream plays, AudioFlinger holds the
+  `AudioMix` partial wake lock attributed to our uid; in forced deep idle playback kept real
+  time to the end of the file (emulator). Revisit only if a device test shows stalls.
+- **D41 System media controls only** (O9). Spike S1 on Android 17 (API 37): a
+  `DecoratedMediaCustomViewStyle` layout is ignored; SystemUI draws its own player from the
+  session. Large buttons stay an in-app concern.
+- **D42 Skip at start trusts the setting.** It applies to every fresh start, also when the
+  episode's duration isn't known yet and however close the skip is to the end; only an
+  episode no longer than the skip plays from 0. (Replaces 02's "ignored within 10 s of the
+  end".)
+- **D43 Serial order with loose episodes.** Oldest first sorts numbered episodes by season
+  and number; episodes without a number (trailers, bonuses) go by publish date among them;
+  undated ones last. Ties fall back to ids, which follow release order (new episodes are
+  inserted oldest first; feeds are taken as newest first unless their dates ascend).
+  Provisional until tried on real feeds.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -118,8 +136,6 @@ this table if a later version is taken.
 |----|----------|---------|-----------|
 | O6 | Time-stretch engine | wsola / Signalsmith Stretch (`signalsmith-stretch`, `ssstretch`) | M6 (M1 listen passed: speech clear at 2.0x) |
 | O7 | Font and default accent | Selawik / alternative; magenta / other | M7 |
-| O8 | Wake lock during playback | none / partial wake lock | M2 |
-| O9 | Large-button custom notification | system media controls only / custom layout (spike S1) | M2 |
 | O11 | Automatic skipping | opt-in per podcast / never | after M8 |
 | O12 | Extra break sources: chapter edges, repeated-audio fingerprints, transcripts | add / skip | after M8 |
 | O16 | Release signing on F-Droid | F-Droid signs / reproducible build verified against our signature (needs our release builds on Linux x86_64, 01) | M9 |
@@ -127,6 +143,11 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-09 — D39 — per-podcast speed memory — the user expects The Daily at 1.2x and another show at its own last speed, without setting it each time.
+- 2026-12-09 — D40 — no app wake lock (O8) — the audio framework already keeps the CPU awake for an active stream; confirm in the device screen-off test.
+- 2026-12-09 — D41 — system media controls only (O9) — Android 13+ ignores custom media notification layouts.
+- 2026-12-09 — D42 — skip at start applies whenever set — the user chose the skip; second-guessing it near the end or with an unknown duration surprises more than it helps.
+- 2026-12-09 — D43 — loose episodes in serials by date; release-order ids for ties — sorting missing numbers first put a post-finale Q&A before episode 1; feedback after hands-on testing with real feeds.
 - 2026-12-09 — D38 — numbered control calls — without them SimpleBasePlayer either shows a stale Rust state right after each call (position and speed flicker back) or guesses when the call took effect.
 - 2026-12-08 — D22 — tap counter and `resolve_skip` call moved from the engine control thread to core — `resolve_skip` is in core, and the MIT engine must not depend on core or know skip concepts (D20).
 - 2026-12-08 — D23 — single in-order writer for `.part`; out-of-range seeks stream from a separate, unsaved range request — streamer and downloader writing one file out of order would splice responses (L1).

@@ -53,7 +53,7 @@ pub struct EpisodeInfo {
 
 /// The episode to play after `current` in its podcast (R5, 03), or `None` to stop.
 /// There is no global queue: each podcast continues to its own next episode.
-/// - Oldest first: by (season, number, published, id); the first unplayed after `current`.
+/// - Oldest first: see [`serial_order`]; the first unplayed after `current`.
 /// - Newest first: by published, newest first; the first unplayed published before
 ///   `current`, else the newest unplayed overall.
 #[must_use]
@@ -66,15 +66,14 @@ pub fn next_episode(
     if !auto_play_next {
         return None;
     }
-    let mut sorted: Vec<&EpisodeInfo> = episodes.iter().collect();
-    match order {
-        EpisodeOrder::OldestFirst => {
-            sorted.sort_by_key(|e| (e.season, e.number, e.published_at, e.id));
-        }
+    let sorted = match order {
+        EpisodeOrder::OldestFirst => serial_order(episodes),
         EpisodeOrder::NewestFirst => {
+            let mut sorted: Vec<&EpisodeInfo> = episodes.iter().collect();
             sorted.sort_by_key(|e| std::cmp::Reverse((e.published_at, e.id)));
+            sorted
         }
-    }
+    };
     let unplayed = |e: &&&EpisodeInfo| !e.played && e.id != current;
     let first_unplayed = || sorted.iter().find(unplayed);
     match sorted.iter().position(|e| e.id == current) {
@@ -91,6 +90,29 @@ pub fn next_episode(
         None => first_unplayed(),
     }
     .map(|e| e.id)
+}
+
+/// Oldest-first order: numbered episodes by (season, number, published, id); episodes
+/// without a number (bonus, trailer) go by publish date among them, before the first
+/// numbered episode published after them; undated unnumbered ones last. Ties fall back to
+/// the id, which follows release order (the library inserts new episodes oldest first).
+fn serial_order(episodes: &[EpisodeInfo]) -> Vec<&EpisodeInfo> {
+    let (mut numbered, mut loose): (Vec<&EpisodeInfo>, Vec<&EpisodeInfo>) =
+        episodes.iter().partition(|e| e.number.is_some());
+    numbered.sort_by_key(|e| (e.season, e.number, e.published_at, e.id));
+    loose.sort_by_key(|e| (e.published_at.is_none(), e.published_at, e.id));
+    let mut loose = loose.into_iter().peekable();
+    let mut out = Vec::with_capacity(episodes.len());
+    for n in numbered {
+        if let Some(date) = n.published_at {
+            while let Some(l) = loose.next_if(|l| l.published_at.is_some_and(|d| d < date)) {
+                out.push(l);
+            }
+        }
+        out.push(n);
+    }
+    out.extend(loose);
+    out
 }
 
 /// How playback of an episode stopped.
@@ -130,12 +152,14 @@ pub enum StartKind {
 }
 
 /// Where skip at start (R15, 02) puts a starting episode, in ms: `None` plays from where it
-/// starts. Off when `skip_start_s` is 0, and ignored when it is within 10 s of the end.
-/// (Snapping to a silence comes with smart skip, M8.)
+/// starts. The user's setting is trusted: it applies to every fresh start, also when the
+/// duration isn't known yet; only an episode no longer than the skip plays from 0 (there
+/// would be nothing left to hear). Off when `skip_start_s` is 0. (Snapping to a silence
+/// comes with smart skip, M8.)
 #[must_use]
 pub fn skip_start_ms(start: StartKind, skip_start_s: u32, duration_ms: Option<u64>) -> Option<u64> {
     let target = u64::from(skip_start_s) * 1000;
-    let fits = duration_ms.is_none_or(|d| target.saturating_add(10_000) <= d);
+    let fits = duration_ms.is_none_or(|d| target < d);
     (start == StartKind::Fresh && target > 0 && fits).then_some(target)
 }
 
@@ -202,6 +226,29 @@ mod tests {
                 "after {current}"
             );
         }
+    }
+
+    #[test]
+    fn unnumbered_serial_episodes_go_by_date() {
+        // E1–E3 on days 10, 20, 30; a trailer before, a bonus between, a Q&A after, and an
+        // undated extra.
+        let list = eps(&[
+            (1, Some(1), Some(1), Some(10), false),
+            (2, Some(1), Some(2), Some(20), false),
+            (3, Some(1), Some(3), Some(30), false),
+            (10, None, None, Some(5), false),  // trailer
+            (11, None, None, Some(25), false), // bonus
+            (12, None, None, Some(40), false), // Q&A
+            (13, None, None, None, false),     // undated
+        ]);
+        let order: Vec<i64> = serial_order(&list).iter().map(|e| e.id).collect();
+        assert_eq!(order, [10, 1, 2, 11, 3, 12, 13]);
+        assert_eq!(
+            next_episode(3, &list, OldestFirst, true),
+            Some(12),
+            "the Q&A after the finale"
+        );
+        assert_eq!(next_episode(99, &list, OldestFirst, true), Some(10));
     }
 
     #[test]
@@ -324,8 +371,8 @@ mod tests {
             (Resume, 30, Some(600_000), None),
             (FromStart, 30, Some(600_000), None),
             (Fresh, 0, Some(600_000), None),
-            (Fresh, 30, Some(40_000), Some(30_000)), // exactly skip + 10 s
-            (Fresh, 30, Some(39_999), None),
+            (Fresh, 30, Some(30_001), Some(30_000)), // close to the end: still trusted
+            (Fresh, 30, Some(30_000), None),         // nothing left after the skip
         ];
         for (start, skip, duration, want) in cases {
             assert_eq!(
