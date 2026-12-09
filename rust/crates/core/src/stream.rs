@@ -192,6 +192,14 @@ impl Read for PartFileSource {
                 let file = self.file()?;
                 file.seek(SeekFrom::Start(pos))?;
                 let n = file.read(&mut buf[..want])?;
+                if n == 0 {
+                    // Below the published length the file must have bytes: it was emptied
+                    // for a restart. Never an end of stream (that would end the episode).
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "the episode changed on the server",
+                    ));
+                }
                 self.pos += n as u64;
                 return Ok(n);
             }
@@ -293,6 +301,17 @@ mod tests {
         assert_eq!(src.read(&mut buf).unwrap(), 2);
         frontier.restart(None); // a different response now fills the file
         let err = src.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_file_emptied_under_the_frontier_is_an_error_not_an_end() {
+        let d = dir("emptied");
+        let (mut src, frontier, _) = source(&d);
+        frontier.restart(None);
+        std::fs::write(d.join("x.part"), b"").unwrap(); // emptied before readers heard
+        frontier.progress(4);
+        let err = src.read(&mut [0u8; 4]).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 

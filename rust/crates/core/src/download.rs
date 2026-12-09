@@ -63,6 +63,7 @@ pub async fn fetch(
         // Every byte is already here (e.g. a crash before the rename): a range request
         // would only get a 416.
         if have > 0 && known.validator.is_some() && known.total == Some(have) {
+            on_progress(have);
             return Ok(have);
         }
         let resume = match (&known.validator, have) {
@@ -93,6 +94,8 @@ pub async fn fetch(
                 _ if !restarted => {
                     restarted = true;
                     known = PartInfo::default();
+                    // Readers learn the bytes are going before they go.
+                    on_progress(0);
                     tokio::fs::write(part, b"").await?;
                     continue;
                 }

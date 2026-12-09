@@ -211,7 +211,7 @@ impl App {
             Box::new(move || {
                 // Starts the download, or joins the one running (one writer per episode).
                 let downloader = Arc::clone(&library);
-                handle.spawn(async move { downloader.download(episode).await });
+                handle.spawn(async move { downloader.download_for_playback(episode).await });
                 let source = library
                     .source(episode, source_cancel)
                     .map_err(|e| e.to_string())?;
@@ -993,6 +993,46 @@ mod tests {
             "the abandoned stream's failure is expected, not reported: {:?}",
             events.errors.lock().unwrap()
         );
+    }
+
+    #[test]
+    fn controls_while_an_item_opens_are_for_it() {
+        let app = app();
+        app.load_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.play();
+        wait_until("the first item plays", || {
+            let s = app.player_state();
+            s.item_id == Some(1) && s.position_ms.is_some_and(|ms| ms > 100)
+        });
+        // An item that takes a while to open (a stream waiting for its first bytes).
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wav = fixture("tone_48k_mono.wav");
+        app.player.load_with(
+            2,
+            0,
+            Cancel::default(),
+            Box::new(move || {
+                wait.recv().map_err(|e| e.to_string())?;
+                let file = std::fs::File::open(wav).map_err(|e| e.to_string())?;
+                SymphoniaDecoder::open(Box::new(file))
+                    .map(|d| Box::new(d) as Box<dyn Decoder>)
+                    .map_err(|e| e.to_string())
+            }),
+        );
+        wait_until("the old item goes quiet", || {
+            app.player_state().state == PlaybackState::Paused
+        });
+        // A seek now is for the new item; play stays wanted.
+        app.seek_to(250);
+        app.skip_input(SkipDirection::Back); // 250 ms − 15 s saturates at 0
+        app.seek_to(250);
+        go.send(()).unwrap();
+        wait_until("the new item plays from the seek", || {
+            let s = app.player_state();
+            s.item_id == Some(2)
+                && s.state == PlaybackState::Playing
+                && s.position_ms.is_some_and(|ms| ms >= 250)
+        });
     }
 
     #[tokio::test]

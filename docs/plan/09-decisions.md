@@ -97,6 +97,12 @@
 - **D45 The downloader and streaming come before M3's playback work.** M3's acceptance plays
   feed episodes, which needs network audio; M5's first task (D23 downloader, `.part`
   streaming) moves ahead of it. Smart download, cleanup and the workers stay in M5.
+- **D46 Playing an episode streams it through its own download.** Media3 media id
+  `episode:<id>`; Rust opens the file or a `PartFileSource` (02). Its download starts at once,
+  outside the two-download limit. While it opens, the item before goes quiet and controls
+  (play/pause/seek/skip) apply to the new one. Interim until `RangeSource`: reads past the
+  download frontier wait, so M4A with its index at the end and Ogg start once fully
+  downloaded; MP3 starts at once. Debug-player files use item ids from 2^40 up.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -151,6 +157,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-09 — D46 — streaming through the download, interim wait past the frontier — the single-writer rule (D23) is built first; the range request for far reads comes next.
 - 2026-12-09 — D45 — downloader and streaming pulled ahead of M3 playback — chosen by the user over a throwaway download-then-play or plain streaming; built once to D23's rules.
 - 2026-12-09 — D44 — notification speed presets — chosen by the user after device testing; a notification button can only cycle, so quarter steps with the slow speeds after 2.0.
 - 2026-12-09 — D39 — per-podcast speed memory — the user expects The Daily at 1.2x and another show at its own last speed, without setting it each time.

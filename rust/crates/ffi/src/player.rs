@@ -251,6 +251,13 @@ fn notify(callback: impl FnOnce()) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
 }
 
+fn skip_step(direction: SkipDirection) -> i64 {
+    match direction {
+        SkipDirection::Back => -BACK_MS,
+        SkipDirection::Forward => FORWARD_MS,
+    }
+}
+
 fn tick(active: bool) -> Duration {
     if active { TICK_ACTIVE } else { TICK_IDLE }
 }
@@ -259,7 +266,10 @@ fn tick(active: bool) -> Duration {
 struct Pending {
     token: u64,
     item_id: u64,
+    /// Where it starts; seeks and skips made while it opens move this.
     start_ms: u64,
+    /// Whether it should play once open; play/pause while it opens set this.
+    play: bool,
     cancel: Cancel,
 }
 
@@ -269,8 +279,8 @@ struct Control {
     commands: Sender<(u64, Command)>,
     next_token: u64,
     pending: Option<Pending>,
-    /// Stops the playing item's source waits when it's replaced.
-    current_cancel: Option<Cancel>,
+    /// The loaded item's id and what stops its source's waits when it's replaced.
+    current_cancel: Option<(u64, Cancel)>,
     /// An item whose source was cancelled: its failure is expected, not reported.
     muted: Option<u64>,
     engine: Option<Engine>,
@@ -344,8 +354,13 @@ impl Control {
                 item_id,
                 start_ms,
             } => {
+                // Replacing an item still opening keeps what was wanted for it (play).
+                let play = self.pending.as_ref().is_some_and(|p| p.play);
                 self.replace_current();
                 self.load_file(&path, item_id, start_ms);
+                if play && let Some(e) = self.engine(Some(item_id)) {
+                    e.play();
+                }
             }
             Command::LoadWith {
                 item_id,
@@ -355,6 +370,13 @@ impl Control {
             } => self.load_with(item_id, start_ms, open, cancel),
             Command::Opened { token, result } => self.opened(token, result),
             Command::Shutdown => {}
+            // While an item opens, the controls are for it, not for the paused one before.
+            Command::Play if self.pending.is_some() => self.with_pending(|p| p.play = true),
+            Command::Pause if self.pending.is_some() => self.with_pending(|p| p.play = false),
+            Command::SeekTo(ms) if self.pending.is_some() => self.with_pending(|p| p.start_ms = ms),
+            Command::Skip(direction) if self.pending.is_some() => self.with_pending(|p| {
+                p.start_ms = p.start_ms.saturating_add_signed(skip_step(direction));
+            }),
             Command::Play => {
                 if let Some(e) = self.engine(None) {
                     e.play();
@@ -364,16 +386,17 @@ impl Control {
             // is nothing to pause, seek or skip (a speed is kept for later).
             Command::Pause => self.with_engine(Engine::pause),
             Command::SeekTo(ms) => self.with_engine(|e| e.seek(ms)),
-            Command::Skip(direction) => self.with_engine(|e| {
-                e.skip_by(match direction {
-                    SkipDirection::Back => -BACK_MS,
-                    SkipDirection::Forward => FORWARD_MS,
-                });
-            }),
+            Command::Skip(direction) => self.with_engine(|e| e.skip_by(skip_step(direction))),
             Command::SetSpeed(speed) => {
                 self.speed = clamp_speed(speed);
                 self.with_engine(|e| e.set_speed(speed));
             }
+        }
+    }
+
+    fn with_pending(&mut self, f: impl FnOnce(&mut Pending)) {
+        if let Some(p) = self.pending.as_mut() {
+            f(p);
         }
     }
 
@@ -389,24 +412,32 @@ impl Control {
         if let Some(p) = self.pending.take() {
             p.cancel.cancel();
         }
-        if let Some(c) = self.current_cancel.take() {
+        // The item whose source is cancelled fails as expected; nothing older is muted.
+        self.muted = self.current_cancel.take().map(|(id, c)| {
             c.cancel();
-            self.muted = self
-                .engine
-                .as_mut()
-                .and_then(|e| e.update().position)
-                .map(|p| p.source);
-        }
+            id
+        });
     }
 
     fn load_with(&mut self, item_id: u64, start_ms: u64, open: Opener, cancel: Cancel) {
+        // Playback state carries over to the new item; the old one goes quiet meanwhile.
+        let play = self.pending.as_ref().map_or_else(
+            || {
+                self.engine
+                    .as_mut()
+                    .is_some_and(|e| matches!(e.update().state, State::Playing | State::Buffering))
+            },
+            |p| p.play,
+        );
         self.replace_current();
+        self.with_engine(Engine::pause);
         self.next_token += 1;
         let token = self.next_token;
         self.pending = Some(Pending {
             token,
             item_id,
             start_ms,
+            play,
             cancel,
         });
         let commands = self.commands.clone();
@@ -431,10 +462,19 @@ impl Control {
             return;
         };
         match result {
-            Err(message) => notify(|| self.events.playback_error(Some(p.item_id), message)),
+            Err(message) => {
+                // The cancelled item had its chance to fail; later failures are real.
+                self.muted = None;
+                notify(|| self.events.playback_error(Some(p.item_id), message));
+            }
             Ok(decoder) => {
-                self.current_cancel = Some(p.cancel);
+                self.current_cancel = Some((p.item_id, p.cancel));
                 self.load_decoder(p.item_id, decoder, p.start_ms);
+                if p.play
+                    && let Some(e) = self.engine(Some(p.item_id))
+                {
+                    e.play();
+                }
             }
         }
     }
