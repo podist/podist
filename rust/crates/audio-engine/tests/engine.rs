@@ -556,7 +556,11 @@ fn a_dead_stream_is_reopened_with_the_same_session() {
         ms.abs_diff(before + 200) <= 30,
         "carries on from {before}: {ms}"
     );
-    assert_eq!(r.engine.update().underruns, 0, "buffered audio kept");
+    assert_eq!(
+        r.engine.update().underruns,
+        0,
+        "the new stream refilled in time"
+    );
 }
 
 #[test]
@@ -577,4 +581,95 @@ fn a_new_device_format_rebuilds_and_continues_from_the_same_place() {
     let ms = s.position.unwrap().ms;
     assert!(ms.abs_diff(before + 300) <= 40, "from {before}: {ms}");
     assert_eq!(s.state, State::Playing);
+}
+
+/// While the stream is idle-stopped, a seek restarts it first instead of waiting on a
+/// renderer that isn't running.
+#[test]
+fn a_seek_while_idle_stopped_is_prompt_and_lands() {
+    let mut r = rig(Duration::from_millis(50));
+    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 100, RATE, 2);
+    r.engine.pause();
+    render_as(&r.slot, 30, RATE, 2);
+    thread::sleep(Duration::from_millis(80));
+    r.engine.update();
+    assert!(r.slot.lock().unwrap().is_none(), "idle-stopped");
+    let start = Instant::now();
+    r.engine.seek(500);
+    assert!(
+        start.elapsed() < Duration::from_millis(300),
+        "no stall: {:?}",
+        start.elapsed()
+    );
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 100, RATE, 2);
+    let ms = r.engine.update().position.unwrap().ms;
+    assert!((570..=640).contains(&ms), "{ms}");
+}
+
+/// An item end heard just before a route change is still reported.
+#[test]
+fn an_end_just_before_a_format_change_is_reported() {
+    let mut r = rig(DEFAULT_IDLE);
+    r.engine.load(item(1, "tone_48k_mono.wav"));
+    r.engine.queue_next(item(2, "tone_44k_stereo.flac"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 600, RATE, 2); // past item 1's end, no update yet
+    *r.format.lock().unwrap() = (44_100, 1);
+    r.dead.store(true, std::sync::atomic::Ordering::SeqCst);
+    r.engine.update();
+    let events = r.engine.take_events();
+    assert!(events.contains(&EngineEvent::Ended(1)), "{events:?}");
+}
+
+/// A format change before anything played: playback still starts at the beginning.
+#[test]
+fn a_format_change_before_playing_starts_at_the_beginning() {
+    let mut r = rig(DEFAULT_IDLE);
+    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    settle(); // the ring fills, nothing heard
+    *r.format.lock().unwrap() = (44_100, 2);
+    r.dead.store(true, std::sync::atomic::Ordering::SeqCst);
+    r.engine.update();
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 200, 44_100, 2);
+    let ms = r.engine.update().position.unwrap().ms;
+    assert!(ms.abs_diff(200) <= 30, "{ms}");
+}
+
+/// Paused when the route changes: the position stays known.
+#[test]
+fn position_survives_a_format_change_while_paused() {
+    let mut r = rig(DEFAULT_IDLE);
+    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 200, RATE, 2);
+    r.engine.pause();
+    render_as(&r.slot, 30, RATE, 2);
+    let held = r.engine.update().position.unwrap().ms;
+    *r.format.lock().unwrap() = (44_100, 1);
+    r.dead.store(true, std::sync::atomic::Ordering::SeqCst);
+    r.engine.update();
+    assert_eq!(r.engine.update().position.map(|p| p.ms), Some(held));
+}
+
+/// Played to the end without a pause: the stream still idle-stops.
+#[test]
+fn the_stream_idle_stops_after_playback_ends() {
+    let mut r = rig(Duration::from_millis(50));
+    r.engine.load(item(1, "tone_48k_mono.wav"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 600, RATE, 2);
+    wait_for(&mut r.engine, State::Ended);
+    thread::sleep(Duration::from_millis(80));
+    r.engine.update();
+    assert!(r.slot.lock().unwrap().is_none());
 }
