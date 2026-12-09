@@ -114,10 +114,14 @@ pub trait AppEvents: Send + Sync {
   from (often the UI thread), and TLS verification calls back into Java networking, which
   Android forbids on the main thread.
 - The sketch above is the target; `AppConfig` fields and `AppEvents` methods are added when a
-  feature first needs them. M2 has: `App::new(config, events)`, `play_file(path, item_id,
-  start_ms)` (local files until the library lands in M3), `play`, `pause`, `seek_to`,
-  `skip_input` (fixed −15/+30 s until M8), `set_speed`, `player_state` (which carries the
-  audio session id); `AppEvents::player_state` and `playback_error(item_id?, message)`.
+  feature first needs them. M2 has: `App::new(config, events)`, `load_file(path, item_id,
+  start_ms)` (local files until the library lands in M3; loads without changing play/pause,
+  like Media3's prepare), `play`, `pause`, `seek_to`, `skip_input` (fixed −15/+30 s until
+  M8), `set_speed`, `player_state` (which carries the audio session id);
+  `AppEvents::player_state` and `playback_error(item_id?, message)`.
+- Each control call returns its command number; `PlayerState.last_command` is the last one
+  handled, so a state that carries it already reflects the call. `RustPlayer` keeps Media3's
+  expected state (e.g. the seek target) until then instead of showing a stale state.
 - Playback controls never block the caller (often the main thread). A `podist-player`
   control thread owns the engine: calls queue a command and `player_state` returns the last
   published state. The thread creates the engine on first playback (so `App` works without

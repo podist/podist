@@ -101,32 +101,33 @@ impl App {
         Self::build(&config, events, Box::new(default_sink))
     }
 
-    /// Plays a local file from `start_ms`, replacing whatever was playing. `item_id` comes
-    /// back in `PlayerState` (episodes get their ids from the library in M3). Like every
-    /// control call, it returns at once; failures arrive as `AppEvents::playback_error`.
-    pub fn play_file(&self, path: String, item_id: u64, start_ms: u64) {
-        self.player.play_file(path, item_id, start_ms);
+    /// Loads a local file at `start_ms`, replacing whatever was loaded. It plays if playback
+    /// is on (`play`, before or after), like Media3's prepare. `item_id` comes back in
+    /// `PlayerState` (episodes get their ids from the library in M3). Like every control
+    /// call, it returns at once; failures arrive as `AppEvents::playback_error`.
+    pub fn load_file(&self, path: String, item_id: u64, start_ms: u64) -> u64 {
+        self.player.load_file(path, item_id, start_ms)
     }
 
-    pub fn play(&self) {
-        self.player.play();
+    pub fn play(&self) -> u64 {
+        self.player.play()
     }
 
-    pub fn pause(&self) {
-        self.player.pause();
+    pub fn pause(&self) -> u64 {
+        self.player.pause()
     }
 
-    pub fn seek_to(&self, ms: u64) {
-        self.player.seek_to(ms);
+    pub fn seek_to(&self, ms: u64) -> u64 {
+        self.player.seek_to(ms)
     }
 
     /// Every back/forward press, from any source (05).
-    pub fn skip_input(&self, direction: SkipDirection) {
-        self.player.skip_input(direction);
+    pub fn skip_input(&self, direction: SkipDirection) -> u64 {
+        self.player.skip_input(direction)
     }
 
-    pub fn set_speed(&self, speed: f32) {
-        self.player.set_speed(speed);
+    pub fn set_speed(&self, speed: f32) -> u64 {
+        self.player.set_speed(speed)
     }
 
     /// The last published state (doesn't wait for the player).
@@ -255,7 +256,8 @@ mod tests {
         let events = Arc::new(Recorder::default());
         let app = app_with(Arc::clone(&events));
         assert_eq!(app.player_state().state, PlaybackState::Idle);
-        app.play_file(fixture("tone_44k_stereo.flac"), 7, 0);
+        app.load_file(fixture("tone_44k_stereo.flac"), 7, 0);
+        app.play();
         wait_until("playing past 200 ms", || {
             app.player_state().position_ms.is_some_and(|ms| ms > 200)
         });
@@ -276,9 +278,60 @@ mod tests {
     }
 
     #[test]
+    fn controls_return_numbers_the_state_reaches() {
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        assert_eq!(app.load_file(fixture("tone_44k_stereo.flac"), 1, 0), 1);
+        assert_eq!(app.play(), 2);
+        let seek = app.seek_to(500);
+        assert_eq!(seek, 3);
+        wait_until("the seek handled", || {
+            events
+                .states
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.last_command == seek)
+        });
+        // The state that says the seek is done shows its target.
+        let states = events.states.lock().unwrap();
+        let done = states.iter().find(|s| s.last_command == seek).unwrap();
+        assert!(done.position_ms.unwrap_or(0) >= 500, "{done:?}");
+    }
+
+    #[test]
+    fn a_load_alone_does_not_play() {
+        let app = app();
+        app.load_file(fixture("tone_44k_stereo.flac"), 1, 300);
+        std::thread::sleep(Duration::from_millis(200));
+        let s = app.player_state();
+        assert_ne!(s.state, PlaybackState::Playing);
+        assert_eq!(s.position_ms.unwrap_or(300), 300, "nothing heard");
+        app.play();
+        wait_until("playing from the start point", || {
+            app.player_state().position_ms.is_some_and(|ms| ms > 300)
+        });
+    }
+
+    #[test]
+    fn a_seek_after_the_end_plays_again() {
+        let app = app();
+        app.load_file(fixture("tone_48k_mono.wav"), 1, 0);
+        app.play();
+        wait_until("ended", || app.player_state().state == PlaybackState::Ended);
+        app.seek_to(0);
+        app.play();
+        wait_until("playing again", || {
+            let s = app.player_state();
+            s.state == PlaybackState::Playing && s.position_ms.is_some_and(|ms| ms > 100)
+        });
+    }
+
+    #[test]
     fn pause_play_skip_and_speed() {
         let app = app();
-        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.load_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.play();
         wait_until("playing", || {
             app.player_state().position_ms.is_some_and(|ms| ms > 100)
         });
@@ -318,15 +371,22 @@ mod tests {
         app.seek_to(100);
         app.skip_input(SkipDirection::Forward);
         app.set_speed(2.0);
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(app.player_state(), PlayerState::IDLE);
+        wait_until("all four handled", || app.player_state().last_command == 4);
+        assert_eq!(
+            app.player_state(),
+            PlayerState {
+                last_command: 4,
+                ..PlayerState::IDLE
+            }
+        );
     }
 
     #[test]
     fn controls_answer_at_once_and_drop_does_not_wait() {
         let events = Arc::new(Recorder::default());
         let app = app_with(Arc::clone(&events));
-        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.load_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.play();
         wait_until("playing", || {
             app.player_state().state == PlaybackState::Playing
         });
@@ -370,7 +430,7 @@ mod tests {
     fn no_audio_output_is_a_playback_error() {
         let events = Arc::new(Recorder::default());
         let app = App::build(&config(), events.clone(), Box::new(|| Box::new(NoDevice))).unwrap();
-        app.play_file(fixture("tone_44k_stereo.flac"), 3, 0);
+        app.load_file(fixture("tone_44k_stereo.flac"), 3, 0);
         app.play();
         wait_until("two errors", || events.errors.lock().unwrap().len() == 2);
         let errors = events.errors.lock().unwrap();
@@ -399,12 +459,13 @@ mod tests {
     fn a_throwing_listener_does_not_stop_the_player() {
         let events = Arc::new(Throwing::default());
         let app = App::build(&config(), events.clone(), Box::new(default_sink)).unwrap();
-        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.load_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.play();
         wait_until("playing", || {
             app.player_state().state == PlaybackState::Playing
         });
         // Still taking commands after the panicking callbacks.
-        app.play_file("/nonexistent.mp3".into(), 2, 0);
+        app.load_file("/nonexistent.mp3".into(), 2, 0);
         wait_until("error delivered", || {
             *events.errors.lock().unwrap() == [Some(2)]
         });
@@ -413,9 +474,11 @@ mod tests {
     #[test]
     fn a_reload_under_the_same_id_takes_its_duration_once_heard() {
         let app = app();
-        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.load_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.play();
         wait_until("1 s file", || app.player_state().duration_ms == Some(1000));
-        app.play_file(fixture("tone_48k_mono.wav"), 1, 0);
+        // Playback is still on: the new file plays without another `play`.
+        app.load_file(fixture("tone_48k_mono.wav"), 1, 0);
         wait_until("0.5 s file", || app.player_state().duration_ms == Some(500));
     }
 
@@ -423,10 +486,10 @@ mod tests {
     fn bad_files_are_playback_errors() {
         let events = Arc::new(Recorder::default());
         let app = app_with(Arc::clone(&events));
-        app.play_file("/nonexistent.mp3".into(), 1, 0);
+        app.load_file("/nonexistent.mp3".into(), 1, 0);
         let not_audio = std::env::temp_dir().join("podist-ffi-not-audio.txt");
         std::fs::write(&not_audio, b"hello").unwrap();
-        app.play_file(not_audio.display().to_string(), 2, 0);
+        app.load_file(not_audio.display().to_string(), 2, 0);
         wait_until("two errors", || events.errors.lock().unwrap().len() == 2);
         let errors = events.errors.lock().unwrap();
         assert_eq!(errors[0].0, Some(1));
