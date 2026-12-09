@@ -27,6 +27,13 @@ pub fn version() -> String {
     podist_core::version().to_owned()
 }
 
+/// The speed after `current` on the notification's speed button (D44).
+#[uniffi::export]
+#[must_use]
+pub fn next_speed_preset(current: f32) -> f32 {
+    podist_core::policy::next_speed_preset(current)
+}
+
 /// Settings Kotlin passes to [`App::new`]. Fields are added as features need them (01).
 #[derive(Debug, uniffi::Record)]
 pub struct AppConfig {
@@ -509,6 +516,11 @@ mod tests {
         assert!(errors[0].1.contains("/nonexistent.mp3"), "{}", errors[0].1);
         assert_eq!(errors[1].0, Some(2));
         assert!(format!("{app:?}").contains("App"));
+    }
+
+    #[test]
+    fn speed_presets_come_from_core() {
+        assert!((next_speed_preset(1.0) - 1.25).abs() < f32::EPSILON);
     }
 
     #[test]

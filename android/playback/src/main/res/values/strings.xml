@@ -4,6 +4,7 @@
     <!-- Notification buttons (05); also read by TalkBack. -->
     <string name="notification_skip_back">Skip back</string>
     <string name="notification_skip_forward">Skip forward</string>
+    <string name="notification_speed">Playback speed</string>
     <!-- Player error shown by system media controls and Android Auto. -->
     <string name="playback_error">Can\'t play this episode</string>
 </resources>
