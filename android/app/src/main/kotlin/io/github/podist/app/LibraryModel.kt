@@ -23,6 +23,8 @@ sealed interface Screen {
     data object Debug : Screen
 
     data object Search : Screen
+
+    data object NowPlaying : Screen
 }
 
 /** Why a library action failed, shown from string resources. */
@@ -62,6 +64,21 @@ class LibraryModel(
     private val scope: CoroutineScope,
 ) {
     var screen by mutableStateOf<Screen>(Screen.Library)
+
+    /** Where back goes from now playing: the screen it was opened from. */
+    var returnTo: Screen = Screen.Library
+        private set
+
+    fun openNowPlaying() {
+        if (screen != Screen.NowPlaying) returnTo = screen
+        screen = Screen.NowPlaying
+    }
+
+    /** Back: from now playing to where it was opened, from anything else to the library. */
+    fun back() {
+        screen = if (screen == Screen.NowPlaying) returnTo else Screen.Library
+    }
+
     var podcasts by mutableStateOf<List<PodcastSummary>?>(null)
         private set
     var notice by mutableStateOf<Notice?>(null)

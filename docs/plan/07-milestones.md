@@ -80,6 +80,8 @@ tasks below.
 - [ ] Podcast settings; basic UI: library list, podcast screen, play (library list with
       subscribe/refresh, search, the podcast screen with play, order, speed and unsubscribe
       done; the other settings come with their features)
+- [x] Interim player view (D49, ahead of M7 for device testing): mini player under every
+      screen, now playing with seek bar, back/forward, play/pause and speed
 - [ ] Browse tree backed by `browse_children`
 - [ ] Position persisted; resume after `am kill`; playback resumption after reboot
 - [ ] Auto Backup rules + WAL checkpoint on background
@@ -117,6 +119,9 @@ Accept: zero underruns logged in the long-run test on both devices.
 - [ ] Tokens, font (O7), PivotScreen, TiltPressable, MiniPlayer, now playing
 - [ ] Control sizes per 06 table; double-tap artwork to play/pause
 - [ ] Motion + reduced-motion path; accessibility audit (TalkBack, font scale 200%)
+- [ ] Restyle every interim screen to 06 (library, podcast, search, mini player, now playing,
+      settings), drop the debug screen, and review the app as one design: type scale, accent
+      use, spacing and controls consistent throughout (D49)
 Accept: screens match 06; TalkBack can operate playback end to end.
 
 ## M8 — Smart skip (R14, R15)

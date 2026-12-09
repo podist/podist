@@ -25,7 +25,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -35,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.DownloadState
@@ -304,10 +304,10 @@ fun PodcastScreen(
     core: App,
     model: LibraryModel,
     events: PlayerEvents,
+    controller: MediaController?,
     podcast: PodcastSummary,
     style: TextStyle,
 ) {
-    val controller = rememberController(LocalContext.current)
     val player by events.playerState.collectAsState()
 
     /** Plays through the playback service, like every other control (05). */
@@ -327,6 +327,7 @@ fun PodcastScreen(
         )
         c.prepare()
         c.play()
+        model.openNowPlaying()
     }
     var episodes by remember { mutableStateOf<List<EpisodeSummary>?>(null) }
     var error by remember { mutableStateOf<Notice.Failed?>(null) }

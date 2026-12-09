@@ -34,6 +34,16 @@
     <string name="error_internal">something went wrong (%1$s)</string>
     <string name="startup_failed">podist couldn\'t start: %1$s</string>
     <string name="podcast_untitled">untitled episode</string>
+    <string name="player_nothing">nothing playing</string>
+    <string name="player_play">play</string>
+    <string name="player_pause">pause</string>
+    <string name="player_back">skip back</string>
+    <string name="player_forward">skip forward</string>
+    <string name="player_slower">slower</string>
+    <string name="player_faster">faster</string>
+    <string name="player_speed">%1$.1fx</string>
+    <string name="player_seek">position: tap or drag to seek</string>
+    <string name="player_left">−%1$s</string>
     <string name="settings_order">order: %1$s</string>
     <string name="order_oldest_first">oldest first</string>
     <string name="order_newest_first">newest first</string>

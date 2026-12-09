@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.podist.app
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+/**
+ * 06 tokens the interim screens already use; the full set (font, type scale, user accent)
+ * comes with the design pass (M7, D49).
+ */
+object Tokens {
+    /** The default accent: only for progress, the active speed, selection, focus. */
+    val accent = Color(0xFFE8559A)
+    val secondary = Color(0xFF8A8A8A)
+    val track = Color(0xFF2C2C2C)
+}
+
+/** What the player views show, read from the Media3 session (the notification's source). */
+data class NowPlaying(
+    val title: String,
+    val podcast: String,
+    val playing: Boolean,
+    val buffering: Boolean,
+    val positionMs: Long,
+    /** [C.TIME_UNSET] while unknown. */
+    val durationMs: Long,
+    val speed: Float,
+    /** Why playback stopped, if it failed. */
+    val error: String?,
+)
+
+/** The session's current item, kept up to date (4 Hz while playing); null when nothing is loaded. */
+@Composable
+fun rememberNowPlaying(controller: MediaController?): NowPlaying? {
+    var state by remember { mutableStateOf<NowPlaying?>(null) }
+    var version by remember { mutableStateOf(0) }
+
+    fun read(c: MediaController): NowPlaying? {
+        val item = c.currentMediaItem ?: return null
+        val meta = item.mediaMetadata
+        return NowPlaying(
+            title = meta.title?.toString().orEmpty(),
+            podcast = meta.artist?.toString().orEmpty(),
+            // Not after an error or the end: Media3 is idle or ended then, whatever was wanted.
+            playing =
+                c.playWhenReady &&
+                    c.playbackState != Player.STATE_ENDED &&
+                    c.playbackState != Player.STATE_IDLE,
+            buffering = c.playbackState == Player.STATE_BUFFERING,
+            positionMs = c.currentPosition,
+            durationMs = c.duration,
+            speed = c.playbackParameters.speed,
+            error = c.playerError?.message,
+        )
+    }
+    DisposableEffect(controller) {
+        val c = controller
+        val listener =
+            object : Player.Listener {
+                override fun onEvents(
+                    player: Player,
+                    events: Player.Events,
+                ) {
+                    version++
+                }
+            }
+        c?.addListener(listener)
+        onDispose { c?.removeListener(listener) }
+    }
+    LaunchedEffect(controller, version) {
+        val c = controller ?: return@LaunchedEffect
+        state = read(c)
+        // The position moves on its own while playing: read it a few times a second, and
+        // only while the screen draws (no frames in the background: the loop waits).
+        while (c.isPlaying) {
+            delay(250)
+            withFrameMillis { }
+            state = read(c)
+        }
+    }
+    return state
+}
+
+/** 06 `MiniPlayer`: a one-line strip under every screen, no card. Tap opens now playing. */
+@Composable
+fun MiniPlayer(
+    now: NowPlaying,
+    controller: MediaController,
+    style: TextStyle,
+    onOpen: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().background(Color.Black)) {
+        ProgressLine(now, Modifier.fillMaxWidth().height(2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpen)
+                    .padding(start = 20.dp, top = 8.dp, bottom = 8.dp),
+            ) {
+                BasicText(
+                    now.title,
+                    style = style,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                BasicText(
+                    listOf(now.podcast, formatClock(now.positionMs))
+                        .filter { it.isNotEmpty() }
+                        .joinToString(stringResource(R.string.list_separator)),
+                    style = style.copy(color = Tokens.secondary, fontSize = 12.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            PlayPause(now, controller, target = 64.dp, glyph = 32.dp)
+        }
+    }
+}
+
+/** 06 now playing (interim: no artwork until M4, no design pass until M7). */
+@Composable
+fun NowPlayingScreen(
+    now: NowPlaying?,
+    controller: MediaController?,
+    style: TextStyle,
+) {
+    // No controller yet (connecting, e.g. after a rotation): nothing to say.
+    if (controller == null) return
+    if (now == null) {
+        BasicText(stringResource(R.string.player_nothing), style = style)
+        return
+    }
+    Column(Modifier.fillMaxSize().padding(end = 20.dp)) {
+        // The top gives way first: the controls below keep their size (06), so a long title
+        // or a large font never pushes them off the screen.
+        Column(Modifier.weight(1f)) {
+            BasicText(now.podcast, style = style.copy(color = Tokens.secondary, fontSize = 15.sp), maxLines = 1)
+            Spacer(Modifier.height(8.dp))
+            BasicText(now.title, style = style.copy(fontSize = 28.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+            now.error?.let { BasicText(it, style = style.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 16.dp)) }
+            // Artwork goes here (M4); the controls stay in the bottom third, in thumb reach.
+        }
+        SeekBar(now, controller)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            val meta = style.copy(color = Tokens.secondary, fontSize = 12.sp)
+            BasicText(formatClock(now.positionMs), style = meta)
+            val left = if (now.durationMs == C.TIME_UNSET) null else (now.durationMs - now.positionMs).coerceAtLeast(0)
+            BasicText(left?.let { stringResource(R.string.player_left, formatClock(it)) }.orEmpty(), style = meta)
+        }
+        Spacer(Modifier.height(32.dp))
+        // The controls row spans the width, targets touching, no dead zones (06).
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Control(
+                stringResource(R.string.player_back),
+                80.dp,
+                { controller.seekBack() },
+                Modifier.weight(1f),
+                glyph = 44.dp,
+            ) { drawSkip(back = true) }
+            PlayPause(now, controller, target = 96.dp, glyph = 56.dp)
+            Control(
+                stringResource(R.string.player_forward),
+                80.dp,
+                { controller.seekForward() },
+                Modifier.weight(1f),
+                glyph = 44.dp,
+            ) { drawSkip(back = false) }
+        }
+        Spacer(Modifier.height(16.dp))
+        SpeedControl(now.speed, style) { controller.setPlaybackSpeed(it) }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** 06 `ProgressLine`: 2 dp, accent over a dark track. */
+@Composable
+private fun ProgressLine(
+    now: NowPlaying,
+    modifier: Modifier,
+) {
+    val fraction = fraction(now)
+    Canvas(modifier) {
+        drawRect(Tokens.track)
+        drawRect(Tokens.accent, size = size.copy(width = size.width * fraction))
+    }
+}
+
+/** The progress line with a 48 dp touch strip: tap or drag to seek. */
+@Composable
+private fun SeekBar(
+    now: NowPlaying,
+    controller: MediaController,
+) {
+    var dragged by remember { mutableStateOf<Float?>(null) }
+    val shown = dragged ?: fraction(now)
+    val description = stringResource(R.string.player_seek)
+    // Read fresh in the gestures: they live as long as the bar, across duration changes
+    // (a stream learning its length) and a reconnected controller.
+    val current by rememberUpdatedState(controller)
+    val duration by rememberUpdatedState(now.durationMs)
+
+    fun seek(fraction: Float) {
+        val d = duration
+        if (d != C.TIME_UNSET && d > 0) current.seekTo((fraction * d).toLong())
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .semantics { contentDescription = description }
+            .pointerInput(Unit) {
+                detectTapGestures { offset -> seek(offset.x / size.width) }
+            }.pointerInput(Unit) {
+                try {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { dragged?.let(::seek) },
+                    ) { change, _ ->
+                        dragged = (change.position.x / size.width).coerceIn(0f, 1f)
+                    }
+                } finally {
+                    dragged = null
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(2.dp)) {
+            drawRect(Tokens.track)
+            drawRect(Tokens.accent, size = size.copy(width = size.width * shown))
+        }
+    }
+}
+
+/** 06 `SpeedControl`: the speed in accent, −/+ in 0.1x steps across 0.5–3.0x. */
+@Composable
+private fun SpeedControl(
+    speed: Float,
+    style: TextStyle,
+    set: (Float) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        val step = { delta: Float -> set((Math.round((speed + delta) * 10) / 10f).coerceIn(0.5f, 3.0f)) }
+        Control(stringResource(R.string.player_slower), 64.dp, { step(-0.1f) }) { drawMinus() }
+        BasicText(
+            stringResource(R.string.player_speed, speed),
+            style = style.copy(color = Tokens.accent, fontSize = 19.sp),
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Control(stringResource(R.string.player_faster), 64.dp, { step(0.1f) }) { drawPlus() }
+    }
+}
+
+@Composable
+private fun PlayPause(
+    now: NowPlaying,
+    controller: MediaController,
+    target: Dp,
+    glyph: Dp,
+) {
+    val label = stringResource(if (now.playing) R.string.player_pause else R.string.player_play)
+    Control(label, target, { if (now.playing) controller.pause() else controller.play() }, glyph = glyph) {
+        if (now.playing) drawPause() else drawPlay()
+    }
+}
+
+/** A glyph in a touch target, no background or circle (06). */
+@Composable
+private fun Control(
+    label: String,
+    target: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    glyph: Dp = target * 0.55f,
+    draw: DrawScope.() -> Unit,
+) {
+    Box(
+        modifier
+            .widthIn(min = target)
+            .height(target)
+            .clickable(onClickLabel = label, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(glyph), onDraw = draw)
+    }
+}
+
+private fun DrawScope.drawPlay() {
+    val p =
+        Path().apply {
+            moveTo(size.width * 0.15f, 0f)
+            lineTo(size.width * 0.95f, size.height / 2)
+            lineTo(size.width * 0.15f, size.height)
+            close()
+        }
+    drawPath(p, Color.White)
+}
+
+private fun DrawScope.drawPause() {
+    val bar = size.width * 0.28f
+    drawRect(Color.White, topLeft = Offset(size.width * 0.12f, 0f), size = size.copy(width = bar))
+    drawRect(Color.White, topLeft = Offset(size.width * 0.60f, 0f), size = size.copy(width = bar))
+}
+
+/** Two arrowheads pointing back or forward. */
+private fun DrawScope.drawSkip(back: Boolean) {
+    fun head(from: Float) {
+        val w = size.width / 2
+        val x0 = if (back) from + w else from
+        val x1 = if (back) from else from + w
+        drawPath(
+            Path().apply {
+                moveTo(x0, size.height * 0.15f)
+                lineTo(x1, size.height / 2)
+                lineTo(x0, size.height * 0.85f)
+                close()
+            },
+            Color.White,
+        )
+    }
+    head(0f)
+    head(size.width / 2)
+}
+
+private fun DrawScope.drawMinus() {
+    drawRect(Color.White, topLeft = Offset(0f, size.height * 0.45f), size = size.copy(height = size.height * 0.1f))
+}
+
+private fun DrawScope.drawPlus() {
+    drawMinus()
+    drawRect(Color.White, topLeft = Offset(size.width * 0.45f, 0f), size = size.copy(width = size.width * 0.1f))
+}
+
+private fun fraction(now: NowPlaying): Float =
+    if (now.durationMs == C.TIME_UNSET || now.durationMs <= 0) {
+        0f
+    } else {
+        (now.positionMs.toFloat() / now.durationMs).coerceIn(0f, 1f)
+    }
+
+/** `m:ss` or `h:mm:ss`. */
+fun formatClock(ms: Long): String {
+    val total = (ms.coerceAtLeast(0) / 1000)
+    val h = total / 3600
+    val m = total % 3600 / 60
+    val s = total % 60
+    return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s) else String.format(Locale.ROOT, "%d:%02d", m, s)
+}

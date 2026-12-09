@@ -110,6 +110,11 @@
   episodes and downloaded files. It needs a second tap within 4 s on the podcast screen.
   Resubscribing starts fresh. The podcast screen's order cycles from-the-feed → oldest first
   → newest first.
+- **D49 Interim screens until the design pass.** Library, podcast, search and the player
+  views are functional placeholders on black: system font, ad-hoc sizes, a blue link color.
+  The player views already follow 06's control sizes, glyphs without backgrounds, and the
+  accent only on progress and the active speed. M7 restyles everything to 06 and reviews the
+  app as one design (07).
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -164,6 +169,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-09 — D49 — interim screens, player view ahead of M7 — device testing needs a player now; the user asked that the design pass make the whole app cohesive afterwards.
 - 2026-12-09 — D48 — unsubscribe deletes everything of the podcast — matches 03's split (nothing in userdata outlives its subscription); keeping files nobody can reach would only take space. Confirmation by a timed second tap rather than a dialog (no dialogs in the design yet).
 - 2026-12-09 — D47 — keyless search early — the user wanted search and unsubscribe before testing on a device; the keyless endpoint needs no account.
 - 2026-12-09 — D46 — streaming through the download, interim wait past the frontier — the single-writer rule (D23) is built first; the range request for far reads comes next.
