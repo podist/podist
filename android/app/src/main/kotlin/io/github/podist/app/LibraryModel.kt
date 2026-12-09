@@ -7,7 +7,9 @@ import androidx.compose.runtime.setValue
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.PodcastSummary
+import io.github.podist.app.core.SearchResult
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** The app's screens until the pivot UI (06, M7). */
@@ -19,6 +21,8 @@ sealed interface Screen {
     ) : Screen
 
     data object Debug : Screen
+
+    data object Search : Screen
 }
 
 /** Why a library action failed, shown from string resources. */
@@ -63,6 +67,60 @@ class LibraryModel(
     var notice by mutableStateOf<Notice?>(null)
         private set
 
+    /** The last search: its term, its results (null while it runs) and any failure. */
+    var searchTerm by mutableStateOf("")
+        private set
+    var searchResults by mutableStateOf<List<SearchResult>?>(emptyList())
+        private set
+    var searchFailure by mutableStateOf<Notice.Failed?>(null)
+        private set
+
+    private var searchJob: Job? = null
+
+    /** Searches [term]; an earlier search still running is dropped (its answer is stale). */
+    fun search(term: String) {
+        searchJob?.cancel()
+        searchTerm = term
+        searchResults = null
+        searchFailure = null
+        searchJob =
+            scope.launch {
+                searchResults =
+                    try {
+                        core.search(term)
+                    } catch (e: AppException) {
+                        searchFailure = Notice.Failed(e.failure(), e.message.orEmpty())
+                        emptyList()
+                    }
+            }
+    }
+
+    /** Search results being subscribed to now, by feed URL (several can run at once). */
+    var subscribing by mutableStateOf(emptySet<String>())
+        private set
+
+    /** Subscribes to a search result; independent of the library screen's actions. */
+    fun subscribeResult(url: String) {
+        if (url in subscribing) return
+        subscribing = subscribing + url
+        searchFailure = null
+        scope.launch {
+            try {
+                val id = core.subscribe(url)
+                subscribedFrom = subscribedFrom + (url to id)
+            } catch (e: AppException) {
+                searchFailure = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+            subscribing = subscribing - url
+            load()
+        }
+    }
+
+    /** Forgets the library screen's last notice (it belongs to that screen). */
+    fun clearNotice() {
+        if (notice != Notice.Busy) notice = null
+    }
+
     /** Episodes downloading now, started from the podcast screen. */
     var downloading by mutableStateOf(emptySet<Long>())
         private set
@@ -106,12 +164,21 @@ class LibraryModel(
         }
     }
 
+    /**
+     * Search results subscribed to this session, by the URL search gave, with the podcast
+     * it became: a feed often moves on subscribe (redirect, `itunes:new-feed-url`), so the
+     * stored URL can differ from the result's.
+     */
+    var subscribedFrom by mutableStateOf(emptyMap<String, Long>())
+        private set
+
     /** Subscribes to [url]; [onDone] runs if it worked (e.g. to clear the field). */
     fun subscribe(
         url: String,
         onDone: () -> Unit,
     ) = act {
-        core.subscribe(url)
+        val id = core.subscribe(url)
+        subscribedFrom = subscribedFrom + (url to id)
         onDone()
         null
     }

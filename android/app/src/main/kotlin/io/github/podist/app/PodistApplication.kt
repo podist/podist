@@ -46,6 +46,7 @@ class PodistApplication :
                         // App-specific external storage: no permission, removed with the app.
                         downloadDir =
                             (getExternalFilesDir(Environment.DIRECTORY_PODCASTS) ?: filesDir.resolve("downloads")).path,
+                        searchUrl = null,
                     ),
                     events,
                 )

@@ -62,7 +62,7 @@ no rounded corners. Touch targets ≥48 dp.
    `SpeedControl` steps 0.1x across 0.5–3.0x (02); the value is saved for the podcast (D39).
    When an intro was skipped, a small "from start" text button shows for the first 10 s
    (no accent color).
-4. Search: one text field, results list, "paste a feed URL".
+4. Search: one text field and the results list; "paste a feed URL" is on the library screen.
 5. Settings: storage cap, mobile data, accent, equalizer, skip steps, smart skip
    (smart single tap, max distances, minimum silence), last download report,
    OPML import/export, android auto (help), about.

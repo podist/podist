@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,8 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,7 +66,8 @@ fun LibraryScreen(
     val link = style.copy(color = LINK)
     Column {
         BasicText(stringResource(R.string.library_title), style = style.copy(fontSize = 34.sp))
-        Spacer(Modifier.height(16.dp))
+        Action(stringResource(R.string.library_search), link) { model.screen = Screen.Search }
+        Spacer(Modifier.height(8.dp))
         BasicText(stringResource(R.string.library_feed_url), style = style.copy(fontSize = 15.sp))
         BasicTextField(
             value = url,
@@ -113,6 +117,91 @@ fun LibraryScreen(
         Spacer(Modifier.height(24.dp))
         Action(stringResource(R.string.library_debug_player), link.copy(fontSize = 15.sp)) {
             model.screen = Screen.Debug
+        }
+    }
+}
+
+/**
+ * Find podcasts by name (03, R7) and subscribe. Pasting a feed URL stays on the library
+ * screen.
+ */
+@Composable
+fun SearchScreen(
+    model: LibraryModel,
+    style: TextStyle,
+) {
+    var term by rememberSaveable { mutableStateOf(model.searchTerm) }
+    val link = style.copy(color = LINK)
+    val dim = style.copy(color = Color.Gray, fontSize = 15.sp)
+    LaunchedEffect(Unit) {
+        model.clearNotice()
+        model.reload()
+    }
+    Column {
+        BasicText(stringResource(R.string.search_title), style = style.copy(fontSize = 34.sp))
+        Spacer(Modifier.height(16.dp))
+        BasicTextField(
+            value = term,
+            onValueChange = { term = it },
+            singleLine = true,
+            textStyle = style,
+            cursorBrush = SolidColor(style.color),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { if (term.isNotBlank()) model.search(term) }),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(end = 20.dp)
+                    .border(1.dp, Color.Gray)
+                    .padding(8.dp),
+        )
+        Action(stringResource(R.string.search_go), link) { if (term.isNotBlank()) model.search(term) }
+        model.searchFailure?.let {
+            val text =
+                if (it.failure == Failure.NETWORK) {
+                    stringResource(R.string.error_search_network)
+                } else {
+                    failureText(it.failure, it.detail)
+                }
+            BasicText(text, style = style)
+        }
+        Spacer(Modifier.height(16.dp))
+        val results = model.searchResults
+        val podcasts = model.podcasts.orEmpty()
+        val byUrl = podcasts.associateBy { it.feedUrl }
+        val byId = podcasts.associateBy { it.id }
+        when {
+            results == null -> BasicText(stringResource(R.string.search_searching), style = style)
+            results.isEmpty() && model.searchTerm.isNotBlank() && model.searchFailure == null ->
+                BasicText(stringResource(R.string.search_nothing), style = style)
+            else ->
+                results.forEach { r ->
+                    Column(Modifier.padding(bottom = 12.dp, end = 20.dp)) {
+                        BasicText(r.title, style = style)
+                        val details =
+                            listOfNotNull(
+                                r.author,
+                                r.episodeCount?.let { pluralStringResource(R.plurals.search_episodes, it.toInt(), it.toInt()) },
+                            )
+                        if (details.isNotEmpty()) BasicText(details.joinToString(stringResource(R.string.list_separator)), style = dim)
+                        val mine = byUrl[r.feedUrl] ?: model.subscribedFrom[r.feedUrl]?.let { byId[it] }
+                        if (r.feedUrl in model.subscribing) {
+                            BasicText(stringResource(R.string.search_subscribing), style = dim)
+                        } else if (mine != null) {
+                            BasicText(
+                                stringResource(R.string.search_open),
+                                style = dim.copy(color = LINK),
+                                modifier = Modifier.clickable { model.screen = Screen.Podcast(mine) }.padding(vertical = 4.dp),
+                            )
+                        } else {
+                            BasicText(
+                                stringResource(R.string.library_subscribe),
+                                style = dim.copy(color = LINK),
+                                modifier = Modifier.clickable { model.subscribeResult(r.feedUrl) }.padding(vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
         }
     }
 }
