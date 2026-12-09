@@ -9,11 +9,17 @@ pub enum Command {
     Version,
     /// Plays files in order, gaplessly (M1).
     Play { files: Vec<PathBuf>, speed: f32 },
+    /// Subscribes to a feed (refreshing it if already subscribed) in the library at `db`.
+    Import { url: String, db: PathBuf },
 }
+
+/// Where the CLI keeps its library unless `--db` says otherwise.
+pub const DEFAULT_DB: &str = "podist-data";
 
 pub const USAGE: &str = "\
 usage: podist-cli                               print the version
-       podist-cli play <file>... [--speed X]    play files in order (0.5-3.0x)";
+       podist-cli play <file>... [--speed X]    play files in order (0.5-3.0x)
+       podist-cli import <feed-url> [--db DIR]  subscribe (library in DIR, default podist-data)";
 
 /// Parses the arguments after the program name.
 ///
@@ -48,6 +54,22 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::Play { files, speed })
         }
+        "import" => {
+            let mut url = None;
+            let mut db = PathBuf::from(DEFAULT_DB);
+            let mut it = rest.iter();
+            while let Some(arg) = it.next() {
+                if arg == "--db" {
+                    db = PathBuf::from(it.next().ok_or("--db needs a directory")?);
+                } else if arg.starts_with("--") {
+                    return Err(format!("unknown option {arg}"));
+                } else if url.replace(arg.clone()).is_some() {
+                    return Err("import takes one feed URL".into());
+                }
+            }
+            let url = url.ok_or("import needs a feed URL")?;
+            Ok(Command::Import { url, db })
+        }
         other => Err(format!("unknown command {other:?}")),
     }
 }
@@ -64,6 +86,28 @@ mod tests {
     fn no_arguments_prints_the_version() {
         assert_eq!(parse(&[]), Ok(Command::Version));
         assert_eq!(parse(&args(&["--version"])), Ok(Command::Version));
+    }
+
+    #[test]
+    fn import_a_feed() {
+        assert_eq!(
+            parse(&args(&["import", "https://e/feed"])),
+            Ok(Command::Import {
+                url: "https://e/feed".into(),
+                db: DEFAULT_DB.into()
+            })
+        );
+        assert_eq!(
+            parse(&args(&["import", "--db", "/tmp/x", "https://e/feed"])),
+            Ok(Command::Import {
+                url: "https://e/feed".into(),
+                db: "/tmp/x".into()
+            })
+        );
+        assert!(parse(&args(&["import"])).is_err());
+        assert!(parse(&args(&["import", "a", "b"])).is_err());
+        assert!(parse(&args(&["import", "a", "--db"])).is_err());
+        assert!(parse(&args(&["import", "a", "--nope"])).is_err());
     }
 
     #[test]

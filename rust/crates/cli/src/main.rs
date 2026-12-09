@@ -2,6 +2,7 @@
 //! podist desktop dev tool.
 
 mod args;
+mod import;
 mod play;
 
 use std::process::ExitCode;
@@ -14,6 +15,13 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(args::Command::Play { files, speed }) => match play::run(&files, speed) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Import { url, db }) => match import::run(&url, &db) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");

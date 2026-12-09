@@ -14,7 +14,9 @@ Both open on one connection (`cache.db` via `ATTACH ... AS cache`) so queries ca
 Foreign keys can't span files, so the link is by value: `subscription_id` plus episode `guid`.
 Nothing in `userdata.db` references a `cache.db` row id, so a rebuilt cache lines up again.
 Writes that touch both commit `userdata.db` first; on startup, delete `cache.db` rows whose
-`subscription_id` no longer exists. Migrations per file (rusqlite_migration or refinery).
+`subscription_id` no longer exists. Migrations per file: numbered SQL steps, each file's
+version in its own `PRAGMA user_version` (`cache.user_version` for the attached one), run on
+open. Timestamps are Unix seconds.
 
 ## Schema v1: userdata.db
 ```sql
@@ -120,6 +122,15 @@ state reattaches by `(subscription_id, guid)`.
 ## Feed refresh
 - Conditional GET with `If-None-Match` / `If-Modified-Since`; store new validators.
 - Parse with `feed-rs` (RSS 2.0, Atom, iTunes and Podcasting 2.0 tags as available).
+  Workarounds for feed-rs 3.1: elements with no attributes and no content are dropped before
+  parsing (one empty `<itunes:summary>` fails the whole feed); a quick-xml scan reads
+  `itunes:type` and `itunes:new-feed-url` (not modelled) and each item's `itunes:duration`,
+  `season`, `episode` and `image` (dropped when the item has no other iTunes text; `MM:SS`
+  durations misread). Atom enclosures come from `rel="enclosure"` links.
+- Items without an audio or video enclosure (or an untyped one) are skipped. Episodes that
+  leave the feed stay in the cache (they may be downloaded or in progress).
+- Subscribing to a URL already in the library returns that subscription; nothing is stored
+  when the first fetch or parse fails.
 - Episode identity: `guid`; fall back to a hash of the enclosure URL when missing.
 - Refresh writes only `cache.db`; it never touches `userdata.db` listening state (L2).
 - Feed moves: on HTTP 301 or `itunes:new-feed-url`, update `subscription.feed_url`.
