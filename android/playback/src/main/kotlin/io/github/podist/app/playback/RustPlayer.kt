@@ -3,7 +3,11 @@
 
 package io.github.podist.app.playback
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.OptIn
@@ -18,6 +22,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.github.podist.app.core.App
+import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PlayerState
 import io.github.podist.app.core.SkipDirection
 import kotlinx.coroutines.CoroutineScope
@@ -62,7 +67,7 @@ private val COMMANDS =
  * not a stale one. Runs on the main looper, where the flows are collected.
  */
 class RustPlayer(
-    context: Context,
+    private val context: Context,
     private val core: App,
     events: PlayerEvents,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
@@ -88,9 +93,29 @@ class RustPlayer(
     /** Rust has the current item (loaded since it was set or since it failed). */
     private var loaded = false
     private var playWhenReady = false
+    private var playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+
+    /** Paused by a transient focus loss (a call): resumes when focus comes back. */
+    private var suppressed = false
+
+    private val focus = AudioFocus(context, ::onFocusChange)
+    private val effects = EffectSession(context)
+
+    /** Headphones unplugged or Bluetooth gone: pause before audio comes out loud (05). */
+    private val noisy =
+        object : BroadcastReceiver() {
+            override fun onReceive(
+                context: Context,
+                intent: Intent,
+            ) {
+                if (playWhenReady) stopWanting(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+            }
+        }
     private var error: PlaybackException? = null
 
     init {
+        // A protected system broadcast: no export flag needed.
+        context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         scope.launch { events.playerState.collect { it?.let(::onRustState) } }
         scope.launch { events.playbackErrors.collect(::onRustError) }
     }
@@ -98,6 +123,9 @@ class RustPlayer(
     private fun onRustState(state: PlayerState) {
         rust = state
         rustAt = SystemClock.elapsedRealtime()
+        effects.update(state.audioSessionId)
+        // Finished: nothing will sound until play again (which asks for focus anew).
+        if (state.state == PlaybackState.ENDED && state.itemId == itemId) focus.release()
         while (waiting.isNotEmpty() && waiting.first().first <= state.lastCommand) {
             waiting.removeFirst().second.set(Unit)
         }
@@ -112,7 +140,51 @@ class RustPlayer(
         prepared = false
         // Media3 is idle now: nothing may sound, e.g. the item before a load that failed.
         core.pause()
+        suppressed = false
+        focus.release()
         invalidateState()
+    }
+
+    private fun onFocusChange(change: FocusChange) {
+        when (change) {
+            FocusChange.LOSS -> if (playWhenReady) stopWanting(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+            FocusChange.LOSS_TRANSIENT ->
+                if (playWhenReady && !suppressed) {
+                    suppressed = true
+                    sound()
+                    invalidateState()
+                }
+            FocusChange.GAIN ->
+                if (suppressed) {
+                    suppressed = false
+                    sound()
+                    invalidateState()
+                }
+        }
+    }
+
+    /** Playback is no longer wanted, for [reason] (not the user's request). */
+    private fun stopWanting(reason: Int) {
+        playWhenReady = false
+        playWhenReadyReason = reason
+        suppressed = false
+        sound()
+        invalidateState()
+    }
+
+    /**
+     * Makes Rust sound or not to match Media3's state, with audio focus: playing needs it
+     * (denied: playback stops being wanted), a suppressed player keeps it to be resumed, and
+     * a paused one gives it back.
+     */
+    private fun sound(): ListenableFuture<*> {
+        if (canPlay() && playWhenReady && !suppressed) {
+            if (focus.acquire()) return handled(core.play())
+            playWhenReady = false
+            playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+        }
+        if (!playWhenReady) focus.release()
+        return handled(core.pause())
     }
 
     /** A future that completes once Rust has handled command [number]. */
@@ -128,7 +200,10 @@ class RustPlayer(
 
     /** One skip press (back or forward) from any source; [SkipInputs] routes them here. */
     fun skip(direction: SkipDirection) {
-        if (canPlay()) core.skipInput(direction)
+        if (!canPlay()) return
+        core.skipInput(direction)
+        // After the end Rust's transport is still on but focus was given back: ask again.
+        sound()
     }
 
     override fun getState(): State {
@@ -137,8 +212,14 @@ class RustPlayer(
             State
                 .Builder()
                 .setAvailableCommands(COMMANDS)
-                .setPlayWhenReady(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-                .setPlaybackParameters(PlaybackParameters(speed))
+                .setPlayWhenReady(playWhenReady, playWhenReadyReason)
+                .setPlaybackSuppressionReason(
+                    if (suppressed) {
+                        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+                    } else {
+                        Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                    },
+                ).setPlaybackParameters(PlaybackParameters(speed))
                 .setSeekBackIncrementMs(BACK_MS)
                 .setSeekForwardIncrementMs(FORWARD_MS)
                 .setPlayerError(error)
@@ -179,12 +260,17 @@ class RustPlayer(
         loaded = false
         if (next == null) {
             item = null
+            suppressed = false
+            focus.release()
             return handled(core.pause())
         }
         item = next
         itemId = itemIdOf(next.mediaId) ?: 0uL
         startMs = if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs
-        return if (prepared) load() else done()
+        if (!prepared) return done()
+        val loading = load()
+        // Loading keeps Rust's transport as it was: make it match, with focus.
+        return if (canPlay()) sound() else loading
     }
 
     /** Loads the current item into Rust; a bad item becomes a player error. */
@@ -193,6 +279,8 @@ class RustPlayer(
         if (path == null || itemIdOf(item?.mediaId.orEmpty()) == null) {
             error = PlaybackException(errorText, null, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
             prepared = false
+            suppressed = false
+            focus.release()
             // Idle now: the item before it must not keep sounding.
             return handled(core.pause())
         }
@@ -205,16 +293,21 @@ class RustPlayer(
         error = null
         var last: ListenableFuture<*> = done()
         if (item != null && !loaded) last = load()
-        if (canPlay() && playWhenReady) last = handled(core.play())
+        if (canPlay()) last = sound()
         return last
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         this.playWhenReady = playWhenReady
+        playWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        suppressed = false
         // Idle or nothing loaded: nothing may sound (Rust may still hold an old item);
         // prepare starts playback if it is still wanted.
-        if (!canPlay()) return done()
-        return handled(if (playWhenReady) core.play() else core.pause())
+        if (!canPlay()) {
+            if (!playWhenReady) focus.release()
+            return done()
+        }
+        return sound()
     }
 
     override fun handleSeek(
@@ -236,7 +329,9 @@ class RustPlayer(
             startMs = ms
             return done()
         }
-        return handled(core.seekTo(ms.toULong()))
+        core.seekTo(ms.toULong())
+        // A seek after the end makes Rust sound again: with focus, or not at all.
+        return sound()
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
@@ -246,12 +341,17 @@ class RustPlayer(
 
     override fun handleStop(): ListenableFuture<*> {
         prepared = false
+        suppressed = false
+        focus.release()
         return handled(core.pause())
     }
 
     override fun handleRelease(): ListenableFuture<*> {
         // The App outlives the service: silence it, stop listening.
         core.pause()
+        focus.release()
+        effects.close()
+        context.unregisterReceiver(noisy)
         scope.cancel()
         waiting.forEach { it.second.set(Unit) }
         waiting.clear()
