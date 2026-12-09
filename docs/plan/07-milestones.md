@@ -61,7 +61,7 @@ Accept: 08 device checklist sections A and B pass on two devices, except reboot 
 ## M3 — Library (R5, R6, R8, R15)
 - [x] `userdata.db` + `cache.db` schemas and migrations (03); subscribe by URL; refresh with conditional GET
       (core and `podist-cli import`; checked on 7 real feeds; FFI with the UI below)
-- [x] Order default from `itunes:type`; user override (core: `policy::effective_order`,
+- [ ] Order default from `itunes:type`; user override (core done: `policy::effective_order`,
       `Library::{episode_order, set_episode_order}`; shown on the podcast screen with the UI)
 - [ ] Next-episode policy + auto-play wired to engine preload (policy done:
       `policy::next_episode`)

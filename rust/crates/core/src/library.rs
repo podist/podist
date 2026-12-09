@@ -664,7 +664,7 @@ mod tests {
         let (url, _s) = serve_seq(vec![
             ok(&feed_xml(&[("a", "A")], "")),
             ok(&feed_xml(&[("a", "A")], serial)),
-            ok(&feed_xml(&[("a", "A")], "")),
+            ok(&feed_xml(&[("a", "A")], serial)),
         ])
         .await;
         let lib = library();
@@ -684,12 +684,9 @@ mod tests {
             EpisodeOrder::NewestFirst,
             "survives refresh"
         );
+        // Cleared while the feed is serial: back to the feed's order.
         lib.set_episode_order(id, None).unwrap();
-        assert_eq!(
-            lib.episode_order(id).unwrap(),
-            EpisodeOrder::NewestFirst,
-            "the feed's again"
-        );
+        assert_eq!(lib.episode_order(id).unwrap(), EpisodeOrder::OldestFirst);
         assert!(matches!(lib.episode_order(9), Err(LibraryError::NotFound)));
         assert!(matches!(
             lib.set_episode_order(9, None),
