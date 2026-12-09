@@ -227,6 +227,41 @@ impl Pipeline {
         }
     }
 
+    /// Switches to a new output format (the device changed): the ring restarts at frame 0;
+    /// the current item and recently ended ones keep going for the new format (call `seek`
+    /// to place playback: the audible item may be one that already finished decoding).
+    /// `false` if the format is unusable.
+    pub fn reconfigure(&mut self, rate: u32, channels: u16, events: &mut Vec<Event>) -> bool {
+        let (Some(r), Some(c)) = (NonZeroU32::new(rate), NonZeroU16::new(channels)) else {
+            return false;
+        };
+        let Ok(mut stretch) = TimeStretch::new(r, c) else {
+            return false;
+        };
+        stretch.set_tempo(self.speed);
+        self.stretch = stretch;
+        self.rate = rate;
+        self.channels = channels;
+        self.produced = 0;
+        // Ended items stay seekable, with resamplers for the new format.
+        self.history.retain_mut(
+            |a| match Resampler::new(a.format.sample_rate, rate, channels) {
+                Ok(r) => {
+                    a.resampler = r;
+                    true
+                }
+                Err(_) => false,
+            },
+        );
+        if let Some(active) = &mut self.current {
+            match Resampler::new(active.format.sample_rate, rate, channels) {
+                Ok(r) => active.resampler = r,
+                Err(e) => self.fail(e.to_string(), events),
+            }
+        }
+        true
+    }
+
     /// Sets the speed for audio produced from now on, clamped to 0.5–3.0x (02). To make it
     /// audible at once, the caller discards unplayed output and seeks to the audible
     /// position.

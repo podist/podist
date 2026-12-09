@@ -44,7 +44,7 @@
 |--------|-------|------|
 | Android main | Kotlin | UI, Media3 session, focus callbacks |
 | tokio runtime (2 workers at M0) | core (owned by `App`) | network, feed parsing, db writes, artwork, skip tap counter (10) |
-| engine control | audio-engine | commands, stream lifecycle (M1: runs on the caller's thread via `Engine`; its own thread arrives with route-change handling in M2) |
+| engine control | audio-engine | commands, stream lifecycle (idle stop, route-change reopen): runs on the caller's thread in `Engine::update`, no thread of its own (D35) |
 | decode | audio-engine | read, decode, resample, stretch, push to ring |
 | analysis (low priority) | core | silence analysis of the download file, incremental behind the download frontier (10) |
 | AAudio callback | system | pop from ring into device buffer; real-time rules apply |

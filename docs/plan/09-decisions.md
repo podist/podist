@@ -56,6 +56,8 @@
   probe stream in `open` (format, session ID) and the real one in `start`; a mismatch is
   `SinkError::FormatChanged`. Dead streams are reported by `Sink::is_disconnected` and reopened
   by the engine, never from the callback.
+- **D35 Every stream start uses a fresh ring**, refilled by the decode thread from the
+  listener's position: idle restart, route-change reopen and format changes are one path.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -129,3 +131,4 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — D33 — speed change = flush + refill at the new speed — a glide on audio already in the ring would only be heard after the 2–4 s buffer; the refill is immediate with the standard 10 ms fade.
 - 2026-12-08 — O6/D33 — M1 listening check: wsola speech clear enough at 2.0x, so O6 stays for the M6 review; instant speed changes (D33) confirmed by ear.
 - 2026-12-08 — D34 — sink lifecycle and AAudio probe stream — the renderer needs the device format before the stream starts; AAudio timestamps are sampled off the callback because `getTimestamp` can block on the legacy path.
+- 2026-12-08 — D35 — fresh ring per stream start — keeping the renderer alive across restarts needed a lock in the callback, left flushes waiting on a stopped stream, carried gain over (clicks) and made the same-format and new-format paths diverge; refilling from the audible position is near-instant.

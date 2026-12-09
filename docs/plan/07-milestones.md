@@ -24,7 +24,7 @@ Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local
 
 ## M1 — Engine on desktop (R1, R2, R10)
 - [x] `Sink` trait + cpal sink; ring buffer; decode thread; control thread (control runs on the
-      caller's thread via `Engine` until route-change handling needs its own thread, M2)
+      caller's thread in `Engine::update`, route changes included; D35)
 - [x] symphonia decode of MP3/AAC/M4A/OGG; resample to sink rate
 - [x] Position clock with segment map; pause/seek ramps
 - [x] Gapless file-to-file transition; wsola speed with 1.0x bypass
@@ -34,7 +34,8 @@ Accept: fresh clone → `./gradlew :app:installDebug` runs on an emulator; local
 Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
 
 ## M2 — Engine on Android + background playback (R3, R4, R6, R13)
-- [ ] AAudio sink (session ID, route-change reopen, stop after 60 s paused)
+- [ ] AAudio sink (session ID, route-change reopen, stop after 60 s paused) — code and engine
+      lifecycle done (D34, D35); open until checked on a device/emulator
 - [ ] `PlaybackService` as `MediaLibraryService` (Auto-ready; browse tree in M3); `RustPlayer`
       playing a file or URL entered on a debug screen
 - [ ] Commands declared; notification slots: play/pause, back, forward collapsed;

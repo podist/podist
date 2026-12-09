@@ -31,7 +31,7 @@ Source ──► Demux/Decode ──► f32 frames @ source rate
   the callback: it can take locks) and extrapolated to now, capped at frames rendered. The
   callback's buffer is written as f32 only after the stream's format is verified to be f32.
   Any error callback marks the stream dead (`Sink::is_disconnected`); the engine reopens on a
-  normal thread (M2 engine-lifecycle branch; until then a disconnect leaves playback silent).
+  normal thread (below).
 - Only verifiable on a device or emulator; the code is linted for all three ABIs in the gates.
 
 ## Real-time callback rules
@@ -174,6 +174,29 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   must not hang the engine). Frames discarded before reaching the ring are subtracted from
   segment positions.
 - Dependencies are built optimized even in dev/test builds: unoptimized DSP runs near real time.
+
+## Stream lifecycle (`Engine::update` housekeeping, D35)
+- Every stream start (first open, restart after an idle stop, reopen after a route change, a
+  new device format) goes one way: stop, `open` again with the same session ID (R3), build a
+  fresh ring for the reported format, and have the decode thread refill it from the first frame
+  the old ring didn't play. The decode thread decides: its clock already reflects every load
+  and seek (also those made while the stream was stopped), and it never resumes into an item
+  whose end already played.
+  Decoding is far faster than real time, so the refill is near-instant, and each new stream
+  fades in. No lock or shared renderer is needed in the callback.
+- Paused, ended or idle for `idle_stop` (60 s): the stream stops. `play`, `load`, `seek` and
+  `set_speed` start it again first.
+- Dead stream (`is_disconnected`) or a start that failed: restarted from `update`, retried on
+  each update while no device is available; one retry if the format changes between open
+  and start.
+- The decode thread drops the old ring's clock, ends and failures when it reconfigures, and
+  `update` collects due events before any restart, so no event is lost or misplaced.
+- While the new ring has played nothing yet (e.g. paused after a route change), `update`
+  reports the position from before the restart (cleared by load and seek).
+- `update` must be called in every state, paused and ended included (it does the
+  housekeeping); `Status.underruns` totals across restarts.
+- Up to the device latency of audio may replay or be skipped around a restart (frames handed
+  to the device but not yet played).
 
 ## Analysis hooks
 - No analysis on the playback decode thread. Silence analysis reads the download file
