@@ -121,7 +121,8 @@ pub trait AppEvents: Send + Sync {
   `AppEvents::player_state` and `playback_error(item_id?, message)`. M3 adds
   `AppConfig.data_dir` (the app's files dir, where both databases live), async `subscribe`,
   `refresh_all`, `podcasts`, `episodes` (async so a refresh's write never blocks the UI
-  thread), `AppError::NotAFeed`, and `next_speed_preset` (D44).
+  thread; their database reads run on the blocking pool), and `AppError::NotAFeed`. (M2's
+  speed button added `next_speed_preset`, D44.)
 - Each control call returns its command number; `PlayerState.last_command` is the last one
   handled, so a state that carries it already reflects the call. `RustPlayer` keeps Media3's
   expected state (e.g. the seek target) until then instead of showing a stale state.

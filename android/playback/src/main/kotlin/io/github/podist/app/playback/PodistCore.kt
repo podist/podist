@@ -5,7 +5,10 @@ import io.github.podist.app.core.App
 
 /** What the playback service needs from the process; the `Application` provides it. */
 interface PodistCore {
-    /** The one Rust [App] for the process (01). */
+    /** Whether [core] exists: false if Rust couldn't start. */
+    val ready: Boolean
+
+    /** The one Rust [App] for the process (01); only when [ready]. */
     val core: App
 
     /** Rust's callbacks as flows. */

@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -27,7 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
-import io.github.podist.app.core.PodcastSummary
 import io.github.podist.app.core.version
 import io.github.podist.app.playback.PlayerEvents
 
@@ -38,42 +38,35 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as PodistApplication
-        setContent { Root(app.core, app.events) }
+        setContent { Root(app) }
     }
-}
-
-private sealed interface Screen {
-    data object Library : Screen
-
-    data class Podcast(
-        val podcast: PodcastSummary,
-    ) : Screen
-
-    data object Debug : Screen
 }
 
 /** The app's screens until the pivot UI (06, M7): library, a podcast, the debug player. */
 @Composable
-private fun Root(
-    core: App,
-    events: PlayerEvents,
-) {
-    var screen by remember { mutableStateOf<Screen>(Screen.Library) }
-    BackHandler(enabled = screen != Screen.Library) { screen = Screen.Library }
+private fun Root(app: PodistApplication) {
     val style = TextStyle(color = Color.White, fontSize = 19.sp)
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
-    ) {
-        when (val s = screen) {
-            Screen.Library ->
-                LibraryScreen(core, style, onOpen = { screen = Screen.Podcast(it) }, onDebug = { screen = Screen.Debug })
-            is Screen.Podcast -> PodcastScreen(core, s.podcast, style)
-            Screen.Debug -> DebugScreen(core, events, style)
+    val error = app.startupError
+    val model = if (error == null) app.library else null
+    model?.let { BackHandler(enabled = it.screen != Screen.Library) { it.screen = Screen.Library } }
+    val screen = model?.screen
+    // Each screen has its own scroll position.
+    key(screen) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .safeDrawingPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
+        ) {
+            when {
+                error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
+                model == null -> {}
+                screen is Screen.Podcast -> PodcastScreen(app.core, screen.podcast, style)
+                screen == Screen.Debug -> DebugScreen(app.core, app.events, style)
+                else -> LibraryScreen(model, style)
+            }
         }
     }
 }

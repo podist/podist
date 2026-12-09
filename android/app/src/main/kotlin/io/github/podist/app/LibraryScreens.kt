@@ -17,7 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,7 +31,6 @@ import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.EpisodeSummary
 import io.github.podist.app.core.PodcastSummary
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -40,62 +39,17 @@ import java.time.format.FormatStyle
 /** Link color until the design pass (M7). */
 private val LINK = Color(0xFF33B5E5)
 
-/** Something the library screen reports after an action. */
-private sealed interface Notice {
-    data object Busy : Notice
-
-    data class Failed(
-        val message: String,
-    ) : Notice
-
-    data class Refreshed(
-        val updated: UInt,
-        val newEpisodes: UInt,
-        val failed: UInt,
-    ) : Notice
-}
-
 /**
  * M3 basic library: subscribe by URL, refresh, and the list of podcasts. The design pass
- * (06, M7) replaces the look; search comes in M4.
+ * (06, M7) replaces the look; search comes in M4. State lives in [LibraryModel].
  */
 @Composable
 fun LibraryScreen(
-    core: App,
+    model: LibraryModel,
     style: TextStyle,
-    onOpen: (PodcastSummary) -> Unit,
-    onDebug: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    var podcasts by remember { mutableStateOf<List<PodcastSummary>?>(null) }
-    var url by remember { mutableStateOf("") }
-    var notice by remember { mutableStateOf<Notice?>(null) }
-
-    suspend fun reload() {
-        podcasts =
-            try {
-                core.podcasts()
-            } catch (e: AppException) {
-                notice = Notice.Failed(e.message.orEmpty())
-                podcasts.orEmpty()
-            }
-    }
-
-    /** Runs a library action, showing that it's busy and any failure. */
-    fun act(action: suspend () -> Notice?) {
-        if (notice == Notice.Busy) return
-        notice = Notice.Busy
-        scope.launch {
-            notice =
-                try {
-                    action()
-                } catch (e: AppException) {
-                    Notice.Failed(e.message.orEmpty())
-                }
-            reload()
-        }
-    }
-    LaunchedEffect(Unit) { reload() }
+    var url by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(Unit) { model.reload() }
 
     val link = style.copy(color = LINK)
     Column {
@@ -118,25 +72,14 @@ fun LibraryScreen(
         )
         Row {
             Action(stringResource(R.string.library_subscribe), link) {
-                if (url.isNotBlank()) {
-                    act {
-                        core.subscribe(url)
-                        url = ""
-                        null
-                    }
-                }
+                if (url.isNotBlank()) model.subscribe(url) { url = "" }
             }
-            Action(stringResource(R.string.library_refresh), link) {
-                act {
-                    val r = core.refreshAll()
-                    Notice.Refreshed(r.updated, r.newEpisodes, r.failed)
-                }
-            }
+            Action(stringResource(R.string.library_refresh), link) { model.refresh() }
         }
-        when (val n = notice) {
+        when (val n = model.notice) {
             null -> {}
             Notice.Busy -> BasicText(stringResource(R.string.library_busy), style = style)
-            is Notice.Failed -> BasicText(n.message, style = style)
+            is Notice.Failed -> BasicText(failureText(n.failure, n.detail), style = style)
             is Notice.Refreshed ->
                 BasicText(
                     stringResource(
@@ -149,16 +92,32 @@ fun LibraryScreen(
                 )
         }
         Spacer(Modifier.height(16.dp))
-        val list = podcasts
+        val list = model.podcasts
         when {
             list == null -> {}
             list.isEmpty() -> BasicText(stringResource(R.string.library_empty), style = style)
-            else -> list.forEach { p -> Action(p.title.ifBlank { p.feedUrl }, link) { onOpen(p) } }
+            else ->
+                list.forEach { p ->
+                    Action(p.title.ifBlank { p.feedUrl }, link) { model.screen = Screen.Podcast(p) }
+                }
         }
         Spacer(Modifier.height(24.dp))
-        Action(stringResource(R.string.library_debug_player), link.copy(fontSize = 15.sp), onDebug)
+        Action(stringResource(R.string.library_debug_player), link.copy(fontSize = 15.sp)) {
+            model.screen = Screen.Debug
+        }
     }
 }
+
+@Composable
+private fun failureText(
+    failure: Failure,
+    detail: String,
+): String =
+    when (failure) {
+        Failure.NETWORK -> stringResource(R.string.error_network)
+        Failure.NOT_A_FEED -> stringResource(R.string.error_not_a_feed)
+        Failure.INTERNAL -> stringResource(R.string.error_internal, detail)
+    }
 
 /** A podcast and its episodes, newest first. Playing them needs streaming or downloads. */
 @Composable
@@ -168,26 +127,27 @@ fun PodcastScreen(
     style: TextStyle,
 ) {
     var episodes by remember { mutableStateOf<List<EpisodeSummary>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<Notice.Failed?>(null) }
     LaunchedEffect(podcast.id) {
         try {
             episodes = core.episodes(podcast.id)
         } catch (e: AppException) {
-            error = e.message
+            error = Notice.Failed(e.failure(), e.message.orEmpty())
         }
     }
     val dim = style.copy(color = Color.Gray, fontSize = 15.sp)
     Column {
         BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = style.copy(fontSize = 28.sp))
         Spacer(Modifier.height(16.dp))
-        error?.let { BasicText(it, style = style) }
+        error?.let { BasicText(failureText(it.failure, it.detail), style = style) }
         val list = episodes
         if (list != null && list.isEmpty()) BasicText(stringResource(R.string.podcast_no_episodes), style = style)
         list?.forEach { e ->
             Column(Modifier.padding(bottom = 12.dp, end = 20.dp)) {
                 BasicText(e.title.ifBlank { stringResource(R.string.podcast_untitled) }, style = style)
                 val details = listOfNotNull(formatDate(e.publishedAt), durationText(e.durationMs))
-                if (details.isNotEmpty()) BasicText(details.joinToString(" · "), style = dim)
+                val separator = stringResource(R.string.list_separator)
+                if (details.isNotEmpty()) BasicText(details.joinToString(separator), style = dim)
             }
         }
     }

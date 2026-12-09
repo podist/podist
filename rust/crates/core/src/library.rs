@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::db::{Db, DbError};
 use crate::feed::{self, FeedError, ParsedFeed};
 use crate::net::{Fetched, Http, NetError, Validators};
-use crate::policy::{EpisodeOrder, effective_order};
+use crate::policy::{EpisodeInfo, EpisodeOrder, effective_order, in_order};
 
 /// `subscription.id`.
 pub type SubscriptionId = i64;
@@ -290,29 +290,45 @@ impl Library {
     /// # Errors
     /// Only if the list of podcasts can't be read.
     pub async fn refresh_all(self: Arc<Self>) -> Result<RefreshReport, LibraryError> {
-        let ids: Vec<SubscriptionId> = self.podcasts()?.into_iter().map(|p| p.id).collect();
+        let podcasts = self.podcasts()?;
         let permits = Arc::new(tokio::sync::Semaphore::new(REFRESH_CONCURRENCY));
+        // Per-host politeness (03): one request at a time to each host.
+        let mut hosts: std::collections::HashMap<String, Arc<tokio::sync::Semaphore>> =
+            std::collections::HashMap::new();
         let mut tasks = tokio::task::JoinSet::new();
-        for id in ids {
+        let mut task_podcast = std::collections::HashMap::new();
+        for p in podcasts {
+            let host = reqwest::Url::parse(&p.feed_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            let host = Arc::clone(
+                hosts
+                    .entry(host)
+                    .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1))),
+            );
             let library = Arc::clone(&self);
             let permits = Arc::clone(&permits);
-            tasks.spawn(async move {
+            let handle = tasks.spawn(async move {
+                // Host first, so a task waiting for its host doesn't hold a global slot.
                 // Never closed, so acquiring only waits.
+                let _host = host.acquire().await;
                 let _permit = permits.acquire().await;
-                (id, library.refresh(id).await)
+                library.refresh(p.id).await
             });
+            task_podcast.insert(handle.id(), p.id);
         }
         let mut report = RefreshReport::default();
-        while let Some(done) = tasks.join_next().await {
+        while let Some(done) = tasks.join_next_with_id().await {
             match done {
                 Ok((_, Ok(Refreshed::NotModified))) => {}
                 Ok((_, Ok(Refreshed::Updated { new_episodes }))) => {
                     report.updated += 1;
                     report.new_episodes += new_episodes;
                 }
-                Ok((id, Err(e))) => report.failed.push((id, e.to_string())),
+                Ok((task, Err(e))) => report.failed.push((task_podcast[&task], e.to_string())),
                 // A refresh panicked: a bug, not a feed problem; report it like a failure.
-                Err(e) => report.failed.push((0, e.to_string())),
+                Err(e) => report.failed.push((task_podcast[&e.id()], e.to_string())),
             }
         }
         report.failed.sort();
@@ -342,30 +358,45 @@ impl Library {
         })
     }
 
-    /// A podcast's episodes, newest first.
+    /// A podcast's episodes in its effective order (03: oldest or newest first).
     ///
     /// # Errors
-    /// If the database fails.
+    /// If the podcast doesn't exist or the database fails.
     pub fn episodes(&self, id: SubscriptionId) -> Result<Vec<EpisodeSummary>, LibraryError> {
-        self.with_db(|db| {
+        let order = self.episode_order(id)?;
+        let rows: Vec<(EpisodeSummary, EpisodeInfo)> = self.with_db(|db| {
             let conn = db.conn();
             let mut stmt = conn.prepare(
-                "SELECT id, guid, title, published_at, duration_ms, enclosure_url
-                 FROM cache.episode WHERE subscription_id = ?1
-                 ORDER BY published_at DESC, id DESC",
+                "SELECT id, guid, title, published_at, duration_ms, enclosure_url, season, number
+                 FROM cache.episode WHERE subscription_id = ?1",
             )?;
             let rows = stmt.query_map([id], |r| {
-                Ok(EpisodeSummary {
+                let summary = EpisodeSummary {
                     id: r.get(0)?,
                     guid: r.get(1)?,
                     title: r.get(2)?,
                     published_at: r.get(3)?,
                     duration_ms: r.get(4)?,
                     enclosure_url: r.get(5)?,
-                })
+                };
+                let info = EpisodeInfo {
+                    id: summary.id,
+                    season: r.get(6)?,
+                    number: r.get(7)?,
+                    published_at: summary.published_at,
+                    played: false,
+                };
+                Ok((summary, info))
             })?;
-            Ok(rows.collect::<Result<_, _>>()?)
-        })
+            Ok::<_, LibraryError>(rows.collect::<Result<_, _>>()?)
+        })?;
+        let infos: Vec<EpisodeInfo> = rows.iter().map(|(_, i)| i.clone()).collect();
+        let mut by_id: std::collections::HashMap<i64, EpisodeSummary> =
+            rows.into_iter().map(|(s, _)| (s.id, s)).collect();
+        Ok(in_order(&infos, order)
+            .into_iter()
+            .filter_map(|i| by_id.remove(&i.id))
+            .collect())
     }
 }
 
@@ -748,6 +779,13 @@ mod tests {
             EpisodeOrder::OldestFirst,
             "feed turned serial"
         );
+        let guids: Vec<String> = lib
+            .episodes(id)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.guid)
+            .collect();
+        assert_eq!(guids, ["a"]);
         lib.set_episode_order(id, Some(EpisodeOrder::NewestFirst))
             .unwrap();
         lib.refresh(id).await.unwrap();
@@ -764,6 +802,29 @@ mod tests {
             lib.set_episode_order(9, None),
             Err(LibraryError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn episodes_follow_the_podcast_order() {
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(
+            &[("c", "C"), ("b", "B"), ("a", "A")],
+            "<itunes:type>serial</itunes:type>",
+        ))])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let guids = |lib: &Library| -> Vec<String> {
+            lib.episodes(id)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.guid)
+                .collect()
+        };
+        assert_eq!(guids(&lib), ["a", "b", "c"], "serial: oldest first");
+        lib.set_episode_order(id, Some(EpisodeOrder::NewestFirst))
+            .unwrap();
+        assert_eq!(guids(&lib), ["c", "b", "a"]);
+        assert!(matches!(lib.episodes(99), Err(LibraryError::NotFound)));
     }
 
     #[tokio::test]

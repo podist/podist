@@ -39,6 +39,11 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val podist = application as PodistCore
+        if (!podist.ready) {
+            // Nothing to play with; the app shows why.
+            stopSelf()
+            return
+        }
         val player = SkipInputs(RustPlayer(this, podist.core, podist.events))
         session =
             MediaLibrarySession

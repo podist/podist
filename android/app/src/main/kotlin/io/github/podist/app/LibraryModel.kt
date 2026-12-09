@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.podist.app
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.github.podist.app.core.App
+import io.github.podist.app.core.AppException
+import io.github.podist.app.core.PodcastSummary
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+/** The app's screens until the pivot UI (06, M7). */
+sealed interface Screen {
+    data object Library : Screen
+
+    data class Podcast(
+        val podcast: PodcastSummary,
+    ) : Screen
+
+    data object Debug : Screen
+}
+
+/** Why a library action failed, shown from string resources. */
+enum class Failure { NETWORK, NOT_A_FEED, INTERNAL }
+
+/** Something the library screen reports after an action. */
+sealed interface Notice {
+    data object Busy : Notice
+
+    /** [detail] is Rust's message, shown only for internal errors (for bug reports). */
+    data class Failed(
+        val failure: Failure,
+        val detail: String,
+    ) : Notice
+
+    data class Refreshed(
+        val updated: UInt,
+        val newEpisodes: UInt,
+        val failed: UInt,
+    ) : Notice
+}
+
+fun AppException.failure(): Failure =
+    when (this) {
+        is AppException.Network -> Failure.NETWORK
+        is AppException.NotAFeed -> Failure.NOT_A_FEED
+        is AppException.Internal -> Failure.INTERNAL
+    }
+
+/**
+ * Library state and navigation, owned by the application: an action keeps running when the
+ * user leaves the screen or rotates the phone (a screen's own scope would cancel it, and
+ * with it the Rust work). Lives on the main thread.
+ */
+class LibraryModel(
+    private val core: App,
+    private val scope: CoroutineScope,
+) {
+    var screen by mutableStateOf<Screen>(Screen.Library)
+    var podcasts by mutableStateOf<List<PodcastSummary>?>(null)
+        private set
+    var notice by mutableStateOf<Notice?>(null)
+        private set
+
+    fun reload() {
+        scope.launch { load() }
+    }
+
+    private suspend fun load() {
+        try {
+            podcasts = core.podcasts()
+        } catch (e: AppException) {
+            notice = Notice.Failed(e.failure(), e.message.orEmpty())
+        }
+    }
+
+    /** Subscribes to [url]; [onDone] runs if it worked (e.g. to clear the field). */
+    fun subscribe(
+        url: String,
+        onDone: () -> Unit,
+    ) = act {
+        core.subscribe(url)
+        onDone()
+        null
+    }
+
+    fun refresh() =
+        act {
+            val r = core.refreshAll()
+            Notice.Refreshed(r.updated, r.newEpisodes, r.failed)
+        }
+
+    /** Runs one action at a time, showing that it's busy and how it ended. */
+    private fun act(action: suspend () -> Notice?) {
+        if (notice == Notice.Busy) return
+        notice = Notice.Busy
+        scope.launch {
+            notice =
+                try {
+                    action()
+                } catch (e: AppException) {
+                    Notice.Failed(e.failure(), e.message.orEmpty())
+                }
+            load()
+        }
+    }
+}

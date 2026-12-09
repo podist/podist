@@ -223,7 +223,7 @@ impl App {
     /// If the library can't be read.
     pub async fn podcasts(&self) -> Result<Vec<PodcastSummary>, AppError> {
         let library = Arc::clone(&self.library);
-        self.run(async move {
+        self.blocking(move || {
             Ok(library
                 .podcasts()?
                 .into_iter()
@@ -237,13 +237,13 @@ impl App {
         .await
     }
 
-    /// A podcast's episodes, newest first.
+    /// A podcast's episodes in its order (oldest or newest first, 03).
     ///
     /// # Errors
     /// If the library can't be read.
     pub async fn episodes(&self, podcast: i64) -> Result<Vec<EpisodeSummary>, AppError> {
         let library = Arc::clone(&self.library);
-        self.run(async move {
+        self.blocking(move || {
             Ok(library
                 .episodes(podcast)?
                 .into_iter()
@@ -295,6 +295,23 @@ impl App {
             library,
             player,
         }))
+    }
+
+    /// Runs blocking `work` (database reads) on the runtime's blocking pool, so it never
+    /// holds up the async workers' network tasks.
+    async fn blocking<T, F>(&self, work: F) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    {
+        let handle = self.handle.clone();
+        self.run(async move {
+            handle
+                .spawn_blocking(work)
+                .await
+                .map_err(|e| AppError::Internal(format!("task failed: {e}")))?
+        })
+        .await
     }
 
     /// Runs `work` on the core runtime and waits for it. If Kotlin cancels the call

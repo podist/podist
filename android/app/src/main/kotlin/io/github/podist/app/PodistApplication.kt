@@ -4,10 +4,12 @@ package io.github.podist.app
 import android.app.Application
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppConfig
+import io.github.podist.app.core.AppException
 import io.github.podist.app.core.NativeInit
 import io.github.podist.app.core.version
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.PodistCore
+import kotlinx.coroutines.MainScope
 
 /** Creates the one Rust [App] for the process (01). */
 class PodistApplication :
@@ -19,17 +21,34 @@ class PodistApplication :
     /** Rust's callbacks: player state and errors, as flows. */
     override val events = PlayerEvents()
 
+    /** Why Rust couldn't start (e.g. an unreadable database), shown instead of the UI. */
+    var startupError: String? = null
+        private set
+
+    override val ready: Boolean
+        get() = startupError == null
+
+    /** Library state and navigation; lives as long as the process (see [LibraryModel]). */
+    lateinit var library: LibraryModel
+        private set
+
     override fun onCreate() {
         super.onCreate()
         NativeInit.init(this)
-        core =
-            App(
-                AppConfig(
-                    userAgent = "podist/${version()} (+https://github.com/podist/podist)",
-                    // Private storage; userdata.db here is what backup will include (M3, 05).
-                    dataDir = filesDir.path,
-                ),
-                events,
-            )
+        try {
+            core =
+                App(
+                    AppConfig(
+                        userAgent = "podist/${version()} (+https://github.com/podist/podist)",
+                        // Private storage; userdata.db here is what backup will include (M3, 05).
+                        dataDir = filesDir.path,
+                    ),
+                    events,
+                )
+            library = LibraryModel(core, MainScope())
+        } catch (e: AppException) {
+            // A crash here would loop on every launch with no message.
+            startupError = e.message.orEmpty()
+        }
     }
 }

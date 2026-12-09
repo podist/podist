@@ -16,6 +16,11 @@
     <string name="library_empty">no podcasts yet: paste a feed URL above</string>
     <string name="library_debug_player">debug player</string>
     <string name="podcast_no_episodes">no episodes</string>
+    <string name="list_separator" translatable="false">" · "</string>
+    <string name="error_network">couldn\'t load it: check the address and your connection</string>
+    <string name="error_not_a_feed">that address isn\'t a podcast feed</string>
+    <string name="error_internal">something went wrong (%1$s)</string>
+    <string name="startup_failed">podist couldn\'t start: %1$s</string>
     <string name="podcast_untitled">untitled episode</string>
     <string name="podcast_minutes">%1$d min</string>
     <string name="podcast_hours_minutes">%1$d h %2$d min</string>
