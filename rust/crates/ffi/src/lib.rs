@@ -823,6 +823,13 @@ mod tests {
         );
         let err = app.download_now(999).await.unwrap_err();
         assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+        let err = AppError::from(LibraryError::Download(
+            podist_core::download::DownloadError::Short { got: 1, want: 2 },
+        ));
+        assert!(
+            matches!(&err, AppError::Network(m) if m.contains("ended early")),
+            "{err:?}"
+        );
     }
 
     #[test]

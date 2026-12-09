@@ -310,6 +310,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_body_shorter_than_its_total_is_an_early_end() {
+        // A well-formed 206 for bytes 5-10, but the file is said to be 20 bytes long.
+        let (url, _s) = serve_seq(vec![response(
+            "206 Partial Content",
+            "Content-Range: bytes 5-10/20\r\n",
+            " world",
+        )])
+        .await;
+        let part = part_path("short-total.part");
+        std::fs::write(&part, b"hello").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: Some(20),
+        };
+        let err = fetch(&http(), &url, &part, &known, |_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DownloadError::Short { got: 11, want: 20 }),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "download ended early (11 of 20 bytes)");
+    }
+
+    #[tokio::test]
     async fn weak_etags_fall_back_to_last_modified() {
         let (url, _s) = serve_seq(vec![
             response(

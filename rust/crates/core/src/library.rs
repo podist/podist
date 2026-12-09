@@ -1066,6 +1066,17 @@ mod tests {
         // Already there: no request.
         assert_eq!(lib.download(episode).await.unwrap(), file);
         assert_eq!(server.await.unwrap().len(), 2);
+        for (stored, state) in [
+            ("queued", DownloadState::Queued),
+            ("partial", DownloadState::Partial),
+        ] {
+            lib.with_db(|db| {
+                db.conn()
+                    .execute("UPDATE cache.episode SET download_state = ?1", [stored])
+                    .unwrap();
+            });
+            assert_eq!(lib.episodes(id).unwrap()[0].download, state);
+        }
         assert!(matches!(
             lib.download(999).await,
             Err(LibraryError::NotFound)
@@ -1136,6 +1147,26 @@ mod tests {
             "kept for a resume"
         );
         assert_eq!(etag.as_deref(), Some("\"a1\""));
+    }
+
+    #[tokio::test]
+    async fn a_complete_download_whose_file_is_gone_downloads_again() {
+        let (url, server) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                response("200 OK", "", "FIRST"),
+                response("200 OK", "", "AGAIN"),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        let file = lib.download(episode).await.unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let again = lib.download(episode).await.unwrap();
+        assert_eq!(std::fs::read(again).unwrap(), b"AGAIN");
+        assert_eq!(server.await.unwrap().len(), 3);
     }
 
     #[test]
