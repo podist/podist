@@ -426,6 +426,7 @@ impl<T> Drop for AbortOnDrop<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use player::Opener;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -1032,6 +1033,122 @@ mod tests {
             s.item_id == Some(2)
                 && s.state == PlaybackState::Playing
                 && s.position_ms.is_some_and(|ms| ms >= 250)
+        });
+    }
+
+    /// Audio bytes that fail after the first `ok` bytes (a dropped stream).
+    struct FailsAfter {
+        bytes: std::io::Cursor<Vec<u8>>,
+        ok: u64,
+    }
+
+    impl std::io::Read for FailsAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.bytes.position() >= self.ok {
+                return Err(std::io::Error::other("connection lost"));
+            }
+            let room = usize::try_from(self.ok - self.bytes.position()).unwrap_or(usize::MAX);
+            let n = buf.len().min(room);
+            std::io::Read::read(&mut self.bytes, &mut buf[..n])
+        }
+    }
+
+    impl std::io::Seek for FailsAfter {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            std::io::Seek::seek(&mut self.bytes, to)
+        }
+    }
+
+    impl podist_core::stream::MediaSource for FailsAfter {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+        fn byte_len(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    fn open_with(
+        open: impl FnOnce() -> Result<Box<dyn Decoder>, String> + Send + 'static,
+    ) -> Opener {
+        Box::new(open)
+    }
+
+    #[test]
+    fn opener_and_mid_stream_failures_are_reported() {
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        app.player.load_with(
+            5,
+            0,
+            Cancel::default(),
+            open_with(|| Err("no such file".into())),
+        );
+        wait_until("the opener's error", || {
+            events
+                .errors
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, m)| *id == Some(5) && m == "no such file")
+        });
+        // Plays, then the source fails: the engine's failure reaches Kotlin.
+        let audio = std::fs::read(fixture("tone_44k_stereo.flac")).unwrap();
+        let ok = (audio.len() / 2) as u64;
+        app.player.load_with(
+            6,
+            0,
+            Cancel::default(),
+            open_with(move || {
+                let source = FailsAfter {
+                    bytes: std::io::Cursor::new(audio),
+                    ok,
+                };
+                SymphoniaDecoder::open(Box::new(source))
+                    .map(|d| Box::new(d) as Box<dyn Decoder>)
+                    .map_err(|e| e.to_string())
+            }),
+        );
+        app.play();
+        wait_until("the mid-stream failure", || {
+            events
+                .errors
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, _)| *id == Some(6))
+        });
+    }
+
+    #[test]
+    fn a_second_load_while_opening_keeps_play() {
+        let app = app();
+        let (_hold, wait) = std::sync::mpsc::channel::<()>();
+        app.player.load_with(
+            8,
+            0,
+            Cancel::default(),
+            open_with(move || {
+                let _ = wait.recv(); // never answered: superseded below
+                Err("superseded".into())
+            }),
+        );
+        app.play();
+        let wav = fixture("tone_48k_mono.wav");
+        app.player.load_with(
+            9,
+            0,
+            Cancel::default(),
+            open_with(move || {
+                let file = std::fs::File::open(wav).map_err(|e| e.to_string())?;
+                SymphoniaDecoder::open(Box::new(file))
+                    .map(|d| Box::new(d) as Box<dyn Decoder>)
+                    .map_err(|e| e.to_string())
+            }),
+        );
+        wait_until("the second item plays without another play", || {
+            let s = app.player_state();
+            s.item_id == Some(9) && s.state == PlaybackState::Playing
         });
     }
 

@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use symphonia_core::io::MediaSource;
+/// What decoders read from; [`crate::library::Library::source`] returns one.
+pub use symphonia_core::io::MediaSource;
 
 /// How a download ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
