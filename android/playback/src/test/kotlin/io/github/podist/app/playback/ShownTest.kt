@@ -50,5 +50,10 @@ class ShownTest {
         assertEquals(42uL, itemIdOf("42"))
         assertNull(itemIdOf("root"))
         assertNull(itemIdOf("-1"))
+        assertEquals(7uL, itemIdOf("episode:7"))
+        assertEquals(7L, episodeOf("episode:7"))
+        assertNull(episodeOf("7"))
+        assertNull(episodeOf("episode:-3"))
+        assertNull(episodeOf("episode:x"))
     }
 }

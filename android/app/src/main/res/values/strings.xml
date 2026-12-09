@@ -22,6 +22,10 @@
     <string name="error_internal">something went wrong (%1$s)</string>
     <string name="startup_failed">podist couldn\'t start: %1$s</string>
     <string name="podcast_untitled">untitled episode</string>
+    <string name="episode_playing">playing · %1$s</string>
+    <string name="episode_paused">paused · %1$s</string>
+    <string name="episode_loading">loading…</string>
+    <string name="episode_finished">finished</string>
     <string name="episode_download">download</string>
     <string name="episode_download_resume">resume download</string>
     <string name="episode_downloading">downloading…</string>

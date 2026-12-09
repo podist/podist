@@ -19,6 +19,7 @@ use audio_engine::decode::{Decoder, SymphoniaDecoder};
 use audio_engine::engine::{Engine, EngineConfig, EngineEvent, State, Status};
 use audio_engine::pipeline::{Item, clamp_speed};
 use audio_engine::sink::Sink;
+use podist_core::stream::Cancel;
 
 /// Fixed skip steps until smart skip (M8, 10): back 15 s, forward 30 s.
 pub const BACK_MS: i64 = 15_000;
@@ -100,12 +101,32 @@ pub trait AppEvents: Send + Sync {
 
 pub type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send>;
 
+/// Opens an item's decoder; may wait (a stream's first bytes), so it runs on its own thread.
+pub type Opener = Box<dyn FnOnce() -> Result<Box<dyn Decoder>, String> + Send>;
+
+/// Command number for the control thread's own messages: they answer no caller.
+const INTERNAL: u64 = 0;
+
 enum Command {
     LoadFile {
         path: String,
         item_id: u64,
         start_ms: u64,
     },
+    /// Load what `open` opens; `cancel` stops its source's waits.
+    LoadWith {
+        item_id: u64,
+        start_ms: u64,
+        open: Opener,
+        cancel: Cancel,
+    },
+    /// An opener finished (from its thread).
+    Opened {
+        token: u64,
+        result: Result<Box<dyn Decoder>, String>,
+    },
+    /// `Player` was dropped. (Openers hold senders too, so the queue alone never closes.)
+    Shutdown,
     Play,
     Pause,
     SeekTo(u64),
@@ -129,6 +150,11 @@ impl Player {
         let (commands, rx) = mpsc::channel();
         let state = Arc::new(Mutex::new(PlayerState::IDLE));
         let control = Control {
+            commands: commands.clone(),
+            next_token: 0,
+            pending: None,
+            current_cancel: None,
+            muted: None,
             engine: None,
             make_sink,
             durations: HashMap::new(),
@@ -145,6 +171,18 @@ impl Player {
         Ok(Self {
             commands: Mutex::new((0, commands)),
             state,
+        })
+    }
+
+    /// Loads the item `open` opens, at `start_ms`, replacing whatever was loaded (like
+    /// [`Player::load_file`]). `open` runs on its own thread, so a stream waiting for its
+    /// first bytes never holds up the other controls; a newer load cancels it.
+    pub fn load_with(&self, item_id: u64, start_ms: u64, cancel: Cancel, open: Opener) -> u64 {
+        self.send(Command::LoadWith {
+            item_id,
+            start_ms,
+            open,
+            cancel,
         })
     }
 
@@ -199,6 +237,13 @@ impl Player {
     }
 }
 
+impl Drop for Player {
+    fn drop(&mut self) {
+        let guard = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = guard.1.send((INTERNAL, Command::Shutdown));
+    }
+}
+
 /// Calls into Kotlin. UniFFI turns an exception thrown by a callback without a `Result` into
 /// a panic; caught here so a bug in a listener can't kill the player thread (and with it
 /// every control).
@@ -210,8 +255,24 @@ fn tick(active: bool) -> Duration {
     if active { TICK_ACTIVE } else { TICK_IDLE }
 }
 
+/// A load waiting for its opener.
+struct Pending {
+    token: u64,
+    item_id: u64,
+    start_ms: u64,
+    cancel: Cancel,
+}
+
 /// The control thread's state.
 struct Control {
+    /// For openers to send their result back.
+    commands: Sender<(u64, Command)>,
+    next_token: u64,
+    pending: Option<Pending>,
+    /// Stops the playing item's source waits when it's replaced.
+    current_cancel: Option<Cancel>,
+    /// An item whose source was cancelled: its failure is expected, not reported.
+    muted: Option<u64>,
     engine: Option<Engine>,
     make_sink: SinkFactory,
     /// Durations of the items heard (the current one and, briefly, the one before).
@@ -233,9 +294,16 @@ impl Control {
         loop {
             let wait = next_tick.saturating_duration_since(Instant::now());
             match rx.recv_timeout(wait) {
+                Ok((_, Command::Shutdown)) | Err(RecvTimeoutError::Disconnected) => {
+                    // The engine stops here, off the caller's thread; waiting sources end.
+                    self.replace_current();
+                    return;
+                }
                 Ok((number, command)) => {
                     self.handle(command);
-                    self.last_command = number;
+                    if number != INTERNAL {
+                        self.last_command = number;
+                    }
                     // Every call gets an answer at once (e.g. Playing right after play), and
                     // the tick rate follows the new state.
                     let active = self.publish(true);
@@ -245,8 +313,6 @@ impl Control {
                     let active = self.publish(false);
                     next_tick = Instant::now() + tick(active);
                 }
-                // `Player` dropped: the engine stops here, off the caller's thread.
-                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
@@ -277,7 +343,18 @@ impl Control {
                 path,
                 item_id,
                 start_ms,
-            } => self.load_file(&path, item_id, start_ms),
+            } => {
+                self.replace_current();
+                self.load_file(&path, item_id, start_ms);
+            }
+            Command::LoadWith {
+                item_id,
+                start_ms,
+                open,
+                cancel,
+            } => self.load_with(item_id, start_ms, open, cancel),
+            Command::Opened { token, result } => self.opened(token, result),
+            Command::Shutdown => {}
             Command::Play => {
                 if let Some(e) = self.engine(None) {
                     e.play();
@@ -306,6 +383,62 @@ impl Control {
         }
     }
 
+    /// A new load replaces the playing item and any load still opening: their sources stop
+    /// waiting (a stalled stream would otherwise keep the decode thread from the new item).
+    fn replace_current(&mut self) {
+        if let Some(p) = self.pending.take() {
+            p.cancel.cancel();
+        }
+        if let Some(c) = self.current_cancel.take() {
+            c.cancel();
+            self.muted = self
+                .engine
+                .as_mut()
+                .and_then(|e| e.update().position)
+                .map(|p| p.source);
+        }
+    }
+
+    fn load_with(&mut self, item_id: u64, start_ms: u64, open: Opener, cancel: Cancel) {
+        self.replace_current();
+        self.next_token += 1;
+        let token = self.next_token;
+        self.pending = Some(Pending {
+            token,
+            item_id,
+            start_ms,
+            cancel,
+        });
+        let commands = self.commands.clone();
+        let spawned = thread::Builder::new()
+            .name("podist-open".into())
+            .spawn(move || {
+                let result = open();
+                let _ = commands.send((INTERNAL, Command::Opened { token, result }));
+            });
+        if let Err(e) = spawned {
+            self.pending = None;
+            notify(|| {
+                self.events
+                    .playback_error(Some(item_id), format!("can't open: {e}"));
+            });
+        }
+    }
+
+    /// An opener's result: loaded if it's still the load wanted, dropped otherwise.
+    fn opened(&mut self, token: u64, result: Result<Box<dyn Decoder>, String>) {
+        let Some(p) = self.pending.take_if(|p| p.token == token) else {
+            return;
+        };
+        match result {
+            Err(message) => notify(|| self.events.playback_error(Some(p.item_id), message)),
+            Ok(decoder) => {
+                self.current_cancel = Some(p.cancel);
+                self.load_decoder(p.item_id, decoder, p.start_ms);
+            }
+        }
+    }
+
     fn load_file(&mut self, path: &str, item_id: u64, start_ms: u64) {
         let decoder = match File::open(path) {
             Err(e) => Err(format!("{path}: {e}")),
@@ -317,6 +450,10 @@ impl Control {
                 return notify(|| self.events.playback_error(Some(item_id), message));
             }
         };
+        self.load_decoder(item_id, decoder, start_ms);
+    }
+
+    fn load_decoder(&mut self, item_id: u64, decoder: Box<dyn Decoder>, start_ms: u64) {
         self.loaded = Some((item_id, decoder.duration_ms()));
         if let Some(e) = self.engine(Some(item_id)) {
             e.load(Item {
@@ -363,6 +500,7 @@ impl Control {
         for event in e.take_events() {
             match event {
                 EngineEvent::Started(id) => {
+                    self.muted = None;
                     if let Some((loaded, duration)) = self.loaded.filter(|&(l, _)| l == id) {
                         self.loaded = None;
                         self.durations.clear();
@@ -372,7 +510,9 @@ impl Control {
                     }
                 }
                 EngineEvent::Failed { id, error } => {
-                    notify(|| self.events.playback_error(Some(id), error));
+                    if self.muted.take_if(|&mut m| m == id).is_none() {
+                        notify(|| self.events.playback_error(Some(id), error));
+                    }
                 }
                 EngineEvent::Ended(_) => {}
             }

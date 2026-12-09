@@ -150,9 +150,10 @@ class PlaybackService : MediaLibraryService() {
             Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
 
         /**
-         * Media3 strips a controller's item URIs. Until the library resolves ids (M3), the
-         * debug player sends a file URI in the request metadata; only files in the app's
-         * external files dir are accepted, so another app can't make us open other paths.
+         * Media3 strips a controller's item URIs. Library episodes are `episode:<id>` and
+         * resolved by Rust. The debug player sends a file URI in the request metadata; only
+         * files in the app's external files dir are accepted, so another app can't make us
+         * open other paths.
          */
         override fun onAddMediaItems(
             mediaSession: MediaSession,
@@ -161,6 +162,8 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<List<MediaItem>> =
             Futures.immediateFuture(
                 mediaItems.map { item ->
+                    // Episodes need no URI: Rust finds their file or stream by id.
+                    if (episodeOf(item.mediaId) != null) return@map item
                     val uri = item.requestMetadata.mediaUri?.takeIf(::allowed)
                     item.buildUpon().setUri(uri).build()
                 },
