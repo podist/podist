@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::db::{Db, DbError};
 use crate::feed::{self, FeedError, ParsedFeed};
 use crate::net::{Fetched, Http, NetError, Validators};
+use crate::policy::{EpisodeOrder, effective_order};
 
 /// `subscription.id`.
 pub type SubscriptionId = i64;
@@ -219,6 +220,56 @@ impl Library {
                 })
             }
         }
+    }
+
+    /// The podcast's episode order: the user's choice, else the feed's `itunes:type` (03).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn episode_order(&self, id: SubscriptionId) -> Result<EpisodeOrder, LibraryError> {
+        let (chosen, itunes_type) = self
+            .with_db(|db| {
+                db.conn()
+                    .query_row(
+                        "SELECT s.episode_order, f.itunes_type
+                         FROM subscription s LEFT JOIN cache.feed f ON f.subscription_id = s.id
+                         WHERE s.id = ?1",
+                        [id],
+                        |r| {
+                            Ok((
+                                r.get::<_, Option<String>>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                            ))
+                        },
+                    )
+                    .optional()
+            })?
+            .ok_or(LibraryError::NotFound)?;
+        Ok(effective_order(
+            chosen.as_deref().and_then(EpisodeOrder::from_stored),
+            itunes_type.as_deref(),
+        ))
+    }
+
+    /// Sets the podcast's order, or `None` to follow the feed again. Refresh never changes it.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn set_episode_order(
+        &self,
+        id: SubscriptionId,
+        order: Option<EpisodeOrder>,
+    ) -> Result<(), LibraryError> {
+        let changed = self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE subscription SET episode_order = ?2 WHERE id = ?1",
+                params![id, order.map(EpisodeOrder::as_str)],
+            )
+        })?;
+        if changed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        Ok(())
     }
 
     /// All subscriptions, by title.
@@ -605,6 +656,45 @@ mod tests {
         .await;
         lib.subscribe(&format!("{url2}/b")).await.unwrap();
         assert_eq!(lib.podcasts().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn order_follows_the_feed_until_the_user_picks_one() {
+        let serial = "<itunes:type>serial</itunes:type>";
+        let (url, _s) = serve_seq(vec![
+            ok(&feed_xml(&[("a", "A")], "")),
+            ok(&feed_xml(&[("a", "A")], serial)),
+            ok(&feed_xml(&[("a", "A")], "")),
+        ])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        assert_eq!(lib.episode_order(id).unwrap(), EpisodeOrder::NewestFirst);
+        lib.refresh(id).await.unwrap();
+        assert_eq!(
+            lib.episode_order(id).unwrap(),
+            EpisodeOrder::OldestFirst,
+            "feed turned serial"
+        );
+        lib.set_episode_order(id, Some(EpisodeOrder::NewestFirst))
+            .unwrap();
+        lib.refresh(id).await.unwrap();
+        assert_eq!(
+            lib.episode_order(id).unwrap(),
+            EpisodeOrder::NewestFirst,
+            "survives refresh"
+        );
+        lib.set_episode_order(id, None).unwrap();
+        assert_eq!(
+            lib.episode_order(id).unwrap(),
+            EpisodeOrder::NewestFirst,
+            "the feed's again"
+        );
+        assert!(matches!(lib.episode_order(9), Err(LibraryError::NotFound)));
+        assert!(matches!(
+            lib.set_episode_order(9, None),
+            Err(LibraryError::NotFound)
+        ));
     }
 
     #[tokio::test]
