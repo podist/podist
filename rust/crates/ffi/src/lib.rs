@@ -6,10 +6,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use audio_engine::decode::{Decoder, SymphoniaDecoder};
 use audio_engine::sink::Sink;
 use podist_core::db::Db;
 use podist_core::library::{self, Library, LibraryError};
 use podist_core::net::{Http, NetError};
+use podist_core::stream::Cancel;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
 
@@ -191,6 +193,33 @@ impl App {
     /// call, it returns at once; failures arrive as `AppEvents::playback_error`.
     pub fn load_file(&self, path: String, item_id: u64, start_ms: u64) -> u64 {
         self.player.load_file(path, item_id, start_ms)
+    }
+
+    /// Loads a library episode at `start_ms` (like `load_file`): its file if downloaded,
+    /// else streamed from its `.part` while its download runs (02, D23). Opening may wait
+    /// for the first bytes, off every caller's thread; errors arrive as `playback_error`.
+    pub fn load_episode(&self, episode: i64, start_ms: u64) -> u64 {
+        let library = Arc::clone(&self.library);
+        let handle = self.handle.clone();
+        let cancel = Cancel::default();
+        let source_cancel = cancel.clone();
+        let item = u64::try_from(episode).unwrap_or_default();
+        self.player.load_with(
+            item,
+            start_ms,
+            cancel,
+            Box::new(move || {
+                // Starts the download, or joins the one running (one writer per episode).
+                let downloader = Arc::clone(&library);
+                handle.spawn(async move { downloader.download_for_playback(episode).await });
+                let source = library
+                    .source(episode, source_cancel)
+                    .map_err(|e| e.to_string())?;
+                SymphoniaDecoder::open(source)
+                    .map(|d| Box::new(d) as Box<dyn Decoder>)
+                    .map_err(|e| e.to_string())
+            }),
+        )
     }
 
     pub fn play(&self) -> u64 {
@@ -397,6 +426,7 @@ impl<T> Drop for AbortOnDrop<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use player::Opener;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -865,6 +895,261 @@ mod tests {
                 DownloadState::Failed
             ]
         );
+    }
+
+    /// Serves raw responses (binary bodies allowed), one per connection. `None` stalls:
+    /// headers for a long body, a little of it, then the connection hangs open.
+    async fn serve_raw(responses: impl FnOnce(&str) -> Vec<Option<Vec<u8>>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let responses = responses(&base);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            for response in responses {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await.unwrap();
+                if let Some(bytes) = response {
+                    sock.write_all(&bytes).await.unwrap();
+                } else {
+                    let stall = b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nfLaC";
+                    sock.write_all(stall).await.unwrap();
+                    held.push(sock);
+                }
+            }
+            // Keep stalled connections open until the test ends.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(held);
+        });
+        base
+    }
+
+    fn feed_bytes(base: &str) -> Vec<u8> {
+        let body = format!(
+            "<rss version=\"2.0\"><channel><title>S</title><item><guid>a</guid>\
+             <enclosure url=\"{base}/a.flac\" type=\"audio/flac\"/></item></channel></rss>"
+        );
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    // Multi-threaded: the scripted server must keep serving while the test waits.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_an_episode_while_it_downloads() {
+        let audio = std::fs::read(fixture("tone_44k_stereo.flac")).unwrap();
+        let base = serve_raw(move |base| {
+            let mut file = format!(
+                "HTTP/1.1 200 OK\r\nETag: \"t1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                audio.len()
+            )
+            .into_bytes();
+            file.extend_from_slice(&audio);
+            vec![Some(feed_bytes(base)), Some(file)]
+        })
+        .await;
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        app.load_episode(episode, 0);
+        app.play();
+        let item = u64::try_from(episode).unwrap();
+        wait_until("streaming", || {
+            let s = app.player_state();
+            s.item_id == Some(item) && s.position_ms.is_some_and(|ms| ms > 200)
+        });
+        assert_eq!(app.player_state().duration_ms, Some(1000));
+        let mut downloaded = false;
+        for _ in 0..500 {
+            if app.episodes(id).await.unwrap()[0].download == DownloadState::Complete {
+                downloaded = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(downloaded, "the stream became a download");
+    }
+
+    // Multi-threaded: the scripted server must keep serving while the test waits.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_stream_does_not_block_the_next_item() {
+        let base = serve_raw(|base| vec![Some(feed_bytes(base)), None]).await;
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        app.load_episode(episode, 0);
+        app.play();
+        std::thread::sleep(Duration::from_millis(300)); // opening waits on the stalled body
+        app.load_file(fixture("tone_48k_mono.wav"), 77, 0);
+        wait_until("the file plays", || {
+            let s = app.player_state();
+            s.item_id == Some(77) && s.position_ms.is_some_and(|ms| ms > 100)
+        });
+        assert!(
+            events.errors.lock().unwrap().is_empty(),
+            "the abandoned stream's failure is expected, not reported: {:?}",
+            events.errors.lock().unwrap()
+        );
+    }
+
+    #[test]
+    fn controls_while_an_item_opens_are_for_it() {
+        let app = app();
+        app.load_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.play();
+        wait_until("the first item plays", || {
+            let s = app.player_state();
+            s.item_id == Some(1) && s.position_ms.is_some_and(|ms| ms > 100)
+        });
+        // An item that takes a while to open (a stream waiting for its first bytes).
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wav = fixture("tone_48k_mono.wav");
+        app.player.load_with(
+            2,
+            0,
+            Cancel::default(),
+            Box::new(move || {
+                wait.recv().map_err(|e| e.to_string())?;
+                let file = std::fs::File::open(wav).map_err(|e| e.to_string())?;
+                SymphoniaDecoder::open(Box::new(file))
+                    .map(|d| Box::new(d) as Box<dyn Decoder>)
+                    .map_err(|e| e.to_string())
+            }),
+        );
+        wait_until("the old item goes quiet", || {
+            app.player_state().state == PlaybackState::Paused
+        });
+        // A seek now is for the new item; play stays wanted.
+        app.seek_to(250);
+        app.skip_input(SkipDirection::Back); // 250 ms − 15 s saturates at 0
+        app.seek_to(250);
+        go.send(()).unwrap();
+        wait_until("the new item plays from the seek", || {
+            let s = app.player_state();
+            s.item_id == Some(2)
+                && s.state == PlaybackState::Playing
+                && s.position_ms.is_some_and(|ms| ms >= 250)
+        });
+    }
+
+    /// Audio bytes that fail after the first `ok` bytes (a dropped stream).
+    struct FailsAfter {
+        bytes: std::io::Cursor<Vec<u8>>,
+        ok: u64,
+    }
+
+    impl std::io::Read for FailsAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.bytes.position() >= self.ok {
+                return Err(std::io::Error::other("connection lost"));
+            }
+            let room = usize::try_from(self.ok - self.bytes.position()).unwrap_or(usize::MAX);
+            let n = buf.len().min(room);
+            std::io::Read::read(&mut self.bytes, &mut buf[..n])
+        }
+    }
+
+    impl std::io::Seek for FailsAfter {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            std::io::Seek::seek(&mut self.bytes, to)
+        }
+    }
+
+    impl podist_core::stream::MediaSource for FailsAfter {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+        fn byte_len(&self) -> Option<u64> {
+            None
+        }
+    }
+
+    fn open_with(
+        open: impl FnOnce() -> Result<Box<dyn Decoder>, String> + Send + 'static,
+    ) -> Opener {
+        Box::new(open)
+    }
+
+    #[test]
+    fn opener_and_mid_stream_failures_are_reported() {
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        app.player.load_with(
+            5,
+            0,
+            Cancel::default(),
+            open_with(|| Err("no such file".into())),
+        );
+        wait_until("the opener's error", || {
+            events
+                .errors
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, m)| *id == Some(5) && m == "no such file")
+        });
+        // Plays, then the source fails: the engine's failure reaches Kotlin.
+        let audio = std::fs::read(fixture("tone_44k_stereo.flac")).unwrap();
+        let ok = (audio.len() / 2) as u64;
+        app.player.load_with(
+            6,
+            0,
+            Cancel::default(),
+            open_with(move || {
+                let source = FailsAfter {
+                    bytes: std::io::Cursor::new(audio),
+                    ok,
+                };
+                SymphoniaDecoder::open(Box::new(source))
+                    .map(|d| Box::new(d) as Box<dyn Decoder>)
+                    .map_err(|e| e.to_string())
+            }),
+        );
+        app.play();
+        wait_until("the mid-stream failure", || {
+            events
+                .errors
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, _)| *id == Some(6))
+        });
+    }
+
+    #[test]
+    fn a_second_load_while_opening_keeps_play() {
+        let app = app();
+        let (_hold, wait) = std::sync::mpsc::channel::<()>();
+        app.player.load_with(
+            8,
+            0,
+            Cancel::default(),
+            open_with(move || {
+                let _ = wait.recv(); // never answered: superseded below
+                Err("superseded".into())
+            }),
+        );
+        app.play();
+        let wav = fixture("tone_48k_mono.wav");
+        app.player.load_with(
+            9,
+            0,
+            Cancel::default(),
+            open_with(move || {
+                let file = std::fs::File::open(wav).map_err(|e| e.to_string())?;
+                SymphoniaDecoder::open(Box::new(file))
+                    .map(|d| Box::new(d) as Box<dyn Decoder>)
+                    .map_err(|e| e.to_string())
+            }),
+        );
+        wait_until("the second item plays without another play", || {
+            let s = app.player_state();
+            s.item_id == Some(9) && s.state == PlaybackState::Playing
+        });
     }
 
     #[tokio::test]

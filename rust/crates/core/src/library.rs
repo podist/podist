@@ -13,6 +13,7 @@ use crate::download::{self, DownloadError, PartInfo};
 use crate::feed::{self, FeedError, ParsedFeed};
 use crate::net::{Fetched, Http, NetError, Validators};
 use crate::policy::{EpisodeInfo, EpisodeOrder, effective_order, in_order};
+use crate::stream::{Cancel, End, Frontier, PartFileSource};
 
 /// `subscription.id`.
 pub type SubscriptionId = i64;
@@ -124,6 +125,8 @@ pub struct Library {
     download_slots: tokio::sync::Semaphore,
     /// A lock per episode being downloaded (or done; they're small and few).
     downloading: Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    /// Each download's progress, for streaming readers (D23).
+    frontiers: Mutex<std::collections::HashMap<i64, Arc<Frontier>>>,
 }
 
 fn now() -> i64 {
@@ -142,6 +145,7 @@ impl Library {
             downloads,
             download_slots: tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY),
             downloading: Mutex::new(std::collections::HashMap::new()),
+            frontiers: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -154,6 +158,34 @@ impl Library {
     /// [`LibraryError`] if the episode doesn't exist, the download fails, or the database
     /// fails.
     pub async fn download(&self, episode: i64) -> Result<PathBuf, LibraryError> {
+        self.download_with(episode, false).await
+    }
+
+    /// [`Library::download`] for an episode being played: it starts at once, outside the
+    /// two-download limit (02: playback's download has top priority).
+    ///
+    /// # Errors
+    /// As [`Library::download`].
+    pub async fn download_for_playback(&self, episode: i64) -> Result<PathBuf, LibraryError> {
+        self.download_with(episode, true).await
+    }
+
+    async fn download_with(&self, episode: i64, priority: bool) -> Result<PathBuf, LibraryError> {
+        let frontier = self.frontier(episode);
+        let result = self.download_inner(episode, priority, &frontier).await;
+        if let Err(e) = &result {
+            // Every failure ends the stream, also the early ones (no file, no database).
+            frontier.finish(End::Failed(e.to_string()));
+        }
+        result
+    }
+
+    async fn download_inner(
+        &self,
+        episode: i64,
+        priority: bool,
+        frontier: &Frontier,
+    ) -> Result<PathBuf, LibraryError> {
         // One writer per `.part` (D23): a second call for the episode waits here, then
         // sees what the first did.
         let lock = Arc::clone(
@@ -164,37 +196,18 @@ impl Library {
                 .or_default(),
         );
         let _writer = lock.lock().await;
-        let (url, state, path, mut known) = self
-            .with_db(|db| {
-                db.conn()
-                    .query_row(
-                        "SELECT enclosure_url, download_state, file_path, file_etag, file_bytes
-                         FROM cache.episode WHERE id = ?1",
-                        [episode],
-                        |r| {
-                            Ok((
-                                r.get::<_, String>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, Option<String>>(2)?,
-                                PartInfo {
-                                    validator: r.get(3)?,
-                                    total: r
-                                        .get::<_, Option<i64>>(4)?
-                                        .and_then(|n| u64::try_from(n).ok()),
-                                },
-                            ))
-                        },
-                    )
-                    .optional()
-            })?
-            .ok_or(LibraryError::NotFound)?;
+        let (url, state, path, mut known) = self.download_row(episode)?;
         if let (true, Some(p)) = (state == "complete", path.as_deref())
             && Path::new(p).exists()
         {
             return Ok(PathBuf::from(p));
         }
         // Never closed, so acquiring only waits.
-        let _slot = self.download_slots.acquire().await;
+        let _slot = if priority {
+            None
+        } else {
+            Some(self.download_slots.acquire().await)
+        };
         tokio::fs::create_dir_all(&self.downloads)
             .await
             .map_err(DownloadError::from)?;
@@ -203,17 +216,28 @@ impl Library {
             known = PartInfo::default();
         }
         self.set_download(episode, "partial", Some(&part), &known)?;
+        frontier.begin();
+        frontier.set_total(known.total);
+        let finish = |end: End| frontier.finish(end);
         let mut attempt = 0;
         let bytes = loop {
             let mut started = None;
-            let result = download::fetch(&self.http, &url, &part, &known, |info| {
-                // Stored before any byte is written, so a resume after a crash is checked
-                // against the response that began the file; if it can't be, stop.
-                self.set_download(episode, "partial", Some(&part), info)
-                    .map_err(|e| DownloadError::Record(e.to_string()))?;
-                started = Some(info.clone());
-                Ok(())
-            })
+            let result = download::fetch(
+                &self.http,
+                &url,
+                &part,
+                &known,
+                |info| {
+                    // Stored before any byte is written, so a resume after a crash is checked
+                    // against the response that began the file; if it can't be, stop.
+                    self.set_download(episode, "partial", Some(&part), info)
+                        .map_err(|e| DownloadError::Record(e.to_string()))?;
+                    frontier.restart(info.total);
+                    started = Some(info.clone());
+                    Ok(())
+                },
+                |written| frontier.progress(written),
+            )
             .await;
             if let Some(info) = started {
                 known = info;
@@ -235,6 +259,8 @@ impl Library {
             .join(format!("{episode}.{}", extension(&url)));
         if let Err(e) = tokio::fs::rename(&part, &file).await {
             // The `.part` stays, whole: the next call completes it without a request.
+            // Readers that opened it can finish it.
+            finish(End::Complete);
             self.set_download(episode, "failed", Some(&part), &known)?;
             return Err(DownloadError::from(e).into());
         }
@@ -250,12 +276,105 @@ impl Library {
                 ],
             )
         });
+        // Readers that opened the `.part` keep reading it (renaming doesn't close files).
+        finish(End::Complete);
         if let Err(e) = recorded {
             // Put the file back where the database says it is, so it isn't fetched again.
             let _ = tokio::fs::rename(&file, &part).await;
             return Err(e.into());
         }
         Ok(file)
+    }
+
+    /// The download progress of `episode`, shared with readers.
+    #[must_use]
+    pub fn frontier(&self, episode: i64) -> Arc<Frontier> {
+        Arc::clone(
+            self.frontiers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(episode)
+                .or_default(),
+        )
+    }
+
+    /// Something to decode `episode` from: its file when downloaded, else a reader behind
+    /// its download (which the caller starts with [`Library::download`]; D23). `cancel`
+    /// stops the reader's waits.
+    ///
+    /// # Errors
+    /// If the episode doesn't exist, its file can't be opened, or the database fails.
+    pub fn source(
+        &self,
+        episode: i64,
+        cancel: Cancel,
+    ) -> Result<Box<dyn symphonia_core::io::MediaSource>, LibraryError> {
+        let (url, state, path) = self
+            .with_db(|db| {
+                db.conn()
+                    .query_row(
+                        "SELECT enclosure_url, download_state, file_path FROM cache.episode
+                         WHERE id = ?1",
+                        [episode],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, Option<String>>(2)?,
+                            ))
+                        },
+                    )
+                    .optional()
+            })?
+            .ok_or(LibraryError::NotFound)?;
+        if let (true, Some(p)) = (state == "complete", path.as_deref())
+            && let Ok(file) = std::fs::File::open(p)
+        {
+            // symphonia reads a `File` as a seekable source directly.
+            return Ok(Box::new(file));
+        }
+        let frontier = self.frontier(episode);
+        // A previous download's failure is history: the caller just started a new one.
+        if matches!(frontier.snapshot().end, Some(End::Failed(_))) {
+            frontier.begin();
+        }
+        Ok(Box::new(PartFileSource::new(
+            self.downloads.join(format!("{episode}.part")),
+            self.downloads
+                .join(format!("{episode}.{}", extension(&url))),
+            frontier,
+            cancel,
+        )))
+    }
+
+    /// An episode's enclosure URL, download state, file and resume info.
+    fn download_row(
+        &self,
+        episode: i64,
+    ) -> Result<(String, String, Option<String>, PartInfo), LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT enclosure_url, download_state, file_path, file_etag, file_bytes
+                         FROM cache.episode WHERE id = ?1",
+                    [episode],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            PartInfo {
+                                validator: r.get(3)?,
+                                total: r
+                                    .get::<_, Option<i64>>(4)?
+                                    .and_then(|n| u64::try_from(n).ok()),
+                            },
+                        ))
+                    },
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
     }
 
     /// Records a download's state, file and resume info.
@@ -1206,6 +1325,118 @@ mod tests {
         let again = lib.download(episode).await.unwrap();
         assert_eq!(std::fs::read(again).unwrap(), b"AGAIN");
         assert_eq!(server.await.unwrap().len(), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stream_an_episode_while_it_downloads() {
+        let audio = "A".repeat(100_000);
+        let body = audio.clone();
+        let (url, _s) = serve_with(move |base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                response("200 OK", "ETag: \"a1\"\r\n", &body),
+            ]
+        })
+        .await;
+        let lib = Arc::new(library());
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        // The reader starts first and waits for the download.
+        let mut source = lib.source(episode, Cancel::default()).unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(&mut source, &mut out).unwrap();
+            out
+        });
+        let downloader = Arc::clone(&lib);
+        let file = tokio::spawn(async move { downloader.download(episode).await })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reader.join().unwrap(), audio.as_bytes());
+        // Downloaded now: the file itself.
+        let mut source = lib.source(episode, Cancel::default()).unwrap();
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut source, &mut out).unwrap();
+        assert_eq!(out, std::fs::read(file).unwrap());
+        assert!(matches!(
+            lib.source(999, Cancel::default()),
+            Err(LibraryError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_ends_its_readers() {
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                response("404 Not Found", "", ""),
+                response("404 Not Found", "", ""),
+                response("404 Not Found", "", ""),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        let mut source = lib.source(episode, Cancel::default()).unwrap();
+        assert!(lib.download(episode).await.is_err());
+        let err = std::io::Read::read(&mut source, &mut [0u8; 8]).unwrap_err();
+        assert!(err.to_string().contains("404"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn early_download_failures_end_the_stream_and_a_retry_starts_fresh() {
+        let lib = library();
+        // No such episode: the stream for it ends with the error instead of waiting.
+        assert!(lib.download(999).await.is_err());
+        assert!(matches!(
+            lib.frontier(999).snapshot().end,
+            Some(End::Failed(_))
+        ));
+
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                response("404 Not Found", "", ""),
+                response("404 Not Found", "", ""),
+                response("404 Not Found", "", ""),
+            ]
+        })
+        .await;
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        assert!(lib.download(episode).await.is_err());
+        // Played again: the new source doesn't inherit the old failure.
+        let _source = lib.source(episode, Cancel::default()).unwrap();
+        assert_eq!(lib.frontier(episode).snapshot().end, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_whole_part_left_by_a_crash_streams_at_once() {
+        let (url, server) = serve_with(|base| vec![ok(&feed_with_audio(base))]).await;
+        let lib = Arc::new(library());
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        // The process died after the last byte, before the rename.
+        std::fs::create_dir_all(&lib.downloads).unwrap();
+        std::fs::write(lib.downloads.join(format!("{episode}.part")), b"WHOLE").unwrap();
+        lib.set_download(
+            episode,
+            "partial",
+            Some(&lib.downloads.join(format!("{episode}.part"))),
+            &PartInfo {
+                validator: Some("\"v\"".into()),
+                total: Some(5),
+            },
+        )
+        .unwrap();
+        let mut source = lib.source(episode, Cancel::default()).unwrap();
+        lib.download_for_playback(episode).await.unwrap();
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut source, &mut out).unwrap();
+        assert_eq!(out, b"WHOLE");
+        assert_eq!(server.await.unwrap().len(), 1, "no request for the audio");
     }
 
     #[test]

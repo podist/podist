@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,20 +23,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.DownloadState
 import io.github.podist.app.core.EpisodeSummary
+import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PodcastSummary
+import io.github.podist.app.playback.EPISODE_PREFIX
+import io.github.podist.app.playback.PlayerEvents
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.Locale
 
 /** Link color until the design pass (M7). */
 private val LINK = Color(0xFF33B5E5)
@@ -128,9 +136,31 @@ private fun failureText(
 fun PodcastScreen(
     core: App,
     model: LibraryModel,
+    events: PlayerEvents,
     podcast: PodcastSummary,
     style: TextStyle,
 ) {
+    val controller = rememberController(LocalContext.current)
+    val player by events.playerState.collectAsState()
+
+    /** Plays through the playback service, like every other control (05). */
+    fun play(e: EpisodeSummary) {
+        val c = controller ?: return
+        c.setMediaItem(
+            MediaItem
+                .Builder()
+                .setMediaId(EPISODE_PREFIX + e.id)
+                .setMediaMetadata(
+                    MediaMetadata
+                        .Builder()
+                        .setTitle(e.title)
+                        .setArtist(podcast.title)
+                        .build(),
+                ).build(),
+        )
+        c.prepare()
+        c.play()
+    }
     var episodes by remember { mutableStateOf<List<EpisodeSummary>?>(null) }
     var error by remember { mutableStateOf<Notice.Failed?>(null) }
     LaunchedEffect(podcast.id, model.downloadsChanged) {
@@ -152,7 +182,23 @@ fun PodcastScreen(
         val separator = stringResource(R.string.list_separator)
         list?.forEach { e ->
             Column(Modifier.padding(bottom = 12.dp, end = 20.dp)) {
-                BasicText(e.title.ifBlank { stringResource(R.string.podcast_untitled) }, style = style)
+                BasicText(
+                    e.title.ifBlank { stringResource(R.string.podcast_untitled) },
+                    style = style,
+                    modifier = Modifier.clickable { play(e) },
+                )
+                player?.takeIf { it.itemId == e.id.toULong() }?.let { p ->
+                    val at = formatPosition(p.positionMs)
+                    val text =
+                        when (p.state) {
+                            PlaybackState.PLAYING -> stringResource(R.string.episode_playing, at)
+                            PlaybackState.PAUSED -> stringResource(R.string.episode_paused, at)
+                            PlaybackState.BUFFERING -> stringResource(R.string.episode_loading)
+                            PlaybackState.ENDED -> stringResource(R.string.episode_finished)
+                            PlaybackState.IDLE -> null
+                        }
+                    text?.let { BasicText(it, style = style.copy(color = LINK, fontSize = 15.sp)) }
+                }
                 val details = listOfNotNull(formatDate(e.publishedAt), durationText(e.durationMs))
                 if (details.isNotEmpty()) BasicText(details.joinToString(separator), style = dim)
                 when {
@@ -192,6 +238,14 @@ private fun Action(
 }
 
 private val DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+
+private fun formatPosition(ms: ULong?): String {
+    val total = ((ms ?: 0uL) / 1000uL).toLong()
+    val h = total / 3600
+    val m = total % 3600 / 60
+    val sec = total % 60
+    return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, sec) else String.format(Locale.ROOT, "%d:%02d", m, sec)
+}
 
 private fun formatDate(seconds: Long?): String? =
     seconds?.let {

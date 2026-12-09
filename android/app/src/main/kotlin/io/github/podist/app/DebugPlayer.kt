@@ -74,7 +74,8 @@ fun DebugPlayer(
         val c = controller ?: return
         lastError = null
         current = file
-        val id = ids.getOrPut(file.absolutePath) { (ids.size + 1).toULong() }
+        // Far above episode ids, which share Rust's item ids.
+        val id = ids.getOrPut(file.absolutePath) { (1uL shl 40) + (ids.size + 1).toULong() }
         c.setMediaItem(
             MediaItem
                 .Builder()
@@ -173,7 +174,7 @@ fun DebugPlayer(
 
 /** A controller connected to [PlaybackService]; null until connected (or if it fails). */
 @Composable
-private fun rememberController(context: Context): MediaController? {
+fun rememberController(context: Context): MediaController? {
     var controller by remember { mutableStateOf<MediaController?>(null) }
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))

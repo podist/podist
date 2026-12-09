@@ -142,6 +142,14 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
     order from byte 0. Playing an episode that isn't downloaded starts its download at top priority.
   - `PartFileSource` reads the `.part` file behind the download frontier, so a streamed
     episode becomes a download as it plays. Catching up with the frontier = `Buffering`.
+  - Built (core `stream`): the downloader publishes a `Frontier` (bytes on disk, a
+    generation that changes when the file starts over, how it ended) after each flushed
+    chunk; `PartFileSource` reads behind it and waits at it. A reader that has read from one
+    generation fails if the file starts over (L1). Opening runs on its own thread
+    (`Player::load_with`), and a newer load cancels a waiting source, so a stalled stream
+    never holds up the next item. Until `RangeSource` lands, a read past the frontier waits
+    for the download: MP3 probes from the start (plays at once), but M4A with its index at
+    the end and Ogg (whose reader seeks to the end for the duration) wait for the whole file.
   - A seek past the frontier waits if the download will reach it within ~2 s; otherwise it
     opens a `RangeSource`: a separate range request read through a bounded buffer and never
     written to the `.part` file. Playback stays on that response until the next seek or the

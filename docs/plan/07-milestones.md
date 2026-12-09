@@ -96,7 +96,9 @@ Accept: search works with the key removed; now-playing artwork is the original r
 - [ ] Downloader with If-Range integrity rules; single-writer `.part` read by streaming (D23)
       (ahead of M3, D45). Downloader done: emulator downloads real episodes; killed
       mid-download it resumes or restarts per the rules, and the file decodes cleanly.
-      Streaming from the `.part` next
+      Streaming from the `.part` done: an episode tapped on the podcast screen plays while it
+      downloads (emulator: playing at 9.7 of ~40 MB). Next: `RangeSource` for reads past the
+      frontier (far seeks; M4A and Ogg, whose readers look at the end)
 - [ ] Metered pacing for playback-started downloads (D27)
 - [ ] Plan + cleanup pure functions with tests; reports in settings
 - [ ] WorkManager refresh/download workers; UIDT for user downloads

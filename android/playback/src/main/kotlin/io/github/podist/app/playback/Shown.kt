@@ -48,4 +48,14 @@ internal fun shown(
 }
 
 /** The item id Media3 carries as the media id; null if it isn't one of ours. */
-internal fun itemIdOf(mediaId: String): ULong? = mediaId.toULongOrNull()
+internal fun itemIdOf(mediaId: String): ULong? = episodeOf(mediaId)?.toULong() ?: mediaId.toULongOrNull()
+
+/** Media ids of library episodes: `episode:<id>`; Rust resolves the file or the stream. */
+const val EPISODE_PREFIX = "episode:"
+
+/** The library episode a media id names, if it names one. */
+fun episodeOf(mediaId: String): Long? =
+    mediaId.removePrefix(EPISODE_PREFIX).takeIf { mediaId.startsWith(EPISODE_PREFIX) }?.toLongOrNull()?.takeIf {
+        it >=
+            0
+    }

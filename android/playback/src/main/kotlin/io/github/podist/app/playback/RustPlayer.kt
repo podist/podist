@@ -275,8 +275,14 @@ class RustPlayer(
 
     /** Loads the current item into Rust; a bad item becomes a player error. */
     private fun load(): ListenableFuture<*> {
+        val mediaId = item?.mediaId.orEmpty()
+        // A library episode: Rust plays its file or streams it while it downloads (D23).
+        episodeOf(mediaId)?.let { episode ->
+            loaded = true
+            return handled(core.loadEpisode(episode, startMs.toULong()))
+        }
         val path = item?.localConfiguration?.uri?.path
-        if (path == null || itemIdOf(item?.mediaId.orEmpty()) == null) {
+        if (path == null || itemIdOf(mediaId) == null) {
             error = PlaybackException(errorText, null, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
             prepared = false
             suppressed = false

@@ -16,8 +16,9 @@ feed-rs = "3.1.0"
 quick-xml = "0.42.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "charset", "rustls"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+symphonia-core = { version = "0.6.1", default-features = false }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["fs", "io-util", "rt", "sync", "time"] }
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["rt", "macros", "net", "io-util"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util"] }
