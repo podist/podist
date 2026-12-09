@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+@file:OptIn(UnstableApi::class)
+
 package io.github.podist.app.playback
 
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
