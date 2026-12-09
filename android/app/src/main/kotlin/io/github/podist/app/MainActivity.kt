@@ -32,8 +32,8 @@ private const val HTTPS_CHECK_URL = "https://api.podcastindex.org/"
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val core = (application as PodistApplication).core
-        setContent { SkeletonScreen(core) }
+        val app = application as PodistApplication
+        setContent { SkeletonScreen(app.core, app.events) }
     }
 }
 
@@ -49,9 +49,12 @@ private sealed interface HttpsCheck {
     ) : HttpsCheck
 }
 
-/** M0 skeleton: shows the Rust version and whether TLS works on this device. */
+/** Skeleton: the Rust version, whether TLS works on this device, and the M2 debug player. */
 @Composable
-private fun SkeletonScreen(core: App) {
+private fun SkeletonScreen(
+    core: App,
+    events: PlayerEvents,
+) {
     var check by remember { mutableStateOf<HttpsCheck>(HttpsCheck.Pending) }
     LaunchedEffect(Unit) {
         check =
@@ -77,5 +80,6 @@ private fun SkeletonScreen(core: App) {
                 is HttpsCheck.Failed -> stringResource(R.string.https_check_failed, c.message)
             }
         BasicText(line, style = style)
+        DebugPlayer(core, events, style)
     }
 }

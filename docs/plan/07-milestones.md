@@ -35,9 +35,14 @@ Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
 
 ## M2 — Engine on Android + background playback (R3, R4, R6, R13)
 - [ ] AAudio sink (session ID, route-change reopen, stop after 60 s paused) — code and engine
-      lifecycle done (D34, D35); open until checked on a device/emulator
+      lifecycle done (D34, D35). Emulator (API 37, debug player): plays, session ID, position
+      tracks wall time, skip/pause/speed, stream closes 60 s after pause and resumes on a new
+      stream with the same session, ends at the end. Open until route-change reopen is
+      checked on a device (08 A)
+- [x] Debug player on the skeleton screen: local files through `App` (URLs come with
+      streaming in M5); files from `adb push` to the app's external files dir or the picker
 - [ ] `PlaybackService` as `MediaLibraryService` (Auto-ready; browse tree in M3); `RustPlayer`
-      playing a file or URL entered on a debug screen
+      playing a file chosen on the debug player
 - [ ] Commands declared; notification slots: play/pause, back, forward collapsed;
       speed and mark played in overflow
 - [ ] Skip inputs from app, notification, headset and car routed to `skip_input`

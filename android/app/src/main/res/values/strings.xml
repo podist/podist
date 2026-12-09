@@ -6,4 +6,21 @@
     <string name="https_check_pending">https check…</string>
     <string name="https_check_ok">https check: %1$s</string>
     <string name="https_check_failed">https check failed: %1$s</string>
+    <!-- M2 debug player (replaced by the real UI in M4) -->
+    <string name="debug_state_idle">idle</string>
+    <string name="debug_state_playing">playing</string>
+    <string name="debug_state_paused">paused</string>
+    <string name="debug_state_buffering">buffering</string>
+    <string name="debug_state_ended">ended</string>
+    <string name="debug_position">%1$s / %2$s · %3$.2fx</string>
+    <string name="debug_session">audio session %1$s</string>
+    <string name="debug_unknown">–</string>
+    <string name="debug_error">error: %1$s</string>
+    <string name="debug_back">back</string>
+    <string name="debug_play">play</string>
+    <string name="debug_pause">pause</string>
+    <string name="debug_forward">fwd</string>
+    <string name="debug_speed">speed</string>
+    <string name="debug_add_file">add file…</string>
+    <string name="debug_no_files">no files: adb push to Android/data/io.github.podist.app/files</string>
 </resources>
