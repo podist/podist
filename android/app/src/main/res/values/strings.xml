@@ -6,6 +6,19 @@
     <string name="https_check_pending">https check…</string>
     <string name="https_check_ok">https check: %1$s</string>
     <string name="https_check_failed">https check failed: %1$s</string>
+    <!-- M3 basic library (the design pass replaces the look in M7) -->
+    <string name="library_title">podcasts</string>
+    <string name="library_feed_url">feed URL</string>
+    <string name="library_subscribe">subscribe</string>
+    <string name="library_refresh">refresh</string>
+    <string name="library_busy">working…</string>
+    <string name="library_refreshed">updated: %1$d · new episodes: %2$d · failed: %3$d</string>
+    <string name="library_empty">no podcasts yet: paste a feed URL above</string>
+    <string name="library_debug_player">debug player</string>
+    <string name="podcast_no_episodes">no episodes</string>
+    <string name="podcast_untitled">untitled episode</string>
+    <string name="podcast_minutes">%1$d min</string>
+    <string name="podcast_hours_minutes">%1$d h %2$d min</string>
     <!-- M2 debug player (replaced by the real UI in M4) -->
     <string name="debug_state_idle">idle</string>
     <string name="debug_state_playing">playing</string>

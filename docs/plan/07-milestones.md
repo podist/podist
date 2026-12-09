@@ -75,7 +75,8 @@ Accept: 08 device checklist sections A and B pass on two devices, except reboot 
 - [ ] Speed remembered per podcast (D39): a speed change while an episode plays saves its
       podcast's `default_speed`; episodes start at it
 - [ ] Skip at start (plain value) and "from start" (policy done: `policy::skip_start_ms`)
-- [ ] Podcast settings; basic UI: library list, podcast screen, play
+- [ ] Podcast settings; basic UI: library list, podcast screen, play (library list with
+      subscribe/refresh and the podcast screen done; play needs network audio, settings next)
 - [ ] Browse tree backed by `browse_children`
 - [ ] Position persisted; resume after `am kill`; playback resumption after reboot
 - [ ] Auto Backup rules + WAL checkpoint on background

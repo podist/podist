@@ -2,7 +2,7 @@
 //! Subscriptions and feed refresh (03). Refresh writes only `cache.db`; listening state in
 //! `userdata.db` is never touched by it (L2).
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{OptionalExtension, params};
@@ -43,6 +43,19 @@ pub enum Refreshed {
         new_episodes: usize,
     },
 }
+
+/// What refreshing every podcast did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefreshReport {
+    /// Podcasts whose feed changed.
+    pub updated: usize,
+    pub new_episodes: usize,
+    /// Podcasts that couldn't be refreshed, with the reason (safe to show).
+    pub failed: Vec<(SubscriptionId, String)>,
+}
+
+/// Feeds refreshed at the same time (03).
+const REFRESH_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Podcast {
@@ -270,6 +283,40 @@ impl Library {
             return Err(LibraryError::NotFound);
         }
         Ok(())
+    }
+
+    /// Refreshes every podcast, four at a time (03). One failing feed doesn't stop the rest.
+    ///
+    /// # Errors
+    /// Only if the list of podcasts can't be read.
+    pub async fn refresh_all(self: Arc<Self>) -> Result<RefreshReport, LibraryError> {
+        let ids: Vec<SubscriptionId> = self.podcasts()?.into_iter().map(|p| p.id).collect();
+        let permits = Arc::new(tokio::sync::Semaphore::new(REFRESH_CONCURRENCY));
+        let mut tasks = tokio::task::JoinSet::new();
+        for id in ids {
+            let library = Arc::clone(&self);
+            let permits = Arc::clone(&permits);
+            tasks.spawn(async move {
+                // Never closed, so acquiring only waits.
+                let _permit = permits.acquire().await;
+                (id, library.refresh(id).await)
+            });
+        }
+        let mut report = RefreshReport::default();
+        while let Some(done) = tasks.join_next().await {
+            match done {
+                Ok((_, Ok(Refreshed::NotModified))) => {}
+                Ok((_, Ok(Refreshed::Updated { new_episodes }))) => {
+                    report.updated += 1;
+                    report.new_episodes += new_episodes;
+                }
+                Ok((id, Err(e))) => report.failed.push((id, e.to_string())),
+                // A refresh panicked: a bug, not a feed problem; report it like a failure.
+                Err(e) => report.failed.push((0, e.to_string())),
+            }
+        }
+        report.failed.sort();
+        Ok(report)
     }
 
     /// All subscriptions, by title.
@@ -786,6 +833,37 @@ mod tests {
             .map(|e| e.guid.as_str())
             .collect();
         assert_eq!(guids, ["a", "b", "c"], "no dates: newest first assumed");
+    }
+
+    #[tokio::test]
+    async fn refresh_all_reports_each_podcast() {
+        let (url, _s) = serve_seq(vec![
+            ok(&feed_xml(&[("a", "A")], "")),
+            ok(&feed_xml(&[("b", "B")], "")),
+        ])
+        .await;
+        let lib = Arc::new(library());
+        let a = lib.subscribe(&format!("{url}/a")).await.unwrap();
+        let b = lib.subscribe(&format!("{url}/b")).await.unwrap();
+        // The server is done: every refresh now fails to connect, except one we script.
+        let (url2, _s2) = serve_seq(vec![ok(&feed_xml(&[("a", "A"), ("a2", "A2")], ""))]).await;
+        lib.with_db(|db| {
+            db.conn()
+                .execute(
+                    "UPDATE subscription SET feed_url = ?1 WHERE id = ?2",
+                    params![url2, a],
+                )
+                .unwrap();
+        });
+        let report = Arc::clone(&lib).refresh_all().await.unwrap();
+        assert_eq!((report.updated, report.new_episodes), (1, 1));
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].0, b);
+        assert!(
+            report.failed[0].1.starts_with("network error"),
+            "{:?}",
+            report.failed
+        );
     }
 
     #[tokio::test]

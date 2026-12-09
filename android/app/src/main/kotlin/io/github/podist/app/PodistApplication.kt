@@ -22,6 +22,14 @@ class PodistApplication :
     override fun onCreate() {
         super.onCreate()
         NativeInit.init(this)
-        core = App(AppConfig(userAgent = "podist/${version()} (+https://github.com/podist/podist)"), events)
+        core =
+            App(
+                AppConfig(
+                    userAgent = "podist/${version()} (+https://github.com/podist/podist)",
+                    // Private storage; userdata.db here is what backup will include (M3, 05).
+                    dataDir = filesDir.path,
+                ),
+                events,
+            )
     }
 }
