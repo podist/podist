@@ -176,6 +176,13 @@ impl Feeder {
     pub fn flush_done(&self, seq: u64) -> bool {
         self.shared.flush_done.load(Ordering::Acquire) >= seq || self.producer.is_abandoned()
     }
+
+    /// Whether the renderer is gone (its stream stopped): nothing more will be played or
+    /// discarded from this ring.
+    #[must_use]
+    pub fn renderer_gone(&self) -> bool {
+        self.producer.is_abandoned()
+    }
 }
 
 /// The control side's handle: play, pause, and status.
@@ -612,6 +619,7 @@ mod tests {
             feeder.flush_done(seq),
             "a stopped sink must not hang a seek"
         );
+        assert!(feeder.renderer_gone());
     }
 
     #[test]

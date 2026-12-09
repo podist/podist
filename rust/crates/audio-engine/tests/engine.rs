@@ -673,3 +673,100 @@ fn the_stream_idle_stops_after_playback_ends() {
     r.engine.update();
     assert!(r.slot.lock().unwrap().is_none());
 }
+
+/// A restart after everything ended (route change, idle stop then play) must not replay the
+/// end of the last item or report it ended twice.
+#[test]
+fn a_restart_after_the_end_replays_nothing() {
+    let mut r = rig(DEFAULT_IDLE);
+    r.engine.load(item(1, "tone_48k_mono.wav"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 600, RATE, 2);
+    wait_for(&mut r.engine, State::Ended);
+    assert_eq!(
+        r.engine.take_events(),
+        [EngineEvent::Started(1), EngineEvent::Ended(1)]
+    );
+    r.dead.store(true, std::sync::atomic::Ordering::SeqCst);
+    r.engine.update();
+    settle();
+    render_as(&r.slot, 200, RATE, 2);
+    r.engine.update();
+    assert_eq!(
+        r.engine.take_events(),
+        [],
+        "no replayed tail, no second Ended"
+    );
+}
+
+/// Load B while paused, the stream idle-stops, then play: B from its start, and reported.
+#[test]
+fn an_item_loaded_before_an_idle_stop_starts_at_its_beginning() {
+    let mut r = rig(Duration::from_millis(50));
+    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 200, RATE, 2);
+    r.engine.pause();
+    render_as(&r.slot, 30, RATE, 2);
+    r.engine.load(item(2, "tone_44k_stereo.flac"));
+    settle(); // B fills the ring
+    r.engine.update(); // a load counts as activity; the idle timer starts again here
+    thread::sleep(Duration::from_millis(80));
+    r.engine.update();
+    assert!(r.slot.lock().unwrap().is_none(), "idle-stopped");
+    r.engine.take_events();
+    r.engine.play();
+    settle();
+    render_as(&r.slot, 200, RATE, 2);
+    let s = r.engine.update();
+    assert_eq!(s.position.unwrap().source, 2);
+    assert!(s.position.unwrap().ms.abs_diff(200) <= 30, "{s:?}");
+    assert!(r.engine.take_events().contains(&EngineEvent::Started(2)));
+}
+
+/// A seek made while stopped isn't undone by the next restart.
+#[test]
+fn a_seek_survives_a_later_restart() {
+    let mut r = rig(Duration::from_millis(50));
+    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    r.engine.play();
+    render_as(&r.slot, 100, RATE, 2);
+    r.engine.pause();
+    render_as(&r.slot, 30, RATE, 2);
+    thread::sleep(Duration::from_millis(80));
+    r.engine.update(); // idle stop
+    r.engine.seek(700); // restarts, seeks on the new ring
+    settle();
+    thread::sleep(Duration::from_millis(80));
+    r.engine.update(); // idle stop again
+    assert!(r.slot.lock().unwrap().is_none());
+    r.engine.play(); // restart: must resume at 700, not at ~130
+    settle();
+    render_as(&r.slot, 100, RATE, 2);
+    let ms = r.engine.update().position.unwrap().ms;
+    assert!((770..=830).contains(&ms), "{ms}");
+}
+
+/// A seek right after loading a new item (nothing of it heard yet) moves the new item.
+#[test]
+fn a_seek_right_after_a_load_moves_the_new_item() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render(&slot, 200);
+    e.pause();
+    render(&slot, 30);
+    e.update();
+    e.load(item(2, "tone_44k_stereo.flac"));
+    e.seek(500);
+    settle();
+    e.play();
+    render_realtime(&slot, 100);
+    let p = e.update().position.unwrap();
+    assert_eq!(p.source, 2);
+    assert!((570..=640).contains(&p.ms), "{p:?}");
+}

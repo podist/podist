@@ -178,8 +178,10 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 ## Stream lifecycle (`Engine::update` housekeeping, D35)
 - Every stream start (first open, restart after an idle stop, reopen after a route change, a
   new device format) goes one way: stop, `open` again with the same session ID (R3), build a
-  fresh ring for the reported format, and have the decode thread refill it from where the
-  listener was (the audible position, or else the first frame the old ring never played).
+  fresh ring for the reported format, and have the decode thread refill it from the first frame
+  the old ring didn't play. The decode thread decides: its clock already reflects every load
+  and seek (also those made while the stream was stopped), and it never resumes into an item
+  whose end already played.
   Decoding is far faster than real time, so the refill is near-instant, and each new stream
   fades in. No lock or shared renderer is needed in the callback.
 - Paused, ended or idle for `idle_stop` (60 s): the stream stops. `play`, `load`, `seek` and
@@ -190,7 +192,9 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - The decode thread drops the old ring's clock, ends and failures when it reconfigures, and
   `update` collects due events before any restart, so no event is lost or misplaced.
 - While the new ring has played nothing yet (e.g. paused after a route change), `update`
-  reports the position from before the restart.
+  reports the position from before the restart (cleared by load and seek).
+- `update` must be called in every state, paused and ended included (it does the
+  housekeeping); `Status.underruns` totals across restarts.
 - Up to the device latency of audio may replay or be skipped around a restart (frames handed
   to the device but not yet played).
 
