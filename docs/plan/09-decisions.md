@@ -93,7 +93,7 @@ this table if a later version is taken.
 | thiserror | 2.0.21 | |
 | feed-rs | 3.1.0 | |
 | quick-xml | 0.42.0 | |
-| serde | 1.0.229 | |
+| serde | 1.0.230 | 1.0.229 yanked (2026-12-09) |
 | image | 0.25.10 | |
 | uniffi | 0.33.0 | |
 | audioadapter-buffers | 5.2.0 | rubato's buffer adapters |

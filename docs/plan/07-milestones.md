@@ -59,7 +59,8 @@ Accept: 08 device checklist sections A and B pass on two devices, except reboot 
 (needs the library; M3).
 
 ## M3 — Library (R5, R6, R8, R15)
-- [ ] `userdata.db` + `cache.db` schemas and migrations (03); subscribe by URL; refresh with conditional GET
+- [x] `userdata.db` + `cache.db` schemas and migrations (03); subscribe by URL; refresh with conditional GET
+      (core and `podist-cli import`; checked on 7 real feeds; FFI with the UI below)
 - [ ] Order default from `itunes:type`; user override
 - [ ] Next-episode policy + auto-play wired to engine preload
 - [ ] Played rule with per-podcast tail

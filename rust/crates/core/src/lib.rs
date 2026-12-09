@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! podist core: library, feeds, database, search, artwork, downloads and policies.
 
+pub mod db;
+pub mod feed;
+pub mod library;
 pub mod net;
+#[cfg(test)]
+mod test_http;
 
 /// The podist version, from the workspace manifest.
 #[must_use]

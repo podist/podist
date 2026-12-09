@@ -1,0 +1,642 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Subscriptions and feed refresh (03). Refresh writes only `cache.db`; listening state in
+//! `userdata.db` is never touched by it (L2).
+
+use std::sync::{Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{OptionalExtension, params};
+
+use crate::db::{Db, DbError};
+use crate::feed::{self, FeedError, ParsedFeed};
+use crate::net::{Fetched, Http, NetError, Validators};
+
+/// `subscription.id`.
+pub type SubscriptionId = i64;
+
+/// Why a library operation failed. The message is safe to show to the user.
+#[derive(Debug, thiserror::Error)]
+pub enum LibraryError {
+    #[error(transparent)]
+    Net(#[from] NetError),
+    #[error(transparent)]
+    Feed(#[from] FeedError),
+    #[error(transparent)]
+    Db(#[from] DbError),
+    #[error("no such podcast")]
+    NotFound,
+}
+
+impl From<rusqlite::Error> for LibraryError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e.into())
+    }
+}
+
+/// What a refresh found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refreshed {
+    /// The server said nothing changed (304).
+    NotModified,
+    Updated {
+        new_episodes: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Podcast {
+    pub id: SubscriptionId,
+    pub feed_url: String,
+    /// Empty until the first successful fetch fills the cache.
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeSummary {
+    pub id: i64,
+    pub guid: String,
+    pub title: String,
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub enclosure_url: String,
+}
+
+/// The podcast library: databases plus the network.
+#[derive(Debug)]
+pub struct Library {
+    db: Mutex<Db>,
+    http: Http,
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+impl Library {
+    #[must_use]
+    pub fn new(db: Db, http: Http) -> Self {
+        Self {
+            db: Mutex::new(db),
+            http,
+        }
+    }
+
+    /// Runs `f` on the database. Never held across an `await`.
+    fn with_db<T>(&self, f: impl FnOnce(&mut Db) -> T) -> T {
+        f(&mut self.db.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Subscribes to the feed at `url` and fills its episodes. Subscribing to a feed
+    /// already in the library returns its id. Nothing is stored if the feed can't be
+    /// fetched or read.
+    ///
+    /// # Errors
+    /// [`LibraryError`] if the feed can't be fetched or parsed, or the database fails.
+    pub async fn subscribe(&self, url: &str) -> Result<SubscriptionId, LibraryError> {
+        if let Some(id) = self.with_db(|db| find(db, url))? {
+            return Ok(id);
+        }
+        let Fetched::Body {
+            body,
+            validators,
+            moved_to,
+        } = self
+            .http
+            .get_conditional(url, &Validators::default())
+            .await?
+        else {
+            // Without validators a 304 makes no sense: treat it as the error it is.
+            return Err(NetError::Status(304).into());
+        };
+        let parsed = feed::parse(&body)?;
+        let fetched_url = moved_to.unwrap_or_else(|| url.to_owned());
+        let feed_url = match self.announced_move(&parsed, &fetched_url).await {
+            Some(to) => to,
+            None => fetched_url,
+        };
+        self.with_db(|db| {
+            if let Some(id) = find(db, &feed_url)? {
+                return Ok(id);
+            }
+            // userdata first (03): a crash before the cache write leaves a subscription
+            // that the next refresh fills, never cache rows without a subscription.
+            let conn = db.conn();
+            conn.execute(
+                "INSERT INTO subscription (feed_url, added_at) VALUES (?1, ?2)",
+                params![feed_url, now()],
+            )?;
+            let id = conn.last_insert_rowid();
+            if let Err(e) = write_cache(db, id, &parsed, &validators) {
+                // Keep the promise: nothing stored when subscribing fails.
+                let _ = db
+                    .conn()
+                    .execute("DELETE FROM subscription WHERE id = ?1", [id]);
+                return Err(e);
+            }
+            Ok(id)
+        })
+    }
+
+    /// The feed's `itunes:new-feed-url`, if it names another http(s) URL that serves a feed
+    /// right now. Moving to anything else could break the subscription for good.
+    async fn announced_move(&self, feed: &ParsedFeed, current: &str) -> Option<String> {
+        let to = feed.new_feed_url.as_deref()?;
+        let url = reqwest::Url::parse(to).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || to == current {
+            return None;
+        }
+        match self.http.get_conditional(to, &Validators::default()).await {
+            Ok(Fetched::Body { body, moved_to, .. }) if feed::parse(&body).is_ok() => {
+                Some(moved_to.unwrap_or_else(|| to.to_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Refreshes one podcast with a conditional GET; follows feed moves (301/308 and
+    /// `itunes:new-feed-url`).
+    ///
+    /// # Errors
+    /// [`LibraryError`] if the podcast doesn't exist, the feed can't be fetched or parsed,
+    /// or the database fails.
+    pub async fn refresh(&self, id: SubscriptionId) -> Result<Refreshed, LibraryError> {
+        let (url, validators) = self
+            .with_db(|db| {
+                db.conn()
+                    .query_row(
+                        "SELECT s.feed_url, f.http_etag, f.http_last_modified
+                     FROM subscription s LEFT JOIN cache.feed f ON f.subscription_id = s.id
+                     WHERE s.id = ?1",
+                        [id],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                Validators {
+                                    etag: r.get(1)?,
+                                    last_modified: r.get(2)?,
+                                },
+                            ))
+                        },
+                    )
+                    .optional()
+            })?
+            .ok_or(LibraryError::NotFound)?;
+        match self.http.get_conditional(&url, &validators).await? {
+            Fetched::NotModified {
+                validators,
+                moved_to,
+            } => self.with_db(|db| {
+                if let Some(to) = moved_to {
+                    move_feed(db, id, &to)?;
+                }
+                // A server may rotate validators on a 304: keep the newest it sent.
+                db.conn().execute(
+                    "UPDATE cache.feed SET last_checked_at = ?2,
+                       http_etag = coalesce(?3, http_etag),
+                       http_last_modified = coalesce(?4, http_last_modified)
+                     WHERE subscription_id = ?1",
+                    params![id, now(), validators.etag, validators.last_modified],
+                )?;
+                Ok(Refreshed::NotModified)
+            }),
+            Fetched::Body {
+                body,
+                validators,
+                moved_to,
+            } => {
+                let parsed = feed::parse(&body)?;
+                let current = moved_to.unwrap_or(url);
+                let to = match self.announced_move(&parsed, &current).await {
+                    Some(to) => to,
+                    None => current,
+                };
+                self.with_db(|db| {
+                    move_feed(db, id, &to)?;
+                    let new_episodes = write_cache(db, id, &parsed, &validators)?;
+                    Ok(Refreshed::Updated { new_episodes })
+                })
+            }
+        }
+    }
+
+    /// All subscriptions, by title.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn podcasts(&self) -> Result<Vec<Podcast>, LibraryError> {
+        self.with_db(|db| {
+            let conn = db.conn();
+            let mut stmt = conn.prepare(
+                "SELECT s.id, s.feed_url, coalesce(f.title, '')
+                 FROM subscription s LEFT JOIN cache.feed f ON f.subscription_id = s.id
+                 ORDER BY lower(coalesce(nullif(f.title, ''), s.feed_url))",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(Podcast {
+                    id: r.get(0)?,
+                    feed_url: r.get(1)?,
+                    title: r.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// A podcast's episodes, newest first.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn episodes(&self, id: SubscriptionId) -> Result<Vec<EpisodeSummary>, LibraryError> {
+        self.with_db(|db| {
+            let conn = db.conn();
+            let mut stmt = conn.prepare(
+                "SELECT id, guid, title, published_at, duration_ms, enclosure_url
+                 FROM cache.episode WHERE subscription_id = ?1
+                 ORDER BY published_at DESC, id DESC",
+            )?;
+            let rows = stmt.query_map([id], |r| {
+                Ok(EpisodeSummary {
+                    id: r.get(0)?,
+                    guid: r.get(1)?,
+                    title: r.get(2)?,
+                    published_at: r.get(3)?,
+                    duration_ms: r.get(4)?,
+                    enclosure_url: r.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+}
+
+fn find(db: &mut Db, url: &str) -> Result<Option<SubscriptionId>, LibraryError> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT id FROM subscription WHERE feed_url = ?1",
+            [url],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Points the subscription at its feed's new home, unless another subscription already
+/// has that URL (then both keep theirs; the duplicate is the user's to remove).
+fn move_feed(db: &mut Db, id: SubscriptionId, to: &str) -> Result<(), LibraryError> {
+    db.conn().execute(
+        "UPDATE subscription SET feed_url = ?2
+         WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM subscription WHERE feed_url = ?2)",
+        params![id, to],
+    )?;
+    Ok(())
+}
+
+/// Stores the feed and its episodes in `cache.db` in one transaction and returns how many
+/// episodes are new. Episodes gone from the feed stay (they may be downloaded or in
+/// progress); download fields are never overwritten.
+fn write_cache(
+    db: &mut Db,
+    id: SubscriptionId,
+    feed: &ParsedFeed,
+    validators: &Validators,
+) -> Result<usize, LibraryError> {
+    let tx = db.conn().transaction()?;
+    let count = |tx: &rusqlite::Transaction| -> rusqlite::Result<i64> {
+        tx.query_row(
+            "SELECT count(*) FROM cache.episode WHERE subscription_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+    };
+    let before = count(&tx)?;
+    tx.execute(
+        "INSERT INTO cache.feed (subscription_id, title, author, description, artwork_url,
+                                 itunes_type, http_etag, http_last_modified, last_checked_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (subscription_id) DO UPDATE SET
+           title = excluded.title, author = excluded.author,
+           description = excluded.description, artwork_url = excluded.artwork_url,
+           itunes_type = excluded.itunes_type, http_etag = excluded.http_etag,
+           http_last_modified = excluded.http_last_modified,
+           last_checked_at = excluded.last_checked_at",
+        params![
+            id,
+            feed.title,
+            feed.author,
+            feed.description,
+            feed.artwork_url,
+            feed.itunes_type,
+            validators.etag,
+            validators.last_modified,
+            now()
+        ],
+    )?;
+    {
+        let mut insert = tx.prepare(
+            "INSERT INTO cache.episode (subscription_id, guid, title, description, published_at,
+                 season, number, duration_ms, enclosure_url, enclosure_type, enclosure_length,
+                 artwork_url)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT (subscription_id, guid) DO UPDATE SET
+               title = excluded.title, description = excluded.description,
+               published_at = excluded.published_at, season = excluded.season,
+               number = excluded.number, duration_ms = excluded.duration_ms,
+               enclosure_url = excluded.enclosure_url, enclosure_type = excluded.enclosure_type,
+               enclosure_length = excluded.enclosure_length, artwork_url = excluded.artwork_url",
+        )?;
+        for e in &feed.episodes {
+            insert.execute(params![
+                id,
+                e.guid,
+                e.title,
+                e.description,
+                e.published_at,
+                e.season,
+                e.number,
+                e.duration_ms,
+                e.enclosure_url,
+                e.enclosure_type,
+                e.enclosure_length,
+                e.artwork_url
+            ])?;
+        }
+    }
+    let new = count(&tx)? - before;
+    tx.commit()?;
+    Ok(usize::try_from(new).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use super::*;
+    use crate::test_http::{response, serve_seq, serve_with};
+
+    fn feed_xml(items: &[(&str, &str)], extra_channel: &str) -> String {
+        let items = items.iter().fold(String::new(), |mut xml, (guid, title)| {
+            let _ = write!(
+                xml,
+                "<item><guid>{guid}</guid><title>{title}</title>\
+                 <pubDate>Tue, 02 Jan 2024 10:00:00 +0000</pubDate>\
+                 <enclosure url=\"https://e/{guid}.mp3\" type=\"audio/mpeg\"/></item>"
+            );
+            xml
+        });
+        format!(
+            "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
+             <channel><title>Show</title>{extra_channel}{items}</channel></rss>"
+        )
+    }
+
+    fn ok(body: &str) -> String {
+        response("200 OK", "ETag: \"v1\"\r\n", body)
+    }
+
+    fn library() -> Library {
+        Library::new(Db::open_in_memory().unwrap(), Http::new("t").unwrap())
+    }
+
+    fn sql<T: rusqlite::types::FromSql>(lib: &Library, q: &str) -> T {
+        lib.with_db(|db| db.conn().query_row(q, [], |r| r.get(0)).unwrap())
+    }
+
+    #[tokio::test]
+    async fn subscribe_fills_the_cache_once() {
+        let (url, server) = serve_seq(vec![ok(&feed_xml(&[("a", "A"), ("b", "B")], ""))]).await;
+        let lib = library();
+        let feed = format!("{url}/feed");
+        let id = lib.subscribe(&feed).await.unwrap();
+        assert_eq!(
+            lib.subscribe(&feed).await.unwrap(),
+            id,
+            "already subscribed: no fetch"
+        );
+        assert_eq!(
+            lib.podcasts().unwrap(),
+            [Podcast {
+                id,
+                feed_url: feed.clone(),
+                title: "Show".into()
+            }]
+        );
+        let episodes = lib.episodes(id).unwrap();
+        assert_eq!(episodes.len(), 2);
+        assert_eq!(
+            episodes[0].enclosure_url, "https://e/b.mp3",
+            "newest (then last) first"
+        );
+        assert_eq!(episodes[0].published_at, Some(1_704_189_600));
+        let etag: String = sql(&lib, "SELECT http_etag FROM cache.feed");
+        assert_eq!(etag, "\"v1\"");
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_feed_that_fails_stores_nothing() {
+        let (url, _s) = serve_seq(vec![
+            response("404 Not Found", "", ""),
+            ok("<html>not a feed</html>"),
+            response("304 Not Modified", "", ""),
+        ])
+        .await;
+        let lib = library();
+        assert!(matches!(
+            lib.subscribe(&url).await,
+            Err(LibraryError::Net(NetError::Status(404)))
+        ));
+        assert!(matches!(
+            lib.subscribe(&url).await,
+            Err(LibraryError::Feed(_))
+        ));
+        assert!(matches!(
+            lib.subscribe(&url).await,
+            Err(LibraryError::Net(NetError::Status(304)))
+        ));
+        assert_eq!(lib.podcasts().unwrap(), []);
+        assert!(matches!(lib.refresh(42).await, Err(LibraryError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn refresh_is_conditional_and_leaves_listening_state_alone() {
+        let (url, server) = serve_seq(vec![
+            ok(&feed_xml(&[("a", "A")], "")),
+            response("304 Not Modified", "ETag: \"v2\"\r\n", ""),
+            ok(&feed_xml(&[("a", "A renamed"), ("b", "B")], "")),
+        ])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        // Listening and download state the refresh must not touch.
+        lib.with_db(|db| {
+            db.conn()
+                .execute_batch(
+                    "INSERT INTO episode_state (subscription_id, guid, position_ms, state_updated_at)
+                       VALUES (1, 'a', 5000, 1);
+                     UPDATE cache.episode SET download_state = 'complete', file_path = '/f/a.mp3';",
+                )
+                .unwrap();
+        });
+        assert_eq!(lib.refresh(id).await.unwrap(), Refreshed::NotModified);
+        assert_eq!(
+            lib.refresh(id).await.unwrap(),
+            Refreshed::Updated { new_episodes: 1 }
+        );
+        let heads = server.await.unwrap();
+        assert!(heads[1].contains("if-none-match: \"v1\""), "{}", heads[1]);
+        assert!(
+            heads[2].contains("if-none-match: \"v2\""),
+            "the 304's new ETag: {}",
+            heads[2]
+        );
+        let title: String = sql(&lib, "SELECT title FROM cache.episode WHERE guid = 'a'");
+        assert_eq!(title, "A renamed");
+        let position: i64 = sql(
+            &lib,
+            "SELECT position_ms FROM episode_state WHERE guid = 'a'",
+        );
+        assert_eq!(position, 5000);
+        let file: String = sql(&lib, "SELECT file_path FROM cache.episode WHERE guid = 'a'");
+        assert_eq!(file, "/f/a.mp3");
+    }
+
+    #[tokio::test]
+    async fn database_failures_are_db_errors() {
+        let lib = library();
+        lib.with_db(|db| {
+            db.conn()
+                .execute_batch("DROP TABLE cache.episode; DROP TABLE subscription")
+                .unwrap();
+        });
+        assert!(matches!(lib.episodes(1), Err(LibraryError::Db(_))));
+        let err = lib.subscribe("http://127.0.0.1:0/").await.unwrap_err();
+        assert!(err.to_string().starts_with("database: "), "{err}");
+    }
+
+    fn new_feed(to: &str) -> String {
+        format!("<itunes:new-feed-url>{to}</itunes:new-feed-url>")
+    }
+
+    #[tokio::test]
+    async fn feed_moves_update_the_url() {
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_xml(&[("a", "A")], "")),
+                // A permanent redirect, then 304.
+                response("301 Moved Permanently", "Location: /moved\r\n", ""),
+                response("304 Not Modified", "", ""),
+                // new-feed-url that serves a feed: moved there.
+                ok(&feed_xml(&[("a", "A")], &new_feed(&format!("{base}/new")))),
+                ok(&feed_xml(&[("a", "A")], "")),
+                // Not a URL, or one that doesn't serve a feed: stays.
+                ok(&feed_xml(&[("a", "A")], &new_feed("none"))),
+                ok(&feed_xml(
+                    &[("a", "A")],
+                    &new_feed(&format!("{base}/broken")),
+                )),
+                response("404 Not Found", "", ""),
+            ]
+        })
+        .await;
+        let lib = library();
+        let feed_url = || -> String { sql(&lib, "SELECT feed_url FROM subscription") };
+        let id = lib.subscribe(&format!("{url}/feed")).await.unwrap();
+        lib.refresh(id).await.unwrap();
+        assert_eq!(feed_url(), format!("{url}/moved"));
+        lib.refresh(id).await.unwrap();
+        assert_eq!(feed_url(), format!("{url}/new"));
+        lib.refresh(id).await.unwrap();
+        lib.refresh(id).await.unwrap();
+        assert_eq!(feed_url(), format!("{url}/new"));
+    }
+
+    #[tokio::test]
+    async fn a_move_onto_another_subscription_keeps_both() {
+        // Requests to this server: subscribe "other", then the move checks of the other two.
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("b", "B")], "")); 3]).await;
+        let other_url = format!("{url}/other");
+        let lib = library();
+        let other = lib.subscribe(&other_url).await.unwrap();
+        // A feed that announces it moved onto "other": subscribing returns that one.
+        let (url2, _s2) =
+            serve_seq(vec![ok(&feed_xml(&[("a", "A")], &new_feed(&other_url)))]).await;
+        assert_eq!(
+            lib.subscribe(&format!("{url2}/first")).await.unwrap(),
+            other
+        );
+        // A refresh that announces a taken URL leaves the subscription where it is.
+        let (url3, _s3) = serve_seq(vec![
+            ok(&feed_xml(&[("c", "C")], "")),
+            ok(&feed_xml(&[("c", "C")], &new_feed(&other_url))),
+        ])
+        .await;
+        let third = lib.subscribe(&format!("{url3}/third")).await.unwrap();
+        lib.refresh(third).await.unwrap();
+        let podcasts: Vec<Podcast> = lib.podcasts().unwrap();
+        assert_eq!(podcasts.len(), 2);
+        assert!(
+            podcasts
+                .iter()
+                .any(|p| p.feed_url == format!("{url3}/third"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_feed_naming_itself_is_not_fetched_again() {
+        let (url, server) = serve_with(|base| {
+            vec![ok(&feed_xml(
+                &[("a", "A")],
+                &new_feed(&format!("{base}/feed")),
+            ))]
+        })
+        .await;
+        let lib = library();
+        lib.subscribe(&format!("{url}/feed")).await.unwrap();
+        assert_eq!(server.await.unwrap().len(), 1);
+        let feed_url: String = sql(&lib, "SELECT feed_url FROM subscription");
+        assert_eq!(feed_url, format!("{url}/feed"));
+        // ftp is no move either (and isn't fetched).
+        let (url2, _s2) = serve_seq(vec![ok(&feed_xml(
+            &[("b", "B")],
+            &new_feed("ftp://e/feed"),
+        ))])
+        .await;
+        lib.subscribe(&format!("{url2}/b")).await.unwrap();
+        assert_eq!(lib.podcasts().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_cache_write_undoes_the_subscription() {
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("a", "A")], ""))]).await;
+        let lib = library();
+        lib.with_db(|db| db.conn().execute_batch("DROP TABLE cache.episode").unwrap());
+        assert!(matches!(
+            lib.subscribe(&url).await,
+            Err(LibraryError::Db(_))
+        ));
+        let n: i64 = sql(&lib, "SELECT count(*) FROM subscription");
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn untitled_podcasts_sort_by_url() {
+        let untitled = "<rss version=\"2.0\"><channel><item><guid>a</guid>\
+            <enclosure url=\"https://e/a.mp3\" type=\"audio/mpeg\"/></item></channel></rss>";
+        let alpha =
+            feed_xml(&[("b", "B")], "").replace("<title>Show</title>", "<title>Alpha</title>");
+        let (url, _s) = serve_seq(vec![ok(untitled), ok(&alpha)]).await;
+        let lib = library();
+        lib.subscribe(&format!("{url}/zzz")).await.unwrap();
+        lib.subscribe(&format!("{url}/b")).await.unwrap();
+        let titles: Vec<String> = lib
+            .podcasts()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.title)
+            .collect();
+        // By its URL ("http://…"), the untitled one comes after "Alpha", not first.
+        assert_eq!(titles, ["Alpha", ""]);
+    }
+}
