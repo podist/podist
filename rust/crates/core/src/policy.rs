@@ -40,6 +40,22 @@ pub fn effective_order(chosen: Option<EpisodeOrder>, itunes_type: Option<&str>) 
     })
 }
 
+/// Speeds the notification's speed button cycles through, in order (D44).
+pub const SPEED_PRESETS: [f32; 7] = [1.0, 1.25, 1.5, 1.75, 2.0, 0.5, 0.75];
+
+/// The speed after `current` on the notification's speed button: the next preset above it
+/// (a speed set in the app between presets goes up to the next one), wrapping from 2.0 to
+/// 0.5.
+#[must_use]
+pub fn next_speed_preset(current: f32) -> f32 {
+    let mut ascending = SPEED_PRESETS;
+    ascending.sort_by(f32::total_cmp);
+    ascending
+        .into_iter()
+        .find(|&p| p > current + 0.01)
+        .unwrap_or(ascending[0])
+}
+
 /// What the next-episode policy needs to know about an episode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpisodeInfo {
@@ -347,6 +363,29 @@ mod tests {
         ]);
         assert_eq!(next_episode(8, &list, NewestFirst, true), Some(7));
         assert_eq!(next_episode(7, &list, OldestFirst, true), Some(8));
+    }
+
+    #[test]
+    fn speed_presets_cycle() {
+        let mut speed = 1.0;
+        let mut seen = vec![speed];
+        for _ in 0..SPEED_PRESETS.len() {
+            speed = next_speed_preset(speed);
+            seen.push(speed);
+        }
+        assert_eq!(seen, [1.0, 1.25, 1.5, 1.75, 2.0, 0.5, 0.75, 1.0]);
+        assert!(
+            (next_speed_preset(1.3) - 1.5).abs() < f32::EPSILON,
+            "between presets: up"
+        );
+        assert!(
+            (next_speed_preset(2.5) - 0.5).abs() < f32::EPSILON,
+            "above all: wrap"
+        );
+        assert!(
+            (next_speed_preset(1.249) - 1.5).abs() < f32::EPSILON,
+            "float noise"
+        );
     }
 
     #[test]

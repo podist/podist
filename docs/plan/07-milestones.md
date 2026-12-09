@@ -37,8 +37,9 @@ Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
 - [ ] AAudio sink (session ID, route-change reopen, stop after 60 s paused) — code and engine
       lifecycle done (D34, D35). Emulator (API 37, debug player): plays, session ID, position
       tracks wall time, skip/pause/speed, stream closes 60 s after pause and resumes on a new
-      stream with the same session, ends at the end. Open until route-change reopen is
-      checked on a device (08 A)
+      stream with the same session, ends at the end. Device (user, 2026-12-09): plays,
+      Bluetooth headset controls work, Bluetooth disconnect pauses. Open until resuming on the
+      speaker after that switch is confirmed (route-change reopen, 08 A)
 - [x] Debug player on the skeleton screen: local files through `App` (URLs come with
       streaming in M5); files from `adb push` to the app's external files dir or the picker
 - [x] `PlaybackService` as `MediaLibraryService` (Auto-ready; browse tree in M3); `RustPlayer`
@@ -46,8 +47,9 @@ Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
       with the app in the background, after its task is removed, and with the screen off
 - [x] Commands declared; notification slots: play/pause, back, forward collapsed (Media3's
       15/30 icons until the bold glyphs of 05 and smart skip's amounts)
-- [ ] Notification overflow: speed (fine steps wanted, 0.1x; exact cycle to confirm; the speed
-      used is remembered per podcast, D39) and mark played (needs the library, M3)
+- [x] Notification overflow: speed cycles the D44 presets (emulator: full cycle); saving it per
+      podcast (D39) comes with the library-backed player
+- [ ] Notification overflow: mark played (needs the library, M3)
 - [x] Skip inputs from app, notification, headset and car routed to `skip_input` (all go
       through `SkipInputs`; emulator: app, notification, media keys; car in 08)
 - [x] Audio focus, becoming-noisy, EQ broadcast. Emulator: focus held as media/speech,

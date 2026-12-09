@@ -90,6 +90,9 @@
   and the whole podcast goes by date. Ties fall back to ids, which follow release order (new
   episodes are inserted oldest first; feeds are taken as newest first unless most
   neighbouring items ascend). Provisional until tried on real feeds.
+- **D44 Notification speed button cycles presets** 1.0 → 1.25 → 1.5 → 1.75 → 2.0 → 0.5 →
+  0.75 → 1.0 (`policy::next_speed_preset`); from a speed set in the app between presets it
+  goes up to the next preset. The in-app control steps 0.1x (06).
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -144,6 +147,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-09 — D44 — notification speed presets — chosen by the user after device testing; a notification button can only cycle, so quarter steps with the slow speeds after 2.0.
 - 2026-12-09 — D39 — per-podcast speed memory — the user expects The Daily at 1.2x and another show at its own last speed, without setting it each time.
 - 2026-12-09 — D40 — no app wake lock (O8) — the audio framework already keeps the CPU awake for an active stream; confirm in the device screen-off test.
 - 2026-12-09 — D41 — system media controls only (O9) — Android 13+ ignores custom media notification layouts.

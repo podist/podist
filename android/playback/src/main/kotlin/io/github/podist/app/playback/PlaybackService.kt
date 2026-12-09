@@ -4,6 +4,7 @@
 package io.github.podist.app.playback
 
 import android.net.Uri
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -13,12 +14,19 @@ import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import io.github.podist.app.core.nextSpeedPreset
 import java.io.File
 
 private const val ROOT_ID = "root"
+
+/** The notification's speed button (05, D44). */
+private val SPEED = SessionCommand("io.github.podist.app.SPEED", Bundle.EMPTY)
 
 /**
  * Background playback (05): a Media3 library service around [RustPlayer]. Media3 runs the
@@ -42,6 +50,7 @@ class PlaybackService : MediaLibraryService() {
     /**
      * Notification slots (05, R13): back and forward beside play/pause, never previous/next
      * episode. They send seek back/forward, which [SkipInputs] turns into skip presses.
+     * Speed sits in the overflow and cycles Rust's presets (D44).
      */
     private fun buttons(): ImmutableList<CommandButton> =
         ImmutableList.of(
@@ -56,6 +65,12 @@ class PlaybackService : MediaLibraryService() {
                 .setDisplayName(getString(R.string.notification_skip_forward))
                 .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
                 .setSlots(CommandButton.SLOT_FORWARD)
+                .build(),
+            CommandButton
+                .Builder(CommandButton.ICON_PLAYBACK_SPEED)
+                .setDisplayName(getString(R.string.notification_speed))
+                .setSessionCommand(SPEED)
+                .setSlots(CommandButton.SLOT_OVERFLOW)
                 .build(),
         )
 
@@ -73,6 +88,33 @@ class PlaybackService : MediaLibraryService() {
     private class Callback(
         private val service: PlaybackService,
     ) : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult =
+            MediaSession.ConnectionResult
+                .AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                        .buildUpon()
+                        .add(SPEED)
+                        .build(),
+                ).build()
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand != SPEED) {
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            }
+            val player = session.player
+            player.setPlaybackSpeed(nextSpeedPreset(player.playbackParameters.speed))
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
