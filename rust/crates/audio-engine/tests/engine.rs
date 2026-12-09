@@ -155,7 +155,8 @@ fn seek_lands_where_asked() {
     let start = Instant::now();
     loop {
         render(&slot, 10);
-        if e.update().position.is_some_and(|p| p.ms >= 800) {
+        // The target shows at once; past it means audio from there is playing.
+        if e.update().position.is_some_and(|p| p.ms > 800) {
             break;
         }
         assert!(
@@ -806,4 +807,75 @@ fn a_seek_past_the_end_ends_the_item() {
         assert!(start.elapsed() < Duration::from_secs(5), "never ended");
     }
     assert!(e.take_events().contains(&EngineEvent::Ended(1)));
+}
+
+/// The seek target stands while pre-seek audio still drains from the device.
+#[test]
+fn a_seek_while_playing_reports_the_target_until_new_audio() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render_realtime(&slot, 100);
+    e.seek(600);
+    for _ in 0..3 {
+        render(&slot, 5);
+        let ms = e.update().position.unwrap().ms;
+        assert!(ms >= 600, "target, not the old position: {ms}");
+    }
+}
+
+/// A seek past the end reports the end, not the requested target.
+#[test]
+fn a_seek_past_the_end_reports_the_end() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render_realtime(&slot, 100);
+    e.seek(60_000);
+    assert_eq!(
+        e.update().position.unwrap().ms,
+        60_000,
+        "the target, until it lands"
+    );
+    let start = Instant::now();
+    while e.update().position.unwrap().ms > 1000 {
+        render(&slot, 10);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "never clamped to the item"
+        );
+    }
+}
+
+/// A start past the end ends the item, with nothing heard on the stream.
+#[test]
+fn a_start_past_the_end_ends() {
+    let (mut e, slot) = engine();
+    e.load(Item {
+        start_ms: 2_000_000,
+        ..item(1, "tone_44k_stereo.flac")
+    });
+    e.play();
+    let start = Instant::now();
+    while e.update().state != State::Ended {
+        render(&slot, 10);
+        assert!(start.elapsed() < Duration::from_secs(5), "never ended");
+    }
+    assert!(e.take_events().contains(&EngineEvent::Ended(1)));
+}
+
+/// A skip right after a load counts from the new item's start.
+#[test]
+fn a_skip_after_a_load_counts_from_the_new_start() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render_realtime(&slot, 500);
+    e.load(item(2, "tone_44k_stereo.flac"));
+    e.skip_by(200);
+    let pos = e.update().position.unwrap();
+    assert_eq!((pos.source, pos.ms), (2, 200));
 }

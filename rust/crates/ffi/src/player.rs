@@ -1,21 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Playback for the app: the audio engine behind `App`, its state for Kotlin, and the skip
-//! inputs (05). The engine is created on first use, so `App` works without an audio device.
+//! inputs (05).
+//!
+//! A control thread owns the engine (01 threads). Calls from Kotlin only queue a command
+//! and read the last published state, so they never block the caller (often the main
+//! thread) on a stream open, a route-change restart or a flush. The thread creates the
+//! engine on first playback (so `App` works without an audio device), opens files, runs the
+//! engine's housekeeping, and publishes state after every command and on every tick.
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use audio_engine::decode::{Decoder, SymphoniaDecoder};
 use audio_engine::engine::{Engine, EngineConfig, EngineEvent, State, Status};
 use audio_engine::pipeline::Item;
 use audio_engine::sink::Sink;
 
-use crate::AppError;
-
 /// Fixed skip steps until smart skip (M8, 10): back 15 s, forward 30 s.
-pub const BACK_MS: u64 = 15_000;
-pub const FORWARD_MS: u64 = 30_000;
+pub const BACK_MS: i64 = 15_000;
+pub const FORWARD_MS: i64 = 30_000;
+
+/// Ticks: ~4 Hz while playing or buffering (02), 1 Hz otherwise (the engine's housekeeping
+/// still needs it).
+const TICK_ACTIVE: Duration = Duration::from_millis(250);
+const TICK_IDLE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PlaybackState {
@@ -47,6 +59,20 @@ pub struct PlayerState {
     pub position_ms: Option<u64>,
     pub duration_ms: Option<u64>,
     pub speed: f32,
+    /// The AAudio session, for the system EQ broadcast (R3, 05); `None` before the first
+    /// playback and on the host.
+    pub audio_session_id: Option<i32>,
+}
+
+impl PlayerState {
+    pub(crate) const IDLE: Self = Self {
+        state: PlaybackState::Idle,
+        item_id: None,
+        position_ms: None,
+        duration_ms: None,
+        speed: 1.0,
+        audio_session_id: None,
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -55,169 +81,250 @@ pub enum SkipDirection {
     Forward,
 }
 
-/// Callbacks into Kotlin. They arrive on Rust threads: Kotlin hops to the main looper
+/// Callbacks into Kotlin. They arrive on a Rust thread: Kotlin hops to the main looper
 /// before touching Media3 or UI (01).
 #[uniffi::export(with_foreign)]
 pub trait AppEvents: Send + Sync {
-    /// About 4 Hz while playing, and whenever the state changes otherwise.
+    /// Right after every control call, ~4 Hz while playing or buffering, and on any change
+    /// otherwise.
     fn player_state(&self, state: PlayerState);
-    /// An item stopped with an error (not an ending: 02).
-    fn playback_error(&self, item_id: u64, message: String);
+    /// Playback failed: a file that can't be read or played, an item that stopped with an
+    /// error (not an ending: 02), or no audio output. `item_id` is `None` when no item is
+    /// to blame.
+    fn playback_error(&self, item_id: Option<u64>, message: String);
 }
 
-type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send + Sync>;
+pub type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send>;
 
-/// The engine, created on first use, plus what `PlayerState` needs beyond engine status.
+enum Command {
+    PlayFile {
+        path: String,
+        item_id: u64,
+        start_ms: u64,
+    },
+    Play,
+    Pause,
+    SeekTo(u64),
+    Skip(SkipDirection),
+    SetSpeed(f32),
+}
+
+/// The handle `App` holds. Dropping it stops the control thread without waiting for it.
 pub struct Player {
-    engine: Mutex<Option<Engine>>,
-    make_sink: SinkFactory,
-    durations: Mutex<HashMap<u64, u64>>,
-    events: Arc<dyn AppEvents>,
-    last_sent: Mutex<Option<PlayerState>>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+    commands: Sender<Command>,
+    state: Arc<Mutex<PlayerState>>,
 }
 
 impl Player {
-    pub fn new(make_sink: SinkFactory, events: Arc<dyn AppEvents>) -> Self {
-        Self {
-            engine: Mutex::new(None),
+    /// Starts the control thread.
+    ///
+    /// # Errors
+    /// If the thread can't be spawned.
+    pub fn start(make_sink: SinkFactory, events: Arc<dyn AppEvents>) -> std::io::Result<Self> {
+        let (commands, rx) = mpsc::channel();
+        let state = Arc::new(Mutex::new(PlayerState::IDLE));
+        let control = Control {
+            engine: None,
             make_sink,
-            durations: Mutex::new(HashMap::new()),
+            durations: HashMap::new(),
             events,
-            last_sent: Mutex::new(None),
+            state: Arc::clone(&state),
+            last_sent: None,
+        };
+        thread::Builder::new()
+            .name("podist-player".into())
+            .spawn(move || control.run(&rx))?;
+        Ok(Self { commands, state })
+    }
+
+    fn send(&self, command: Command) {
+        // The thread only exits once this handle is gone.
+        let _ = self.commands.send(command);
+    }
+
+    /// Opens `path` and plays it from `start_ms`, replacing whatever was playing. Errors
+    /// arrive through `AppEvents::playback_error`.
+    pub fn play_file(&self, path: String, item_id: u64, start_ms: u64) {
+        self.send(Command::PlayFile {
+            path,
+            item_id,
+            start_ms,
+        });
+    }
+
+    pub fn play(&self) {
+        self.send(Command::Play);
+    }
+
+    pub fn pause(&self) {
+        self.send(Command::Pause);
+    }
+
+    pub fn seek_to(&self, ms: u64) {
+        self.send(Command::SeekTo(ms));
+    }
+
+    /// One press of back/forward from any source (app, notification, headset, car: 05).
+    /// Fixed steps for now; tap counting and smart skip come in M8 (D22).
+    pub fn skip_input(&self, direction: SkipDirection) {
+        self.send(Command::Skip(direction));
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        self.send(Command::SetSpeed(speed));
+    }
+
+    /// The last published state.
+    pub fn state(&self) -> PlayerState {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// The control thread's state.
+struct Control {
+    engine: Option<Engine>,
+    make_sink: SinkFactory,
+    /// Durations of the items that may be audible (the one heard and the one loaded).
+    durations: HashMap<u64, u64>,
+    events: Arc<dyn AppEvents>,
+    state: Arc<Mutex<PlayerState>>,
+    last_sent: Option<PlayerState>,
+}
+
+impl Control {
+    fn run(mut self, rx: &Receiver<Command>) {
+        let mut next_tick = Instant::now();
+        loop {
+            let wait = next_tick.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(command) => {
+                    self.handle(command);
+                    // Every call gets an answer at once (e.g. Playing right after play).
+                    self.publish(true);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    let active = self.publish(false);
+                    next_tick = Instant::now() + if active { TICK_ACTIVE } else { TICK_IDLE };
+                }
+                // `Player` dropped: the engine stops here, off the caller's thread.
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
         }
     }
 
-    /// Runs `f` on the engine, creating it first if needed.
-    fn with_engine<T>(&self, f: impl FnOnce(&mut Engine) -> T) -> Result<T, AppError> {
-        let mut slot = lock(&self.engine);
-        if slot.is_none() {
-            let engine = Engine::new((self.make_sink)(), EngineConfig::default())
-                .map_err(|e| AppError::Audio(e.to_string()))?;
-            *slot = Some(engine);
+    /// The engine, created first if needed. A failure is reported and `None` returned.
+    fn engine(&mut self, item_id: Option<u64>) -> Option<&mut Engine> {
+        if self.engine.is_none() {
+            match Engine::new((self.make_sink)(), EngineConfig::default()) {
+                Ok(engine) => self.engine = Some(engine),
+                Err(e) => {
+                    self.events
+                        .playback_error(item_id, format!("audio output: {e}"));
+                    return None;
+                }
+            }
         }
-        // Just ensured above.
-        slot.as_mut()
-            .map(f)
-            .ok_or_else(|| AppError::Internal("no engine".into()))
+        self.engine.as_mut()
     }
 
-    /// Opens `path` and plays it from `start_ms`, replacing whatever was playing.
-    pub fn play_file(&self, path: &str, item_id: u64, start_ms: u64) -> Result<(), AppError> {
-        let file = File::open(path).map_err(|e| AppError::Storage(format!("{path}: {e}")))?;
-        let decoder: Box<dyn Decoder> = Box::new(
-            SymphoniaDecoder::open(Box::new(file))
-                .map_err(|e| AppError::Unsupported(e.to_string()))?,
-        );
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::PlayFile {
+                path,
+                item_id,
+                start_ms,
+            } => self.play_file(&path, item_id, start_ms),
+            Command::Play => {
+                if let Some(e) = self.engine(None) {
+                    e.play();
+                }
+            }
+            // The rest act only on an engine that exists: before the first playback there
+            // is nothing to pause, seek or skip.
+            Command::Pause => self.with_engine(Engine::pause),
+            Command::SeekTo(ms) => self.with_engine(|e| e.seek(ms)),
+            Command::Skip(direction) => self.with_engine(|e| {
+                e.skip_by(match direction {
+                    SkipDirection::Back => -BACK_MS,
+                    SkipDirection::Forward => FORWARD_MS,
+                });
+            }),
+            Command::SetSpeed(speed) => self.with_engine(|e| e.set_speed(speed)),
+        }
+    }
+
+    fn with_engine(&mut self, f: impl FnOnce(&mut Engine)) {
+        if let Some(e) = self.engine.as_mut() {
+            f(e);
+        }
+    }
+
+    fn play_file(&mut self, path: &str, item_id: u64, start_ms: u64) {
+        let decoder = match File::open(path) {
+            Err(e) => Err(format!("{path}: {e}")),
+            Ok(file) => SymphoniaDecoder::open(Box::new(file)).map_err(|e| e.to_string()),
+        };
+        let decoder: Box<dyn Decoder> = match decoder {
+            Ok(d) => Box::new(d),
+            Err(message) => return self.events.playback_error(Some(item_id), message),
+        };
+        let heard = self.last_sent.as_ref().and_then(|s| s.item_id);
+        self.durations.retain(|&id, _| Some(id) == heard);
         if let Some(ms) = decoder.duration_ms() {
-            lock(&self.durations).insert(item_id, ms);
+            self.durations.insert(item_id, ms);
+        } else {
+            self.durations.remove(&item_id);
         }
-        self.with_engine(|e| {
+        if let Some(e) = self.engine(Some(item_id)) {
             e.load(Item {
                 id: item_id,
                 decoder,
                 start_ms,
             });
             e.play();
-        })
-    }
-
-    pub fn play(&self) -> Result<(), AppError> {
-        self.with_engine(Engine::play)
-    }
-
-    pub fn pause(&self) {
-        if let Some(e) = lock(&self.engine).as_mut() {
-            e.pause();
         }
     }
 
-    pub fn seek_to(&self, ms: u64) {
-        if let Some(e) = lock(&self.engine).as_mut() {
-            e.seek(ms);
-        }
-    }
-
-    /// One press of back/forward from any source (app, notification, headset, car: 05).
-    /// Fixed steps for now; tap counting and smart skip come in M8 (D22).
-    pub fn skip_input(&self, direction: SkipDirection) {
-        if let Some(e) = lock(&self.engine).as_mut()
-            && let Some(pos) = e.update().position
-        {
-            let target = match direction {
-                SkipDirection::Back => pos.ms.saturating_sub(BACK_MS),
-                SkipDirection::Forward => pos.ms.saturating_add(FORWARD_MS),
-            };
-            e.seek(target);
-        }
-    }
-
-    pub fn set_speed(&self, speed: f32) {
-        if let Some(e) = lock(&self.engine).as_mut() {
-            e.set_speed(speed);
-        }
-    }
-
-    /// The AAudio session, for the system EQ broadcast (R3, 05).
-    pub fn audio_session_id(&self) -> Option<i32> {
-        lock(&self.engine)
-            .as_ref()
-            .and_then(|e| e.sink_info().session_id)
-    }
-
-    /// Current state, without callbacks.
-    pub fn state(&self) -> PlayerState {
-        let status = lock(&self.engine).as_mut().map(Engine::update);
-        self.to_state(status)
-    }
-
-    fn to_state(&self, status: Option<Status>) -> PlayerState {
-        let Some(s) = status else {
-            return PlayerState {
-                state: PlaybackState::Idle,
-                item_id: None,
-                position_ms: None,
-                duration_ms: None,
-                speed: 1.0,
-            };
-        };
-        let item_id = s.position.map(|p| p.source);
+    fn to_state(&self, status: Status, session: Option<i32>) -> PlayerState {
+        let item_id = status.position.map(|p| p.source);
         PlayerState {
-            state: s.state.into(),
+            state: status.state.into(),
             item_id,
-            position_ms: s.position.map(|p| p.ms),
-            duration_ms: item_id.and_then(|id| lock(&self.durations).get(&id).copied()),
-            speed: s.speed,
+            position_ms: status.position.map(|p| p.ms),
+            duration_ms: item_id.and_then(|id| self.durations.get(&id).copied()),
+            speed: status.speed,
+            audio_session_id: session,
         }
     }
 
-    /// One tick of the ticker: engine housekeeping, events, and the state callback (every
-    /// tick while playing, on change otherwise). Returns whether audio is playing, so the
-    /// ticker can slow down when it isn't.
-    pub fn tick(&self) -> bool {
-        let (status, events) = {
-            let mut slot = lock(&self.engine);
-            let Some(e) = slot.as_mut() else {
-                return false;
-            };
-            (e.update(), e.take_events())
+    /// Updates the engine (its housekeeping included), reports failures, and publishes the
+    /// state: to `Player::state` always, to Kotlin when `force`d, while playing or
+    /// buffering, or on a change. Returns whether playback is active (playing or
+    /// buffering), so ticks can slow down when it isn't.
+    fn publish(&mut self, force: bool) -> bool {
+        let Some(e) = self.engine.as_mut() else {
+            return false;
         };
-        for event in events {
+        let status = e.update();
+        let session = e.sink_info().session_id;
+        for event in e.take_events() {
             if let EngineEvent::Failed { id, error } = event {
-                self.events.playback_error(id, error);
+                self.events.playback_error(Some(id), error);
             }
         }
-        let state = self.to_state(Some(status));
-        let playing = state.state == PlaybackState::Playing;
-        let mut last = lock(&self.last_sent);
-        if playing || last.as_ref() != Some(&state) {
-            *last = Some(state.clone());
-            drop(last);
+        let state = self.to_state(status, session);
+        let active = matches!(
+            state.state,
+            PlaybackState::Playing | PlaybackState::Buffering
+        );
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state.clone();
+        if force || active || self.last_sent.as_ref() != Some(&state) {
+            self.last_sent = Some(state.clone());
             self.events.player_state(state);
         }
-        playing
+        active
     }
 }

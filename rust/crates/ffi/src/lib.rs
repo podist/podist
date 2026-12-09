@@ -15,13 +15,8 @@ use tokio::task::{JoinError, JoinHandle};
 mod android_init;
 mod player;
 
-use player::Player;
 pub use player::{AppEvents, PlaybackState, PlayerState, SkipDirection};
-
-/// How often the ticker updates the engine and Kotlin: ~4 Hz while playing (02), 1 Hz
-/// otherwise (the engine's housekeeping still needs it).
-const TICK_PLAYING: std::time::Duration = std::time::Duration::from_millis(250);
-const TICK_IDLE: std::time::Duration = std::time::Duration::from_secs(1);
+use player::{Player, SinkFactory};
 
 uniffi::setup_scaffolding!();
 
@@ -45,15 +40,6 @@ pub struct AppConfig {
 pub enum AppError {
     #[error("{0}")]
     Network(String),
-    /// Not audio we can play (yet: the MediaCodec fallback comes in M6).
-    #[error("{0}")]
-    Unsupported(String),
-    /// A file can't be read.
-    #[error("{0}")]
-    Storage(String),
-    /// No usable audio output.
-    #[error("audio output: {0}")]
-    Audio(String),
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -74,7 +60,7 @@ pub struct App {
     /// Owned only so `Drop` can shut it down without blocking.
     runtime: Option<Runtime>,
     http: Http,
-    player: Arc<Player>,
+    player: Player,
 }
 
 impl std::fmt::Debug for App {
@@ -83,12 +69,15 @@ impl std::fmt::Debug for App {
     }
 }
 
-/// The platform's audio output: AAudio on Android, cpal elsewhere.
+/// The platform's audio output: AAudio on Android; on a desktop, cpal with the `cpal`
+/// feature, otherwise silence (host builds for bindings and tests need no audio stack).
 fn default_sink() -> Box<dyn Sink> {
     #[cfg(target_os = "android")]
     return Box::new(audio_aaudio::AAudioSink::new());
-    #[cfg(not(target_os = "android"))]
-    Box::new(audio_cpal::CpalSink::new())
+    #[cfg(all(not(target_os = "android"), feature = "cpal"))]
+    return Box::new(audio_cpal::CpalSink::new());
+    #[cfg(all(not(target_os = "android"), not(feature = "cpal")))]
+    Box::new(audio_engine::null::NullSink::new(48_000, 2))
 }
 
 impl Drop for App {
@@ -114,23 +103,14 @@ impl App {
     }
 
     /// Plays a local file from `start_ms`, replacing whatever was playing. `item_id` comes
-    /// back in `PlayerState` (episodes get their ids from the library in M3).
-    ///
-    /// # Errors
-    /// [`AppError::Storage`] if the file can't be read, [`AppError::Unsupported`] if it isn't
-    /// playable audio, [`AppError::Audio`] if there is no audio output.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "UniFFI passes strings by value"
-    )]
-    pub fn play_file(&self, path: String, item_id: u64, start_ms: u64) -> Result<(), AppError> {
-        self.player.play_file(&path, item_id, start_ms)
+    /// back in `PlayerState` (episodes get their ids from the library in M3). Like every
+    /// control call, it returns at once; failures arrive as `AppEvents::playback_error`.
+    pub fn play_file(&self, path: String, item_id: u64, start_ms: u64) {
+        self.player.play_file(path, item_id, start_ms);
     }
 
-    /// # Errors
-    /// [`AppError::Audio`] if there is no audio output.
-    pub fn play(&self) -> Result<(), AppError> {
-        self.player.play()
+    pub fn play(&self) {
+        self.player.play();
     }
 
     pub fn pause(&self) {
@@ -150,11 +130,7 @@ impl App {
         self.player.set_speed(speed);
     }
 
-    /// For the system EQ broadcast (R3); `None` until audio has played.
-    pub fn audio_session_id(&self) -> Option<i32> {
-        self.player.audio_session_id()
-    }
-
+    /// The last published state (doesn't wait for the player).
     pub fn player_state(&self) -> PlayerState {
         self.player.state()
     }
@@ -173,7 +149,7 @@ impl App {
     fn build(
         config: &AppConfig,
         events: Arc<dyn AppEvents>,
-        make_sink: Box<dyn Fn() -> Box<dyn Sink> + Send + Sync>,
+        make_sink: SinkFactory,
     ) -> Result<Arc<Self>, AppError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -181,19 +157,13 @@ impl App {
             .enable_all()
             .build()
             .map_err(|e| AppError::Internal(format!("can't start runtime: {e}")))?;
-        let player = Arc::new(Player::new(make_sink, events));
-        // The ticker: engine housekeeping and state callbacks (01: AppEvents).
-        let ticker = Arc::clone(&player);
-        runtime.spawn(async move {
-            loop {
-                let playing = ticker.tick();
-                tokio::time::sleep(if playing { TICK_PLAYING } else { TICK_IDLE }).await;
-            }
-        });
+        let http = Http::new(&config.user_agent)?;
+        let player = Player::start(make_sink, events)
+            .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
         Ok(Arc::new(Self {
             handle: runtime.handle().clone(),
             runtime: Some(runtime),
-            http: Http::new(&config.user_agent)?,
+            http,
             player,
         }))
     }
@@ -239,14 +209,14 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         states: std::sync::Mutex<Vec<PlayerState>>,
-        errors: std::sync::Mutex<Vec<(u64, String)>>,
+        errors: std::sync::Mutex<Vec<(Option<u64>, String)>>,
     }
 
     impl AppEvents for Recorder {
         fn player_state(&self, state: PlayerState) {
             self.states.lock().unwrap().push(state);
         }
-        fn playback_error(&self, item_id: u64, message: String) {
+        fn playback_error(&self, item_id: Option<u64>, message: String) {
             self.errors.lock().unwrap().push((item_id, message));
         }
     }
@@ -259,12 +229,7 @@ mod tests {
 
     /// An app whose audio goes to a real-time null sink (no audio hardware needed).
     fn app_with(events: Arc<Recorder>) -> Arc<App> {
-        App::build(
-            &config(),
-            events,
-            Box::new(|| Box::new(audio_engine::null::NullSink::new(48_000, 2))),
-        )
-        .unwrap()
+        App::build(&config(), events, Box::new(default_sink)).unwrap()
     }
 
     fn app() -> Arc<App> {
@@ -291,8 +256,7 @@ mod tests {
         let events = Arc::new(Recorder::default());
         let app = app_with(Arc::clone(&events));
         assert_eq!(app.player_state().state, PlaybackState::Idle);
-        app.play_file(fixture("tone_44k_stereo.flac"), 7, 0)
-            .unwrap();
+        app.play_file(fixture("tone_44k_stereo.flac"), 7, 0);
         wait_until("playing past 200 ms", || {
             app.player_state().position_ms.is_some_and(|ms| ms > 200)
         });
@@ -309,14 +273,13 @@ mod tests {
                 .iter()
                 .any(|st| st.state == PlaybackState::Playing && st.item_id == Some(7))
         });
-        assert_eq!(app.audio_session_id(), None, "no session on the host");
+        assert_eq!(s.audio_session_id, None, "no session on the host");
     }
 
     #[test]
     fn pause_play_skip_and_speed() {
         let app = app();
-        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0)
-            .unwrap();
+        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
         wait_until("playing", || {
             app.player_state().position_ms.is_some_and(|ms| ms > 100)
         });
@@ -338,7 +301,7 @@ mod tests {
         });
         app.seek_to(600);
         app.set_speed(1.5);
-        app.play().unwrap();
+        app.play();
         wait_until("playing at 1.5x", || {
             let s = app.player_state();
             s.state == PlaybackState::Playing && (s.speed - 1.5).abs() < f32::EPSILON
@@ -356,24 +319,81 @@ mod tests {
         app.seek_to(100);
         app.skip_input(SkipDirection::Forward);
         app.set_speed(2.0);
-        assert_eq!(app.player_state().state, PlaybackState::Idle);
-        assert_eq!(app.audio_session_id(), None);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(app.player_state(), PlayerState::IDLE);
     }
 
     #[test]
-    fn bad_files_are_errors() {
-        let app = app();
-        let err = app.play_file("/nonexistent.mp3".into(), 1, 0).unwrap_err();
-        assert!(
-            matches!(&err, AppError::Storage(m) if m.contains("/nonexistent.mp3")),
-            "{err:?}"
-        );
+    fn controls_answer_at_once_and_drop_does_not_wait() {
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        wait_until("playing", || {
+            app.player_state().state == PlaybackState::Playing
+        });
+        app.pause();
+        // A state callback right after the call, well before the 1 s idle tick.
+        wait_until("paused callback", || {
+            events.states.lock().unwrap().last().map(|s| s.state) == Some(PlaybackState::Paused)
+        });
+        let start = std::time::Instant::now();
+        drop(app);
+        assert!(start.elapsed() < Duration::from_millis(50), "drop blocked");
+    }
+
+    /// A sink that has no device.
+    struct NoDevice;
+    impl Sink for NoDevice {
+        fn open(
+            &mut self,
+            _: audio_engine::sink::SinkConfig,
+        ) -> Result<audio_engine::sink::SinkInfo, audio_engine::sink::SinkError> {
+            Err(audio_engine::sink::SinkError::NoDevice)
+        }
+        fn start(
+            &mut self,
+            _: Box<dyn audio_engine::sink::RenderFn>,
+        ) -> Result<(), audio_engine::sink::SinkError> {
+            unreachable!("never opened")
+        }
+        fn stop(&mut self) -> Result<(), audio_engine::sink::SinkError> {
+            Ok(())
+        }
+        fn presented_frames(&self) -> Option<(u64, std::time::Instant)> {
+            None
+        }
+        fn session_id(&self) -> Option<i32> {
+            None
+        }
+    }
+
+    #[test]
+    fn no_audio_output_is_a_playback_error() {
+        let events = Arc::new(Recorder::default());
+        let app = App::build(&config(), events.clone(), Box::new(|| Box::new(NoDevice))).unwrap();
+        app.play_file(fixture("tone_44k_stereo.flac"), 3, 0);
+        app.play();
+        wait_until("two errors", || events.errors.lock().unwrap().len() == 2);
+        let errors = events.errors.lock().unwrap();
+        assert_eq!(errors[0].0, Some(3));
+        assert_eq!(errors[1].0, None);
+        assert!(errors[0].1.starts_with("audio output: "), "{}", errors[0].1);
+        assert_eq!(app.player_state().state, PlaybackState::Idle);
+    }
+
+    #[test]
+    fn bad_files_are_playback_errors() {
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        app.play_file("/nonexistent.mp3".into(), 1, 0);
         let not_audio = std::env::temp_dir().join("podist-ffi-not-audio.txt");
         std::fs::write(&not_audio, b"hello").unwrap();
-        let err = app
-            .play_file(not_audio.display().to_string(), 1, 0)
-            .unwrap_err();
-        assert!(matches!(err, AppError::Unsupported(_)), "{err:?}");
+        app.play_file(not_audio.display().to_string(), 2, 0);
+        wait_until("two errors", || events.errors.lock().unwrap().len() == 2);
+        let errors = events.errors.lock().unwrap();
+        assert_eq!(errors[0].0, Some(1));
+        assert!(errors[0].1.contains("/nonexistent.mp3"), "{}", errors[0].1);
+        assert_eq!(errors[1].0, Some(2));
         assert!(format!("{app:?}").contains("App"));
     }
 
