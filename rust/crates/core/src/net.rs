@@ -19,6 +19,9 @@ pub enum NetError {
     Redirects,
     #[error("not a web address: {0}")]
     BadUrl(String),
+    /// Bigger than any feed: likely an audio file or a stream, not a feed.
+    #[error("too large for a feed")]
+    TooLarge,
 }
 
 /// Validators from an earlier response, for a conditional GET (03).
@@ -31,8 +34,11 @@ pub struct Validators {
 /// A conditional GET's outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fetched {
-    /// 304: what we have is current.
-    NotModified { moved_to: Option<String> },
+    /// 304: what we have is current. A server may send fresh validators with it.
+    NotModified {
+        validators: Validators,
+        moved_to: Option<String>,
+    },
     Body {
         body: Vec<u8>,
         validators: Validators,
@@ -42,6 +48,10 @@ pub enum Fetched {
 
 /// Redirects followed before giving up.
 const MAX_REDIRECTS: usize = 10;
+
+/// Per-feed limits (03): the whole fetch, and the body (large feeds run to ~20 MB).
+const FEED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const MAX_FEED_BYTES: usize = if cfg!(test) { 64 << 10 } else { 64 << 20 };
 
 /// `error: cause: cause ...`
 fn chain(e: &dyn std::error::Error) -> String {
@@ -73,6 +83,7 @@ impl Http {
         let manual = reqwest::Client::builder()
             .user_agent(user_agent)
             .redirect(reqwest::redirect::Policy::none())
+            .timeout(FEED_TIMEOUT)
             .build()?;
         Ok(Self { client, manual })
     }
@@ -86,8 +97,9 @@ impl Http {
         Ok(self.client.get(url).send().await?.status().as_u16())
     }
 
-    /// A conditional GET of `url` with `validators`. `moved_to` is where the URL now
-    /// permanently lives (an unbroken chain of 301/308 from the start), if it moved.
+    /// A conditional GET of `url` with `validators`, for feeds: 20 s at most for each
+    /// request, bodies up to 64 MB. `moved_to` is where the URL now permanently lives (an
+    /// unbroken chain of 301/308 from the start), if it moved.
     ///
     /// # Errors
     /// [`NetError`] on network failure, an error status or a redirect loop.
@@ -123,12 +135,6 @@ impl Http {
                 current = next;
                 continue;
             }
-            if status == reqwest::StatusCode::NOT_MODIFIED {
-                return Ok(Fetched::NotModified { moved_to });
-            }
-            if !status.is_success() {
-                return Err(NetError::Status(status.as_u16()));
-            }
             let header = |name| {
                 response
                     .headers()
@@ -140,7 +146,29 @@ impl Http {
                 etag: header(reqwest::header::ETAG),
                 last_modified: header(reqwest::header::LAST_MODIFIED),
             };
-            let body = response.bytes().await?.to_vec();
+            if status == reqwest::StatusCode::NOT_MODIFIED {
+                return Ok(Fetched::NotModified {
+                    validators,
+                    moved_to,
+                });
+            }
+            if !status.is_success() {
+                return Err(NetError::Status(status.as_u16()));
+            }
+            if response
+                .content_length()
+                .is_some_and(|n| n > MAX_FEED_BYTES as u64)
+            {
+                return Err(NetError::TooLarge);
+            }
+            let mut response = response;
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                if body.len() + chunk.len() > MAX_FEED_BYTES {
+                    return Err(NetError::TooLarge);
+                }
+                body.extend_from_slice(&chunk);
+            }
             return Ok(Fetched::Body {
                 body,
                 validators,
@@ -218,7 +246,13 @@ mod tests {
             .get_conditional(&url, &validators)
             .await
             .unwrap();
-        assert_eq!(got, Fetched::NotModified { moved_to: None });
+        assert_eq!(
+            got,
+            Fetched::NotModified {
+                validators: Validators::default(),
+                moved_to: None
+            }
+        );
         let head = &server.await.unwrap()[0];
         assert!(head.contains("if-none-match: \"v1\""), "{head}");
         assert!(
@@ -245,6 +279,7 @@ mod tests {
         assert_eq!(
             got,
             Fetched::NotModified {
+                validators: Validators::default(),
                 moved_to: Some(format!("{url}/c"))
             }
         );
@@ -273,6 +308,28 @@ mod tests {
         assert!(matches!(
             http.get_conditional(&url, &Validators::default()).await,
             Err(NetError::Redirects)
+        ));
+        let (url, _s) = serve_seq(vec![format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_FEED_BYTES + 1
+        )])
+        .await;
+        assert!(
+            matches!(
+                http.get_conditional(&url, &Validators::default()).await,
+                Err(NetError::TooLarge)
+            ),
+            "refused by its length before reading"
+        );
+        // Without a length: stopped while reading.
+        let big = "x".repeat(MAX_FEED_BYTES + 1);
+        let (url, _s) = serve_seq(vec![format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{big}"
+        )])
+        .await;
+        assert!(matches!(
+            http.get_conditional(&url, &Validators::default()).await,
+            Err(NetError::TooLarge)
         ));
         let err = http
             .get_conditional("not a url", &Validators::default())

@@ -11,8 +11,13 @@ use rusqlite::Connection;
 
 /// A database failure. Not expected in normal use (disk full, corrupt file).
 #[derive(Debug, thiserror::Error)]
-#[error("database: {0}")]
-pub struct DbError(#[from] rusqlite::Error);
+pub enum DbError {
+    #[error("database: {0}")]
+    Sql(#[from] rusqlite::Error),
+    /// Written by a newer podist (e.g. a restored backup): this build can't read it.
+    #[error("database: {schema} is version {version}, newer than this app knows")]
+    TooNew { schema: String, version: i64 },
+}
 
 /// `userdata.db` migrations: entry `n` takes the file from version `n` to `n + 1`.
 const USERDATA: &[&str] = &[include_str!("db/userdata_v1.sql")];
@@ -72,15 +77,26 @@ impl Db {
     }
 }
 
-/// Runs the steps of `schema` past its `user_version`, each in its own transaction.
+/// Runs the steps of `schema` past its `user_version`, each in its own transaction (a
+/// failed step rolls back).
 fn migrate(conn: &Connection, schema: &str, steps: &[&str]) -> Result<(), DbError> {
     let version: i64 = conn.pragma_query_value(Some(schema), "user_version", |r| r.get(0))?;
-    let done = usize::try_from(version).unwrap_or(0);
+    let done = usize::try_from(version)
+        .ok()
+        .filter(|&v| v <= steps.len())
+        .ok_or_else(|| DbError::TooNew {
+            schema: schema.to_owned(),
+            version,
+        })?;
     for (i, step) in steps.iter().enumerate().skip(done) {
-        conn.execute_batch(&format!(
-            "BEGIN; {step}\nPRAGMA {schema}.user_version = {}; COMMIT;",
-            i + 1
-        ))?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(step)?;
+        tx.pragma_update(
+            Some(schema),
+            "user_version",
+            i64::try_from(i + 1).unwrap_or(i64::MAX),
+        )?;
+        tx.commit()?;
     }
     Ok(())
 }
@@ -174,6 +190,35 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.to_string().contains("FOREIGN KEY"), "{err}");
+    }
+
+    #[test]
+    fn a_newer_or_broken_schema_version_is_refused() {
+        for v in [99, -1] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute("ATTACH DATABASE ':memory:' AS cache", [])
+                .unwrap();
+            conn.pragma_update(None, "user_version", v).unwrap();
+            let err = Db::init(conn).unwrap_err();
+            assert!(
+                matches!(err, DbError::TooNew { version, .. } if version == v),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_step_rolls_back() {
+        let conn = Connection::open_in_memory().unwrap();
+        let err = migrate(&conn, "main", &["CREATE TABLE a (x); CREATE TABLE a (x);"]);
+        assert!(err.is_err());
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        let tables: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((v, tables), (0, 0));
     }
 
     #[test]

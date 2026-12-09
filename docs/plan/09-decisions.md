@@ -127,8 +127,6 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
-- 2026-12-09 — migrations are numbered SQL steps keyed on each file's `PRAGMA user_version` instead of rusqlite_migration/refinery — `cache.db` is attached on the same connection, which those crates don't version separately; the hand-rolled loop is a few lines.
-- 2026-12-09 — feed-rs 3.1 kept, with workarounds (03 Feed refresh) — it rejects a whole feed over one empty text element (The Daily failed), drops items' iTunes tags without other iTunes text and misreads `MM:SS` durations; replacing it with our own quick-xml parser stays an option if more gaps show up.
 - 2026-12-09 — D38 — numbered control calls — without them SimpleBasePlayer either shows a stale Rust state right after each call (position and speed flicker back) or guesses when the call took effect.
 - 2026-12-08 — D22 — tap counter and `resolve_skip` call moved from the engine control thread to core — `resolve_skip` is in core, and the MIT engine must not depend on core or know skip concepts (D20).
 - 2026-12-08 — D23 — single in-order writer for `.part`; out-of-range seeks stream from a separate, unsaved range request — streamer and downloader writing one file out of order would splice responses (L1).

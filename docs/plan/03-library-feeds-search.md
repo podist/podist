@@ -133,7 +133,12 @@ state reattaches by `(subscription_id, guid)`.
   when the first fetch or parse fails.
 - Episode identity: `guid`; fall back to a hash of the enclosure URL when missing.
 - Refresh writes only `cache.db`; it never touches `userdata.db` listening state (L2).
-- Feed moves: on HTTP 301 or `itunes:new-feed-url`, update `subscription.feed_url`.
+- Feed moves: on HTTP 301/308 (an unbroken chain from the stored URL) or
+  `itunes:new-feed-url`, update `subscription.feed_url`. A `new-feed-url` is followed only if
+  it is an http(s) URL that serves a feed right then, and never onto a URL another
+  subscription has.
+- Limits per feed: 20 s per request, 64 MB body (larger is not a feed). A 304 may carry
+  fresh validators; they replace the stored ones.
 - If `itunes:type` changes, podcasts with `episode_order` NULL follow it automatically.
 - Concurrency: 4 feeds at a time, 20 s timeout each, per-host politeness.
 

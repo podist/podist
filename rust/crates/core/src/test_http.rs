@@ -7,8 +7,16 @@ use tokio::net::TcpListener;
 /// Serves one connection per response, in order; returns the base URL and the request
 /// heads received.
 pub async fn serve_seq(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    serve_with(|_| responses).await
+}
+
+/// Like [`serve_seq`], with responses built from the server's base URL.
+pub async fn serve_with(
+    responses: impl FnOnce(&str) -> Vec<String>,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let responses = responses(&url);
     let handle = tokio::spawn(async move {
         let mut heads = Vec::new();
         for response in responses {

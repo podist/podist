@@ -111,11 +111,11 @@ impl Library {
             return Err(NetError::Status(304).into());
         };
         let parsed = feed::parse(&body)?;
-        let feed_url = parsed
-            .new_feed_url
-            .clone()
-            .or(moved_to)
-            .unwrap_or_else(|| url.to_owned());
+        let fetched_url = moved_to.unwrap_or_else(|| url.to_owned());
+        let feed_url = match self.announced_move(&parsed, &fetched_url).await {
+            Some(to) => to,
+            None => fetched_url,
+        };
         self.with_db(|db| {
             if let Some(id) = find(db, &feed_url)? {
                 return Ok(id);
@@ -128,9 +128,31 @@ impl Library {
                 params![feed_url, now()],
             )?;
             let id = conn.last_insert_rowid();
-            write_cache(db, id, &parsed, &validators)?;
+            if let Err(e) = write_cache(db, id, &parsed, &validators) {
+                // Keep the promise: nothing stored when subscribing fails.
+                let _ = db
+                    .conn()
+                    .execute("DELETE FROM subscription WHERE id = ?1", [id]);
+                return Err(e);
+            }
             Ok(id)
         })
+    }
+
+    /// The feed's `itunes:new-feed-url`, if it names another http(s) URL that serves a feed
+    /// right now. Moving to anything else could break the subscription for good.
+    async fn announced_move(&self, feed: &ParsedFeed, current: &str) -> Option<String> {
+        let to = feed.new_feed_url.as_deref()?;
+        let url = reqwest::Url::parse(to).ok()?;
+        if !matches!(url.scheme(), "http" | "https") || to == current {
+            return None;
+        }
+        match self.http.get_conditional(to, &Validators::default()).await {
+            Ok(Fetched::Body { body, moved_to, .. }) if feed::parse(&body).is_ok() => {
+                Some(moved_to.unwrap_or_else(|| to.to_owned()))
+            }
+            _ => None,
+        }
     }
 
     /// Refreshes one podcast with a conditional GET; follows feed moves (301/308 and
@@ -162,13 +184,20 @@ impl Library {
             })?
             .ok_or(LibraryError::NotFound)?;
         match self.http.get_conditional(&url, &validators).await? {
-            Fetched::NotModified { moved_to } => self.with_db(|db| {
+            Fetched::NotModified {
+                validators,
+                moved_to,
+            } => self.with_db(|db| {
                 if let Some(to) = moved_to {
                     move_feed(db, id, &to)?;
                 }
+                // A server may rotate validators on a 304: keep the newest it sent.
                 db.conn().execute(
-                    "UPDATE cache.feed SET last_checked_at = ?2 WHERE subscription_id = ?1",
-                    params![id, now()],
+                    "UPDATE cache.feed SET last_checked_at = ?2,
+                       http_etag = coalesce(?3, http_etag),
+                       http_last_modified = coalesce(?4, http_last_modified)
+                     WHERE subscription_id = ?1",
+                    params![id, now(), validators.etag, validators.last_modified],
                 )?;
                 Ok(Refreshed::NotModified)
             }),
@@ -178,10 +207,13 @@ impl Library {
                 moved_to,
             } => {
                 let parsed = feed::parse(&body)?;
+                let current = moved_to.unwrap_or(url);
+                let to = match self.announced_move(&parsed, &current).await {
+                    Some(to) => to,
+                    None => current,
+                };
                 self.with_db(|db| {
-                    if let Some(to) = parsed.new_feed_url.as_deref().or(moved_to.as_deref()) {
-                        move_feed(db, id, to)?;
-                    }
+                    move_feed(db, id, &to)?;
                     let new_episodes = write_cache(db, id, &parsed, &validators)?;
                     Ok(Refreshed::Updated { new_episodes })
                 })
@@ -199,7 +231,7 @@ impl Library {
             let mut stmt = conn.prepare(
                 "SELECT s.id, s.feed_url, coalesce(f.title, '')
                  FROM subscription s LEFT JOIN cache.feed f ON f.subscription_id = s.id
-                 ORDER BY lower(coalesce(f.title, s.feed_url))",
+                 ORDER BY lower(coalesce(nullif(f.title, ''), s.feed_url))",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok(Podcast {
@@ -341,7 +373,7 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
-    use crate::test_http::{response, serve_seq};
+    use crate::test_http::{response, serve_seq, serve_with};
 
     fn feed_xml(items: &[(&str, &str)], extra_channel: &str) -> String {
         let items = items.iter().fold(String::new(), |mut xml, (guid, title)| {
@@ -431,7 +463,7 @@ mod tests {
     async fn refresh_is_conditional_and_leaves_listening_state_alone() {
         let (url, server) = serve_seq(vec![
             ok(&feed_xml(&[("a", "A")], "")),
-            response("304 Not Modified", "", ""),
+            response("304 Not Modified", "ETag: \"v2\"\r\n", ""),
             ok(&feed_xml(&[("a", "A renamed"), ("b", "B")], "")),
         ])
         .await;
@@ -454,6 +486,11 @@ mod tests {
         );
         let heads = server.await.unwrap();
         assert!(heads[1].contains("if-none-match: \"v1\""), "{}", heads[1]);
+        assert!(
+            heads[2].contains("if-none-match: \"v2\""),
+            "the 304's new ETag: {}",
+            heads[2]
+        );
         let title: String = sql(&lib, "SELECT title FROM cache.episode WHERE guid = 'a'");
         assert_eq!(title, "A renamed");
         let position: i64 = sql(
@@ -478,51 +515,61 @@ mod tests {
         assert!(err.to_string().starts_with("database: "), "{err}");
     }
 
+    fn new_feed(to: &str) -> String {
+        format!("<itunes:new-feed-url>{to}</itunes:new-feed-url>")
+    }
+
     #[tokio::test]
     async fn feed_moves_update_the_url() {
-        let (url, _s) = serve_seq(vec![
-            ok(&feed_xml(&[("a", "A")], "")),
-            response("301 Moved Permanently", "Location: /moved\r\n", ""),
-            response("304 Not Modified", "", ""),
-            ok(&feed_xml(
-                &[("a", "A")],
-                "<itunes:new-feed-url>https://new.example/feed</itunes:new-feed-url>",
-            )),
-        ])
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_xml(&[("a", "A")], "")),
+                // A permanent redirect, then 304.
+                response("301 Moved Permanently", "Location: /moved\r\n", ""),
+                response("304 Not Modified", "", ""),
+                // new-feed-url that serves a feed: moved there.
+                ok(&feed_xml(&[("a", "A")], &new_feed(&format!("{base}/new")))),
+                ok(&feed_xml(&[("a", "A")], "")),
+                // Not a URL, or one that doesn't serve a feed: stays.
+                ok(&feed_xml(&[("a", "A")], &new_feed("none"))),
+                ok(&feed_xml(
+                    &[("a", "A")],
+                    &new_feed(&format!("{base}/broken")),
+                )),
+                response("404 Not Found", "", ""),
+            ]
+        })
         .await;
         let lib = library();
+        let feed_url = || -> String { sql(&lib, "SELECT feed_url FROM subscription") };
         let id = lib.subscribe(&format!("{url}/feed")).await.unwrap();
         lib.refresh(id).await.unwrap();
-        let moved: String = sql(&lib, "SELECT feed_url FROM subscription");
-        assert_eq!(moved, format!("{url}/moved"));
+        assert_eq!(feed_url(), format!("{url}/moved"));
         lib.refresh(id).await.unwrap();
-        let moved: String = sql(&lib, "SELECT feed_url FROM subscription");
-        assert_eq!(moved, "https://new.example/feed");
+        assert_eq!(feed_url(), format!("{url}/new"));
+        lib.refresh(id).await.unwrap();
+        lib.refresh(id).await.unwrap();
+        assert_eq!(feed_url(), format!("{url}/new"));
     }
 
     #[tokio::test]
     async fn a_move_onto_another_subscription_keeps_both() {
-        let moved = "<itunes:new-feed-url>OTHER</itunes:new-feed-url>";
-        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("b", "B")], ""))]).await;
+        // Requests to this server: subscribe "other", then the move checks of the other two.
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("b", "B")], "")); 3]).await;
+        let other_url = format!("{url}/other");
         let lib = library();
-        let other = lib.subscribe(&format!("{url}/other")).await.unwrap();
-        // The first feed moves onto the second one's URL: subscribe returns the existing one.
-        let (url2, _s2) = serve_seq(vec![ok(&feed_xml(
-            &[("a", "A")],
-            &moved.replace("OTHER", &format!("{url}/other")),
-        ))])
-        .await;
+        let other = lib.subscribe(&other_url).await.unwrap();
+        // A feed that announces it moved onto "other": subscribing returns that one.
+        let (url2, _s2) =
+            serve_seq(vec![ok(&feed_xml(&[("a", "A")], &new_feed(&other_url)))]).await;
         assert_eq!(
             lib.subscribe(&format!("{url2}/first")).await.unwrap(),
             other
         );
-        // And a refresh that announces a taken URL leaves the subscription where it is.
+        // A refresh that announces a taken URL leaves the subscription where it is.
         let (url3, _s3) = serve_seq(vec![
             ok(&feed_xml(&[("c", "C")], "")),
-            ok(&feed_xml(
-                &[("c", "C")],
-                &moved.replace("OTHER", &format!("{url}/other")),
-            )),
+            ok(&feed_xml(&[("c", "C")], &new_feed(&other_url))),
         ])
         .await;
         let third = lib.subscribe(&format!("{url3}/third")).await.unwrap();
@@ -534,5 +581,38 @@ mod tests {
                 .iter()
                 .any(|p| p.feed_url == format!("{url3}/third"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_cache_write_undoes_the_subscription() {
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("a", "A")], ""))]).await;
+        let lib = library();
+        lib.with_db(|db| db.conn().execute_batch("DROP TABLE cache.episode").unwrap());
+        assert!(matches!(
+            lib.subscribe(&url).await,
+            Err(LibraryError::Db(_))
+        ));
+        let n: i64 = sql(&lib, "SELECT count(*) FROM subscription");
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn untitled_podcasts_sort_by_url() {
+        let untitled = "<rss version=\"2.0\"><channel><item><guid>a</guid>\
+            <enclosure url=\"https://e/a.mp3\" type=\"audio/mpeg\"/></item></channel></rss>";
+        let alpha =
+            feed_xml(&[("b", "B")], "").replace("<title>Show</title>", "<title>Alpha</title>");
+        let (url, _s) = serve_seq(vec![ok(untitled), ok(&alpha)]).await;
+        let lib = library();
+        lib.subscribe(&format!("{url}/zzz")).await.unwrap();
+        lib.subscribe(&format!("{url}/b")).await.unwrap();
+        let titles: Vec<String> = lib
+            .podcasts()
+            .unwrap()
+            .into_iter()
+            .map(|p| p.title)
+            .collect();
+        // By its URL ("http://…"), the untitled one comes after "Alpha", not first.
+        assert_eq!(titles, ["Alpha", ""]);
     }
 }

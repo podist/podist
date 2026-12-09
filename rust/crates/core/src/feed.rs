@@ -158,8 +158,9 @@ struct Enclosure {
 }
 
 /// The playable file: the first audio enclosure, else the first video one, else the first
-/// with no type (common in old feeds). RSS enclosures and media content come through
-/// feed-rs's media objects, Atom ones as `rel="enclosure"` links.
+/// of any other type but image or text (untyped, `application/octet-stream`, `application/ogg`:
+/// common in older feeds). RSS enclosures and media content come through feed-rs's media
+/// objects, Atom ones as `rel="enclosure"` links.
 fn enclosure(entry: &Entry) -> Option<Enclosure> {
     let media = entry.media.iter().flat_map(|m| &m.content).filter_map(|c| {
         Some(Enclosure {
@@ -180,16 +181,20 @@ fn enclosure(entry: &Entry) -> Option<Enclosure> {
             duration: None,
         });
     let all: Vec<Enclosure> = media.chain(links).collect();
-    let kind = |e: &Enclosure| {
-        e.content_type
-            .as_deref()
-            .map(|t| t.split('/').next().unwrap_or_default().to_owned())
-    };
-    let rank = |e: &Enclosure| match kind(e).as_deref() {
-        Some("audio") => Some(0),
-        Some("video") => Some(1),
-        None => Some(2),
-        Some(_) => None,
+    let rank = |e: &Enclosure| {
+        let kind = e.content_type.as_deref().map(|t| {
+            t.split('/')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        });
+        match kind.as_deref() {
+            Some("audio") => Some(0),
+            Some("video") => Some(1),
+            Some("image" | "text") => None,
+            _ => Some(2),
+        }
     };
     all.into_iter()
         .filter_map(|e| rank(&e).map(|r| (r, e)))
@@ -230,22 +235,22 @@ fn scan(xml: &[u8]) -> Scan {
     let mut buf = Vec::new();
     loop {
         let event = reader.read_resolved_event_into(&mut buf);
-        let itunes =
-            matches!(&event, Ok((ResolveResult::Bound(Namespace(ns)), _)) if *ns == ITUNES);
+        // Apple's own docs long spelled it `DTDs/Podcast-1.0.dtd`: compare case-insensitively.
+        let itunes = matches!(&event, Ok((ResolveResult::Bound(Namespace(ns)), _)) if ns.eq_ignore_ascii_case(ITUNES));
         match event {
+            Ok((_, Event::Start(e) | Event::Empty(e)))
+                if itunes && in_item && e.local_name().as_ref() == "image" =>
+            {
+                let href = e.try_get_attribute("href").ok().flatten();
+                if let (Some(item), Some(href)) = (out.items.last_mut(), href) {
+                    item.image = href
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .ok()
+                        .map(std::borrow::Cow::into_owned);
+                }
+            }
             Ok((_, Event::Start(e))) if itunes => {
                 current = Some((e.local_name().as_ref().to_owned(), String::new()));
-            }
-            Ok((_, Event::Empty(e))) if itunes && in_item => {
-                if e.local_name().as_ref() == "image" {
-                    let href = e.try_get_attribute("href").ok().flatten();
-                    if let (Some(item), Some(href)) = (out.items.last_mut(), href) {
-                        item.image = href
-                            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                            .ok()
-                            .map(std::borrow::Cow::into_owned);
-                    }
-                }
             }
             Ok((_, Event::Start(e))) => {
                 if matches!(e.local_name().as_ref(), "item" | "entry") {
@@ -514,11 +519,13 @@ mod tests {
 
     #[test]
     fn scan_reads_cdata_and_entities() {
-        let xml = r#"<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+        let xml = r#"<rss xmlns:itunes="http://www.itunes.com/DTDs/Podcast-1.0.dtd"><channel>
             <itunes:type><![CDATA[ Serial ]]></itunes:type>
             <itunes:new-feed-url>https://x/?q=&#38;&lt;&gt;&quot;&apos;&nope;</itunes:new-feed-url>
+            <item><itunes:image href="https://e/i.jpg"></itunes:image></item>
             </channel></rss>"#;
         let scan = scan(xml.as_bytes());
+        assert_eq!(scan.items[0].image.as_deref(), Some("https://e/i.jpg"));
         assert_eq!(
             scan.channel,
             Channel {
@@ -562,6 +569,7 @@ mod tests {
             <item><guid>b</guid><enclosure url="https://e/video.mp4" type="video/mp4"/></item>
             <item><guid>c</guid><enclosure url="https://e/old.mp3"/></item>
             <item><guid>d</guid><media:content url="https://e/only.jpg" type="image/jpeg"/></item>
+            <item><guid>e</guid><enclosure url="https://e/bin.mp3" type="application/octet-stream"/></item>
             </channel></rss>"#;
         let urls: Vec<String> = parse(xml.as_bytes())
             .unwrap()
@@ -574,7 +582,8 @@ mod tests {
             [
                 "https://e/audio.m4a",
                 "https://e/video.mp4",
-                "https://e/old.mp3"
+                "https://e/old.mp3",
+                "https://e/bin.mp3"
             ]
         );
     }
@@ -583,7 +592,8 @@ mod tests {
     fn atom_feeds_work_too() {
         let xml = r#"<feed xmlns="http://www.w3.org/2005/Atom"><title>A</title><id>urn:a</id>
             <entry><id>urn:a:1</id><title>One</title><updated>2024-01-01T00:00:00Z</updated>
-            <link rel="enclosure" href="https://e/1.ogg" type="audio/ogg" length="10"/></entry></feed>"#;
+            <link rel="enclosure" href="https://e/cover.png" type="image/png"/>
+            <link rel="enclosure" href="https://e/1.ogg" type="Audio/OGG" length="10"/></entry></feed>"#;
         let f = parse(xml.as_bytes()).unwrap();
         assert_eq!(f.title, "A");
         assert_eq!(f.itunes_type, None);
