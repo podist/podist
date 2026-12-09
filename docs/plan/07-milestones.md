@@ -46,25 +46,31 @@ Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
       with the app in the background, after its task is removed, and with the screen off
 - [x] Commands declared; notification slots: play/pause, back, forward collapsed (Media3's
       15/30 icons until the bold glyphs of 05 and smart skip's amounts)
-- [ ] Notification overflow: speed (presets to decide) and mark played (needs the library, M3)
+- [ ] Notification overflow: speed (presets to decide; the speed used is remembered per podcast,
+      D39) and mark played (needs the library, M3)
 - [x] Skip inputs from app, notification, headset and car routed to `skip_input` (all go
       through `SkipInputs`; emulator: app, notification, media keys; car in 08)
 - [x] Audio focus, becoming-noisy, EQ broadcast. Emulator: focus held as media/speech,
       pauses on a ringing call and resumes after it (also when answered), play pressed
       mid-call is refused, pause gives focus back; EQ session broadcast reaches MusicFX.
       Unplugging (noisy) is checked on a device (08 A)
-- [ ] Spike S1: custom large-button notification on Android 13–17; go/no-go in 09 (O9)
-- [ ] Wake-lock test with screen off; decide O8
+- [x] Spike S1: custom large-button notification on Android 13–17; go/no-go in 09 (O9): no-go,
+      D41 (Android 17 ignores the layout)
+- [x] Wake-lock test with screen off; decide O8: none, D40 (emulator Doze; device screen-off
+      test in 08 A)
 Accept: 08 device checklist sections A and B pass on two devices, except reboot resume
 (needs the library; M3).
 
 ## M3 — Library (R5, R6, R8, R15)
 - [x] `userdata.db` + `cache.db` schemas and migrations (03); subscribe by URL; refresh with conditional GET
       (core and `podist-cli import`; checked on 7 real feeds; FFI with the UI below)
-- [ ] Order default from `itunes:type`; user override
-- [ ] Next-episode policy + auto-play wired to engine preload
-- [ ] Played rule with per-podcast tail
-- [ ] Skip at start (plain value) and "from start"
+- [ ] Order default from `itunes:type`; user override (core done: `policy::effective_order`,
+      `Library::{episode_order, set_episode_order}`; shown on the podcast screen with the UI)
+- [ ] Next-episode policy + auto-play wired to engine preload (policy done:
+      `policy::next_episode`)
+- [ ] Played rule with per-podcast tail (policy done: `policy::is_played`; needs the engine's
+      end-of-stream report and the library-backed player)
+- [ ] Skip at start (plain value) and "from start" (policy done: `policy::skip_start_ms`)
 - [ ] Podcast settings; basic UI: library list, podcast screen, play
 - [ ] Browse tree backed by `browse_children`
 - [ ] Position persisted; resume after `am kill`; playback resumption after reboot

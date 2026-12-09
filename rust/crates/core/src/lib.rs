@@ -5,6 +5,7 @@ pub mod db;
 pub mod feed;
 pub mod library;
 pub mod net;
+pub mod policy;
 #[cfg(test)]
 mod test_http;
 

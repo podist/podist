@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension, params};
 use crate::db::{Db, DbError};
 use crate::feed::{self, FeedError, ParsedFeed};
 use crate::net::{Fetched, Http, NetError, Validators};
+use crate::policy::{EpisodeOrder, effective_order};
 
 /// `subscription.id`.
 pub type SubscriptionId = i64;
@@ -221,6 +222,56 @@ impl Library {
         }
     }
 
+    /// The podcast's episode order: the user's choice, else the feed's `itunes:type` (03).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn episode_order(&self, id: SubscriptionId) -> Result<EpisodeOrder, LibraryError> {
+        let (chosen, itunes_type) = self
+            .with_db(|db| {
+                db.conn()
+                    .query_row(
+                        "SELECT s.episode_order, f.itunes_type
+                         FROM subscription s LEFT JOIN cache.feed f ON f.subscription_id = s.id
+                         WHERE s.id = ?1",
+                        [id],
+                        |r| {
+                            Ok((
+                                r.get::<_, Option<String>>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                            ))
+                        },
+                    )
+                    .optional()
+            })?
+            .ok_or(LibraryError::NotFound)?;
+        Ok(effective_order(
+            chosen.as_deref().and_then(EpisodeOrder::from_stored),
+            itunes_type.as_deref(),
+        ))
+    }
+
+    /// Sets the podcast's order, or `None` to follow the feed again. Refresh never changes it.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn set_episode_order(
+        &self,
+        id: SubscriptionId,
+        order: Option<EpisodeOrder>,
+    ) -> Result<(), LibraryError> {
+        let changed = self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE subscription SET episode_order = ?2 WHERE id = ?1",
+                params![id, order.map(EpisodeOrder::as_str)],
+            )
+        })?;
+        if changed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        Ok(())
+    }
+
     /// All subscriptions, by title.
     ///
     /// # Errors
@@ -293,6 +344,31 @@ fn move_feed(db: &mut Db, id: SubscriptionId, to: &str) -> Result<(), LibraryErr
     Ok(())
 }
 
+/// The feed's episodes oldest first, so new ones get ids in release order: the next-episode
+/// policy breaks ties (same date, no numbers) by id. Feeds list newest first by convention;
+/// only dates that mostly ascend (by a vote of neighbouring items, so one pinned old trailer
+/// doesn't flip it) say otherwise.
+fn release_order(feed: &ParsedFeed) -> Vec<&crate::feed::ParsedEpisode> {
+    let dates: Vec<i64> = feed
+        .episodes
+        .iter()
+        .filter_map(|e| e.published_at)
+        .collect();
+    let (up, down) = dates
+        .windows(2)
+        .fold((0, 0), |(up, down), w| match w[0].cmp(&w[1]) {
+            std::cmp::Ordering::Less => (up + 1, down),
+            std::cmp::Ordering::Greater => (up, down + 1),
+            std::cmp::Ordering::Equal => (up, down),
+        });
+    let ascending = up > down;
+    let mut episodes: Vec<_> = feed.episodes.iter().collect();
+    if !ascending {
+        episodes.reverse();
+    }
+    episodes
+}
+
 /// Stores the feed and its episodes in `cache.db` in one transaction and returns how many
 /// episodes are new. Episodes gone from the feed stay (they may be downloaded or in
 /// progress); download fields are never overwritten.
@@ -346,7 +422,7 @@ fn write_cache(
                enclosure_url = excluded.enclosure_url, enclosure_type = excluded.enclosure_type,
                enclosure_length = excluded.enclosure_length, artwork_url = excluded.artwork_url",
         )?;
-        for e in &feed.episodes {
+        for e in release_order(feed) {
             insert.execute(params![
                 id,
                 e.guid,
@@ -425,8 +501,8 @@ mod tests {
         let episodes = lib.episodes(id).unwrap();
         assert_eq!(episodes.len(), 2);
         assert_eq!(
-            episodes[0].enclosure_url, "https://e/b.mp3",
-            "newest (then last) first"
+            episodes[0].enclosure_url, "https://e/a.mp3",
+            "same date: listed first is newest"
         );
         assert_eq!(episodes[0].published_at, Some(1_704_189_600));
         let etag: String = sql(&lib, "SELECT http_etag FROM cache.feed");
@@ -605,6 +681,111 @@ mod tests {
         .await;
         lib.subscribe(&format!("{url2}/b")).await.unwrap();
         assert_eq!(lib.podcasts().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn order_follows_the_feed_until_the_user_picks_one() {
+        let serial = "<itunes:type>serial</itunes:type>";
+        let (url, _s) = serve_seq(vec![
+            ok(&feed_xml(&[("a", "A")], "")),
+            ok(&feed_xml(&[("a", "A")], serial)),
+            ok(&feed_xml(&[("a", "A")], serial)),
+        ])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        assert_eq!(lib.episode_order(id).unwrap(), EpisodeOrder::NewestFirst);
+        lib.refresh(id).await.unwrap();
+        assert_eq!(
+            lib.episode_order(id).unwrap(),
+            EpisodeOrder::OldestFirst,
+            "feed turned serial"
+        );
+        lib.set_episode_order(id, Some(EpisodeOrder::NewestFirst))
+            .unwrap();
+        lib.refresh(id).await.unwrap();
+        assert_eq!(
+            lib.episode_order(id).unwrap(),
+            EpisodeOrder::NewestFirst,
+            "survives refresh"
+        );
+        // Cleared while the feed is serial: back to the feed's order.
+        lib.set_episode_order(id, None).unwrap();
+        assert_eq!(lib.episode_order(id).unwrap(), EpisodeOrder::OldestFirst);
+        assert!(matches!(lib.episode_order(9), Err(LibraryError::NotFound)));
+        assert!(matches!(
+            lib.set_episode_order(9, None),
+            Err(LibraryError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn new_episodes_get_ids_in_release_order() {
+        // Released together (same date), listed newest first: C, B, A.
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(
+            &[("c", "C"), ("b", "B"), ("a", "A")],
+            "",
+        ))])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let by_id: Vec<String> = lib
+            .episodes(id)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.guid)
+            .collect();
+        assert_eq!(by_id, ["c", "b", "a"], "newest (highest id) first");
+    }
+
+    #[test]
+    fn an_oldest_first_feed_keeps_its_order() {
+        let ep = |guid: &str, at| crate::feed::ParsedEpisode {
+            guid: guid.into(),
+            title: String::new(),
+            description: None,
+            published_at: at,
+            season: None,
+            number: None,
+            duration_ms: None,
+            enclosure_url: String::new(),
+            enclosure_type: None,
+            enclosure_length: None,
+            artwork_url: None,
+        };
+        let feed = |episodes| ParsedFeed {
+            title: String::new(),
+            author: None,
+            description: None,
+            artwork_url: None,
+            itunes_type: None,
+            new_feed_url: None,
+            episodes,
+        };
+        let asc = feed(vec![ep("a", Some(1)), ep("b", None), ep("c", Some(3))]);
+        let guids: Vec<&str> = release_order(&asc)
+            .iter()
+            .map(|e| e.guid.as_str())
+            .collect();
+        assert_eq!(guids, ["a", "b", "c"]);
+        // A pinned old trailer on top of a newest-first feed: still newest first.
+        let pinned = feed(vec![
+            ep("trailer", Some(1)),
+            ep("e3", Some(30)),
+            ep("e2", Some(20)),
+            ep("e1", Some(10)),
+        ]);
+        let guids: Vec<&str> = release_order(&pinned)
+            .iter()
+            .map(|e| e.guid.as_str())
+            .collect();
+        assert_eq!(guids, ["e1", "e2", "e3", "trailer"]);
+        let undated = feed(vec![ep("c", None), ep("b", None), ep("a", None)]);
+        let guids: Vec<&str> = release_order(&undated)
+            .iter()
+            .map(|e| e.guid.as_str())
+            .collect();
+        assert_eq!(guids, ["a", "b", "c"], "no dates: newest first assumed");
     }
 
     #[tokio::test]

@@ -29,7 +29,7 @@ CREATE TABLE subscription (
   auto_play_next     INTEGER NOT NULL DEFAULT 1,
   auto_download      INTEGER NOT NULL DEFAULT 1,
   keep_downloaded    INTEGER NOT NULL DEFAULT 2,
-  default_speed      REAL    NOT NULL DEFAULT 1.0,
+  default_speed      REAL    NOT NULL DEFAULT 1.0,  -- last speed used for this podcast (D39)
   played_tail_s      INTEGER NOT NULL DEFAULT 30,   -- 0 disables the tail rule
   skip_start_s       INTEGER NOT NULL DEFAULT 0,    -- 0 = off
   skip_start_snap    INTEGER NOT NULL DEFAULT 0,
@@ -157,15 +157,19 @@ changed only on the podcast screen.
 An episode is marked played when either:
 1. The engine reports end-of-stream with the full expected length consumed (02), or
 2. Playback stops with less than `played_tail_s` remaining AND the file is a verified
-   complete download (04).
+   complete download (04) AND the episode is longer than the tail (a shorter one counts only
+   by rule 1).
 A stream that ends short, or a partial file, never counts as played.
 
 ## Next-episode policy (R5)
 `fn next_episode(current, podcast) -> Option<EpisodeId>`, pure and unit-tested.
 There is no global queue: each podcast continues to its own next episode.
-- `oldest_first`: order by (season, number, published_at, id); first unplayed after current.
-- `newest_first`: order by published_at desc; first unplayed published before current;
-  if none, the newest unplayed overall.
+- `oldest_first`: numbered episodes by (season, number, published_at, id), episodes without a
+  number placed by publish date among them, undated ones last (D43); first unplayed after
+  current; none after the last.
+- `newest_first`: order by published_at desc (undated episodes count as oldest; ties by id,
+  i.e. release order); first unplayed published before current; if none, the newest
+  unplayed overall.
 - `auto_play_next = 0`, or nothing unplayed → `None` (playback stops).
 
 ## Import (R8)

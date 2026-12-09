@@ -20,7 +20,8 @@
   tail 0 → only true end counts.
 - Order default: serial / episodic / missing `itunes:type`; user override survives refresh.
 - Skip at start: applied on fresh start and auto-play next; not on resume, user seek to 0, or
-  "from start"; ignored for episodes shorter than skip + 10 s; snap picks the nearest silence
+  "from start"; applied however close to the end, not when the episode is no longer than the
+  skip (D42); snap picks the nearest silence
   within ±5 s, else the plain value; no intro audio emitted before the seek.
 - Smart skip: `resolve_skip` min/max distance, fallback, episode-end clamp, back direction;
   tap counter (300 ms apart = double, 400 ms = two singles); silence detector fixtures with
