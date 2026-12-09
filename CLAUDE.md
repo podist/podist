@@ -60,8 +60,10 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 ## Branch close-out (before every merge)
 1. **Gates.** All must pass; no merging with a failure. Run them with `./scripts/gates.sh`,
    which stops at the first failure and prints test counts, coverage and uncovered lines.
-   Never run gates through a pipe (`| tail`): the pipe's exit status hides failures (this
-   once let a clippy failure reach `main`). Same list as `.github/workflows/ci.yml`:
+   Run it as its own command, unpiped (its output is already short), and merge only in a
+   later command after it has passed. Never `./scripts/gates.sh | grep … && git merge …`: the
+   pipe's exit status hides failures. This let a clippy failure reach `main` twice.
+   Same list as `.github/workflows/ci.yml`:
    - `./scripts/check-spdx.sh`, `./scripts/check-deps.sh`, `./scripts/check-vendored.sh`,
      `./scripts/check-ndk.sh`
    - in `rust/`: `cargo fmt --all --check`

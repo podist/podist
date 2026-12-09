@@ -512,133 +512,204 @@ impl Drop for Engine {
 const IDLE_WAIT: Duration = Duration::from_millis(5);
 
 fn decode_loop(
-    mut pipeline: Pipeline,
-    mut feeder: Feeder,
+    pipeline: Pipeline,
+    feeder: Feeder,
     rx: &Receiver<Command>,
     published: &Mutex<Published>,
-    mut channels: usize,
+    channels: usize,
 ) {
-    let mut pending: Vec<f32> = Vec::new();
-    let mut offset = 0; // samples of `pending` already pushed
-    let mut events = Vec::new();
-    // Frames the pipeline produced that never reached the ring (discarded by a flush). The
-    // pipeline counts them, the ring doesn't; segment and end positions are shifted back.
-    let mut skipped: u64 = 0;
-    // Items that decoded to their end on the current ring: (id, ring frame after their last).
-    let mut ended: Vec<(SourceId, u64)> = Vec::new();
-    // A discard while the ring's renderer is gone can't remove anything, but nothing written
-    // before it will ever play: a restart resumes after this frame.
-    let mut dead_until: u64 = 0;
+    let mut thread = DecodeThread {
+        pipeline,
+        feeder,
+        published,
+        channels,
+        pending: Vec::new(),
+        offset: 0,
+        events: Vec::new(),
+        skipped: 0,
+        ended: Vec::new(),
+        dead_until: 0,
+    };
     loop {
-        let has_pending = offset < pending.len();
-        let command = if !has_pending && !pipeline.is_active() {
+        match thread.next_command(rx) {
+            Ok(command) => {
+                if !thread.handle(command) {
+                    return;
+                }
+            }
+            Err(TryRecvError::Disconnected) => return,
+            Err(TryRecvError::Empty) => thread.step(),
+        }
+    }
+}
+
+/// The decode thread's state: the pipeline, the ring it feeds, and the bookkeeping that ties
+/// pipeline frame counts to ring frames.
+struct DecodeThread<'a> {
+    pipeline: Pipeline,
+    feeder: Feeder,
+    published: &'a Mutex<Published>,
+    channels: usize,
+    pending: Vec<f32>,
+    /// Samples of `pending` already pushed.
+    offset: usize,
+    events: Vec<Event>,
+    /// Frames the pipeline produced that never reached the ring (discarded by a flush). The
+    /// pipeline counts them, the ring doesn't; segment and end positions are shifted back.
+    skipped: u64,
+    /// Items that decoded to their end on the current ring: (id, ring frame after their last).
+    ended: Vec<(SourceId, u64)>,
+    /// A discard while the ring's renderer is gone can't remove anything, but nothing written
+    /// before it will ever play: a restart resumes after this frame.
+    dead_until: u64,
+}
+
+impl DecodeThread<'_> {
+    fn has_pending(&self) -> bool {
+        self.offset < self.pending.len()
+    }
+
+    /// The next command: waits when there is nothing to do, briefly when the ring is full.
+    fn next_command(&self, rx: &Receiver<Command>) -> Result<Command, TryRecvError> {
+        if !self.has_pending() && !self.pipeline.is_active() {
             rx.recv().map_err(|_| TryRecvError::Disconnected)
-        } else if has_pending && feeder.free_frames() == 0 {
+        } else if self.has_pending() && self.feeder.free_frames() == 0 {
             rx.recv_timeout(IDLE_WAIT).map_err(|e| match e {
                 RecvTimeoutError::Timeout => TryRecvError::Empty,
                 RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
             })
         } else {
             rx.try_recv()
-        };
+        }
+    }
+
+    /// Pushes pending output into the ring, or produces the next block.
+    fn step(&mut self) {
+        if self.has_pending() {
+            let frames = self.feeder.push(&self.pending[self.offset..]);
+            self.offset += frames * self.channels;
+        } else if self.pipeline.is_active() {
+            self.pipeline
+                .next_block(&mut self.pending, &mut self.events);
+            self.offset = 0;
+            self.publish(None);
+        }
+    }
+
+    /// Carries out a command. `false` on shutdown.
+    fn handle(&mut self, command: Command) -> bool {
+        let discard = matches!(
+            command,
+            Command::Load(..) | Command::Seek { .. } | Command::SetSpeed(_)
+        );
+        let resume = if discard { self.discard() } else { None };
+        let mut load_gen = None;
         match command {
-            Ok(Command::Shutdown) | Err(TryRecvError::Disconnected) => return,
-            Ok(command) => {
-                let discard = matches!(
-                    command,
-                    Command::Load(..) | Command::Seek { .. } | Command::SetSpeed(_)
-                );
-                let mut resume = None;
-                if discard {
-                    let from = flush(&mut feeder);
-                    if feeder.renderer_gone() {
-                        dead_until = feeder.written_frames();
-                    }
-                    skipped += ((pending.len() - offset) / channels) as u64;
-                    pending.clear();
-                    offset = 0;
-                    // Nothing from `from` on was heard: forget its segments, ends and
-                    // failures. Where it would have been is where a speed change resumes.
-                    ended.retain(|&(_, end)| end <= from);
-                    let mut p = lock(published);
-                    resume = p.clock.position(from);
-                    p.clock.truncate(from);
-                    p.ends.retain(|&(_, end)| end <= from);
-                    p.failures.retain(|&(frame, ..)| frame <= from);
-                }
-                let mut load_gen = None;
-                match command {
-                    Command::Load(item, generation) => {
-                        pipeline.load(item, &mut events);
-                        load_gen = Some(generation);
-                    }
-                    Command::QueueNext(item) => pipeline.queue_next(item),
-                    Command::Seek { id, ms } => pipeline.seek(id, ms, &mut events),
-                    Command::SetSpeed(speed) => {
-                        pipeline.set_speed(speed);
-                        if let Some(pos) = resume {
-                            pipeline.seek(Some(pos.source), pos.ms, &mut events);
-                        }
-                    }
-                    Command::Reconfigure {
-                        feeder: new_feeder,
-                        rate,
-                        channels: new_channels,
-                    } => {
-                        // Continue from the first frame the old ring didn't play: its clock
-                        // already reflects every load and seek. Not into an item whose end was
-                        // already played (that would replay its tail). The old ring's state is
-                        // dropped here, under the lock, so nothing keyed to its frames is
-                        // published after.
-                        let unheard = (feeder.written_frames() - feeder.buffered_frames() as u64)
-                            .max(dead_until);
-                        dead_until = 0;
-                        let target = {
-                            let mut p = lock(published);
-                            let target = p.clock.position(unheard).filter(|pos| {
-                                !ended
-                                    .iter()
-                                    .any(|&(id, end)| id == pos.source && end <= unheard)
-                            });
-                            p.clock = Clock::new(rate);
-                            p.ends.clear();
-                            p.failures.clear();
-                            target
-                        };
-                        ended.clear();
-                        if pipeline.reconfigure(rate, new_channels, &mut events) {
-                            feeder = new_feeder;
-                            channels = usize::from(new_channels);
-                            pending.clear();
-                            offset = 0;
-                            skipped = 0;
-                            if let Some(pos) = target {
-                                pipeline.seek(Some(pos.source), pos.ms, &mut events);
-                            }
-                        }
-                    }
-                    Command::Shutdown => return,
-                }
-                publish(
-                    published,
-                    &mut events,
-                    &pipeline,
-                    skipped,
-                    load_gen,
-                    &mut ended,
-                );
-                continue;
+            Command::Load(item, generation) => {
+                self.pipeline.load(item, &mut self.events);
+                load_gen = Some(generation);
             }
-            Err(TryRecvError::Empty) => {}
+            Command::QueueNext(item) => self.pipeline.queue_next(item),
+            Command::Seek { id, ms } => self.pipeline.seek(id, ms, &mut self.events),
+            Command::SetSpeed(speed) => {
+                self.pipeline.set_speed(speed);
+                if let Some(pos) = resume {
+                    self.pipeline
+                        .seek(Some(pos.source), pos.ms, &mut self.events);
+                }
+            }
+            Command::Reconfigure {
+                feeder,
+                rate,
+                channels,
+            } => self.reconfigure(feeder, rate, channels),
+            Command::Shutdown => return false,
         }
-        if has_pending {
-            let frames = feeder.push(&pending[offset..]);
-            offset += frames * channels;
-        } else if pipeline.is_active() {
-            pipeline.next_block(&mut pending, &mut events);
-            offset = 0;
-            publish(published, &mut events, &pipeline, skipped, None, &mut ended);
+        self.publish(load_gen);
+        true
+    }
+
+    /// Discards everything not yet heard. Nothing from the discard point on was heard: its
+    /// segments, ends and failures are forgotten. Returns the position at that point (where
+    /// a speed change resumes).
+    fn discard(&mut self) -> Option<Position> {
+        let from = flush(&mut self.feeder);
+        if self.feeder.renderer_gone() {
+            self.dead_until = self.feeder.written_frames();
         }
+        self.skipped += ((self.pending.len() - self.offset) / self.channels) as u64;
+        self.pending.clear();
+        self.offset = 0;
+        self.ended.retain(|&(_, end)| end <= from);
+        let mut p = lock(self.published);
+        let resume = p.clock.position(from);
+        p.clock.truncate(from);
+        p.ends.retain(|&(_, end)| end <= from);
+        p.failures.retain(|&(frame, ..)| frame <= from);
+        resume
+    }
+
+    /// Moves to a new ring (a new stream). Continues from the first frame the old ring
+    /// didn't play: its clock already reflects every load and seek. Not into an item whose
+    /// end was already played (that would replay its tail). The old ring's state is dropped
+    /// under the lock, so nothing keyed to its frames is published after.
+    fn reconfigure(&mut self, feeder: Feeder, rate: u32, channels: u16) {
+        let unheard = (self.feeder.written_frames() - self.feeder.buffered_frames() as u64)
+            .max(self.dead_until);
+        self.dead_until = 0;
+        let target = {
+            let mut p = lock(self.published);
+            let target = p.clock.position(unheard).filter(|pos| {
+                !self
+                    .ended
+                    .iter()
+                    .any(|&(id, end)| id == pos.source && end <= unheard)
+            });
+            p.clock = Clock::new(rate);
+            p.ends.clear();
+            p.failures.clear();
+            target
+        };
+        self.ended.clear();
+        if self.pipeline.reconfigure(rate, channels, &mut self.events) {
+            self.feeder = feeder;
+            self.channels = usize::from(channels);
+            self.pending.clear();
+            self.offset = 0;
+            self.skipped = 0;
+            if let Some(pos) = target {
+                self.pipeline
+                    .seek(Some(pos.source), pos.ms, &mut self.events);
+            }
+        }
+    }
+
+    /// Hands pipeline events to the control side, in ring frames.
+    fn publish(&mut self, load_gen: Option<u64>) {
+        let mut p = lock(self.published);
+        // Under the same lock as `active`, so `update` never sees the new generation with the
+        // previous item's state.
+        if let Some(generation) = load_gen {
+            p.load_gen = generation;
+        }
+        for event in self.events.drain(..) {
+            match event {
+                Event::Segment(seg) => p.clock.push(Segment {
+                    ring_frame: seg.ring_frame - self.skipped,
+                    ..seg
+                }),
+                Event::ItemEnded { id, end_frame } => {
+                    p.ends.push_back((id, end_frame - self.skipped));
+                    self.ended.push((id, end_frame - self.skipped));
+                }
+                Event::ItemFailed {
+                    id,
+                    error,
+                    at_frame,
+                } => p.failures.push((at_frame - self.skipped, id, error)),
+            }
+        }
+        p.active = self.pipeline.is_active();
     }
 }
 
@@ -668,40 +739,4 @@ fn flush(feeder: &mut Feeder) -> u64 {
         return feeder.written_frames() - feeder.buffered_frames() as u64;
     }
     feeder.discarded_from()
-}
-
-fn publish(
-    published: &Mutex<Published>,
-    events: &mut Vec<Event>,
-    pipeline: &Pipeline,
-    skipped: u64,
-    load_gen: Option<u64>,
-    ended: &mut Vec<(SourceId, u64)>,
-) {
-    let mut p = lock(published);
-    // Under the same lock as `active`, so `update` never sees the new generation with the
-    // previous item's state.
-    if let Some(generation) = load_gen {
-        p.load_gen = generation;
-    }
-    for event in events.drain(..) {
-        match event {
-            Event::Segment(s) => {
-                p.clock.push(Segment {
-                    ring_frame: s.ring_frame - skipped,
-                    ..s
-                });
-            }
-            Event::ItemEnded { id, end_frame } => {
-                p.ends.push_back((id, end_frame - skipped));
-                ended.push((id, end_frame - skipped));
-            }
-            Event::ItemFailed {
-                id,
-                error,
-                at_frame,
-            } => p.failures.push((at_frame - skipped, id, error)),
-        }
-    }
-    p.active = pipeline.is_active();
 }
