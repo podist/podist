@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -48,26 +49,41 @@ private fun Root(app: PodistApplication) {
     val style = TextStyle(color = Color.White, fontSize = 19.sp)
     val error = app.startupError
     val model = if (error == null) app.library else null
-    model?.let { BackHandler(enabled = it.screen != Screen.Library) { it.screen = Screen.Library } }
+    model?.let { BackHandler(enabled = it.screen != Screen.Library) { it.back() } }
     val screen = model?.screen
-    // Each screen has its own scroll position.
-    key(screen) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .safeDrawingPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
-        ) {
-            when {
-                error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
-                model == null -> {}
-                screen is Screen.Podcast -> PodcastScreen(app.core, model, app.events, screen.podcast, style)
-                screen == Screen.Debug -> DebugScreen(app.core, app.events, style)
-                screen == Screen.Search -> SearchScreen(model, style)
-                else -> LibraryScreen(model, style)
+    // One controller for every view: they show what the session (and notification) shows.
+    val controller = rememberController(LocalContext.current)
+    val now = rememberNowPlaying(controller)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .safeDrawingPadding(),
+    ) {
+        // Each screen has its own scroll position.
+        key(screen) {
+            // Now playing fills the screen (controls in the bottom third, 06); the rest scroll.
+            val scroll = if (screen == Screen.NowPlaying) Modifier else Modifier.verticalScroll(rememberScrollState())
+            Column(
+                Modifier
+                    .weight(1f)
+                    .then(scroll)
+                    .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
+            ) {
+                when {
+                    error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
+                    model == null -> {}
+                    screen is Screen.Podcast ->
+                        PodcastScreen(app.core, model, app.events, controller, screen.podcast, style)
+                    screen == Screen.Debug -> DebugScreen(app.core, app.events, style)
+                    screen == Screen.Search -> SearchScreen(model, style)
+                    screen == Screen.NowPlaying -> NowPlayingScreen(now, controller, style)
+                    else -> LibraryScreen(model, style)
+                }
             }
+        }
+        if (model != null && now != null && controller != null && screen != Screen.NowPlaying) {
+            MiniPlayer(now, controller, style) { model.openNowPlaying() }
         }
     }
 }
