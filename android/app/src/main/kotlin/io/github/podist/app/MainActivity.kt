@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -60,25 +61,37 @@ private fun Root(app: PodistApplication) {
             .background(Color.Black)
             .safeDrawingPadding(),
     ) {
-        // Each screen has its own scroll position.
-        key(screen) {
-            // Now playing fills the screen (controls in the bottom third, 06); the rest scroll.
-            val scroll = if (screen == Screen.NowPlaying) Modifier else Modifier.verticalScroll(rememberScrollState())
-            Column(
-                Modifier
-                    .weight(1f)
-                    .then(scroll)
-                    .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
-            ) {
-                when {
-                    error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
-                    model == null -> {}
-                    screen is Screen.Podcast ->
-                        PodcastScreen(app.core, model, app.events, controller, screen.podcast, style)
-                    screen == Screen.Debug -> DebugScreen(app.core, app.events, style)
-                    screen == Screen.Search -> SearchScreen(model, style)
-                    screen == Screen.NowPlaying -> NowPlayingScreen(now, controller, style)
-                    else -> LibraryScreen(model, style)
+        Box(Modifier.weight(1f)) {
+            // Now playing lies over the screen it was opened from, which stays as it was
+            // (scroll position, loaded episodes) for back.
+            val base = if (screen == Screen.NowPlaying) model?.returnTo else screen
+            // Each screen has its own scroll position.
+            key(base) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
+                ) {
+                    when {
+                        error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
+                        model == null -> {}
+                        base is Screen.Podcast ->
+                            PodcastScreen(app.core, model, app.events, controller, base.podcast, style)
+                        base == Screen.Debug -> DebugScreen(app.core, app.events, style)
+                        base == Screen.Search -> SearchScreen(model, style)
+                        else -> LibraryScreen(model, style)
+                    }
+                }
+            }
+            if (screen == Screen.NowPlaying) {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
+                ) {
+                    NowPlayingScreen(now, controller, style)
                 }
             }
         }

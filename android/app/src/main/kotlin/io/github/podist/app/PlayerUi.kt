@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -23,7 +24,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -67,6 +70,8 @@ data class NowPlaying(
     /** [C.TIME_UNSET] while unknown. */
     val durationMs: Long,
     val speed: Float,
+    /** Why playback stopped, if it failed. */
+    val error: String?,
 )
 
 /** The session's current item, kept up to date (4 Hz while playing); null when nothing is loaded. */
@@ -81,11 +86,16 @@ fun rememberNowPlaying(controller: MediaController?): NowPlaying? {
         return NowPlaying(
             title = meta.title?.toString().orEmpty(),
             podcast = meta.artist?.toString().orEmpty(),
-            playing = c.playWhenReady && c.playbackState != Player.STATE_ENDED,
+            // Not after an error or the end: Media3 is idle or ended then, whatever was wanted.
+            playing =
+                c.playWhenReady &&
+                    c.playbackState != Player.STATE_ENDED &&
+                    c.playbackState != Player.STATE_IDLE,
             buffering = c.playbackState == Player.STATE_BUFFERING,
             positionMs = c.currentPosition,
             durationMs = c.duration,
             speed = c.playbackParameters.speed,
+            error = c.playerError?.message,
         )
     }
     DisposableEffect(controller) {
@@ -105,9 +115,11 @@ fun rememberNowPlaying(controller: MediaController?): NowPlaying? {
     LaunchedEffect(controller, version) {
         val c = controller ?: return@LaunchedEffect
         state = read(c)
-        // The position moves on its own while playing: read it a few times a second.
+        // The position moves on its own while playing: read it a few times a second, and
+        // only while the screen draws (no frames in the background: the loop waits).
         while (c.isPlaying) {
             delay(250)
+            withFrameMillis { }
             state = read(c)
         }
     }
@@ -158,29 +170,47 @@ fun NowPlayingScreen(
     controller: MediaController?,
     style: TextStyle,
 ) {
-    if (now == null || controller == null) {
+    // No controller yet (connecting, e.g. after a rotation): nothing to say.
+    if (controller == null) return
+    if (now == null) {
         BasicText(stringResource(R.string.player_nothing), style = style)
         return
     }
     Column(Modifier.fillMaxSize().padding(end = 20.dp)) {
-        BasicText(now.podcast, style = style.copy(color = Tokens.secondary, fontSize = 15.sp))
-        Spacer(Modifier.height(8.dp))
-        BasicText(now.title, style = style.copy(fontSize = 28.sp))
-        // Artwork goes here (M4); the controls stay in the bottom third, in thumb reach (06).
-        Spacer(Modifier.weight(1f))
+        // The top gives way first: the controls below keep their size (06), so a long title
+        // or a large font never pushes them off the screen.
+        Column(Modifier.weight(1f)) {
+            BasicText(now.podcast, style = style.copy(color = Tokens.secondary, fontSize = 15.sp), maxLines = 1)
+            Spacer(Modifier.height(8.dp))
+            BasicText(now.title, style = style.copy(fontSize = 28.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+            now.error?.let { BasicText(it, style = style.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 16.dp)) }
+            // Artwork goes here (M4); the controls stay in the bottom third, in thumb reach.
+        }
         SeekBar(now, controller)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             val meta = style.copy(color = Tokens.secondary, fontSize = 12.sp)
             BasicText(formatClock(now.positionMs), style = meta)
             val left = if (now.durationMs == C.TIME_UNSET) null else (now.durationMs - now.positionMs).coerceAtLeast(0)
-            BasicText(left?.let { "−" + formatClock(it) }.orEmpty(), style = meta)
+            BasicText(left?.let { stringResource(R.string.player_left, formatClock(it)) }.orEmpty(), style = meta)
         }
         Spacer(Modifier.height(32.dp))
-        // Controls row spans the width, targets touching (06).
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            Control(stringResource(R.string.player_back), 80.dp, { controller.seekBack() }) { drawSkip(back = true) }
+        // The controls row spans the width, targets touching, no dead zones (06).
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Control(
+                stringResource(R.string.player_back),
+                80.dp,
+                { controller.seekBack() },
+                Modifier.weight(1f),
+                glyph = 44.dp,
+            ) { drawSkip(back = true) }
             PlayPause(now, controller, target = 96.dp, glyph = 56.dp)
-            Control(stringResource(R.string.player_forward), 80.dp, { controller.seekForward() }) { drawSkip(back = false) }
+            Control(
+                stringResource(R.string.player_forward),
+                80.dp,
+                { controller.seekForward() },
+                Modifier.weight(1f),
+                glyph = 44.dp,
+            ) { drawSkip(back = false) }
         }
         Spacer(Modifier.height(16.dp))
         SpeedControl(now.speed, style) { controller.setPlaybackSpeed(it) }
@@ -207,29 +237,34 @@ private fun SeekBar(
     now: NowPlaying,
     controller: MediaController,
 ) {
-    val duration = now.durationMs
-    val seekable = duration != C.TIME_UNSET && duration > 0
     var dragged by remember { mutableStateOf<Float?>(null) }
     val shown = dragged ?: fraction(now)
     val description = stringResource(R.string.player_seek)
+    // Read fresh in the gestures: they live as long as the bar, across duration changes
+    // (a stream learning its length) and a reconnected controller.
+    val current by rememberUpdatedState(controller)
+    val duration by rememberUpdatedState(now.durationMs)
+
+    fun seek(fraction: Float) {
+        val d = duration
+        if (d != C.TIME_UNSET && d > 0) current.seekTo((fraction * d).toLong())
+    }
     Box(
         Modifier
             .fillMaxWidth()
             .height(48.dp)
             .semantics { contentDescription = description }
-            .pointerInput(seekable, duration) {
-                if (!seekable) return@pointerInput
-                detectTapGestures { offset -> controller.seekTo((offset.x / size.width * duration).toLong()) }
-            }.pointerInput(seekable, duration) {
-                if (!seekable) return@pointerInput
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        dragged?.let { controller.seekTo((it * duration).toLong()) }
-                        dragged = null
-                    },
-                    onDragCancel = { dragged = null },
-                ) { change, _ ->
-                    dragged = (change.position.x / size.width).coerceIn(0f, 1f)
+            .pointerInput(Unit) {
+                detectTapGestures { offset -> seek(offset.x / size.width) }
+            }.pointerInput(Unit) {
+                try {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { dragged?.let(::seek) },
+                    ) { change, _ ->
+                        dragged = (change.position.x / size.width).coerceIn(0f, 1f)
+                    }
+                } finally {
+                    dragged = null
                 }
             },
         contentAlignment = Alignment.Center,
@@ -268,7 +303,7 @@ private fun PlayPause(
     glyph: Dp,
 ) {
     val label = stringResource(if (now.playing) R.string.player_pause else R.string.player_play)
-    Control(label, target, { if (now.playing) controller.pause() else controller.play() }, glyph) {
+    Control(label, target, { if (now.playing) controller.pause() else controller.play() }, glyph = glyph) {
         if (now.playing) drawPause() else drawPlay()
     }
 }
@@ -279,12 +314,14 @@ private fun Control(
     label: String,
     target: Dp,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     glyph: Dp = target * 0.55f,
     draw: DrawScope.() -> Unit,
 ) {
     Box(
-        Modifier
-            .size(target)
+        modifier
+            .widthIn(min = target)
+            .height(target)
             .clickable(onClickLabel = label, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,

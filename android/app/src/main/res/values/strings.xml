@@ -43,6 +43,7 @@
     <string name="player_faster">faster</string>
     <string name="player_speed">%1$.1fx</string>
     <string name="player_seek">position: tap or drag to seek</string>
+    <string name="player_left">−%1$s</string>
     <string name="settings_order">order: %1$s</string>
     <string name="order_oldest_first">oldest first</string>
     <string name="order_newest_first">newest first</string>
