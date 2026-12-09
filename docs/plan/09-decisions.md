@@ -86,9 +86,10 @@
   end".)
 - **D43 Serial order with loose episodes.** Oldest first sorts numbered episodes by season
   and number; episodes without a number (trailers, bonuses) go by publish date among them;
-  undated ones last. Ties fall back to ids, which follow release order (new episodes are
-  inserted oldest first; feeds are taken as newest first unless their dates ascend).
-  Provisional until tried on real feeds.
+  undated ones last. If only some numbered episodes carry a season, numbers can't be trusted
+  and the whole podcast goes by date. Ties fall back to ids, which follow release order (new
+  episodes are inserted oldest first; feeds are taken as newest first unless most
+  neighbouring items ascend). Provisional until tried on real feeds.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update

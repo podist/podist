@@ -92,20 +92,32 @@ pub fn next_episode(
     .map(|e| e.id)
 }
 
-/// Oldest-first order: numbered episodes by (season, number, published, id); episodes
+/// Oldest-first order (D43): numbered episodes by (season, number, published, id); episodes
 /// without a number (bonus, trailer) go by publish date among them, before the first
-/// numbered episode published after them; undated unnumbered ones last. Ties fall back to
-/// the id, which follows release order (the library inserts new episodes oldest first).
+/// numbered episode released after them; undated unnumbered ones last. If only some
+/// numbered episodes carry a season, the numbers can't be trusted and everything goes by
+/// date. Ties fall back to the id, which follows release order (the library inserts new
+/// episodes oldest first).
 fn serial_order(episodes: &[EpisodeInfo]) -> Vec<&EpisodeInfo> {
+    let by_date = |e: &&EpisodeInfo| (e.published_at.is_none(), e.published_at, e.id);
     let (mut numbered, mut loose): (Vec<&EpisodeInfo>, Vec<&EpisodeInfo>) =
         episodes.iter().partition(|e| e.number.is_some());
+    let seasons = numbered.iter().filter(|e| e.season.is_some()).count();
+    if seasons > 0 && seasons < numbered.len() {
+        let mut all: Vec<&EpisodeInfo> = episodes.iter().collect();
+        all.sort_by_key(by_date);
+        return all;
+    }
     numbered.sort_by_key(|e| (e.season, e.number, e.published_at, e.id));
-    loose.sort_by_key(|e| (e.published_at.is_none(), e.published_at, e.id));
+    loose.sort_by_key(by_date);
     let mut loose = loose.into_iter().peekable();
     let mut out = Vec::with_capacity(episodes.len());
     for n in numbered {
         if let Some(date) = n.published_at {
-            while let Some(l) = loose.next_if(|l| l.published_at.is_some_and(|d| d < date)) {
+            // Released before it: earlier date, or the same date and an earlier id.
+            while let Some(l) =
+                loose.next_if(|l| l.published_at.is_some_and(|d| (d, l.id) < (date, n.id)))
+            {
                 out.push(l);
             }
         }
@@ -120,22 +132,30 @@ fn serial_order(episodes: &[EpisodeInfo]) -> Vec<&EpisodeInfo> {
 pub enum PlaybackEnd {
     /// The engine reached the end of the stream (02).
     EndOfStream { full_length_consumed: bool },
-    /// Playback stopped (pause, switch, close) with this much left.
-    Stopped { remaining_ms: u64 },
+    /// Playback stopped (pause, switch, close) at `position_ms` of `duration_ms`.
+    Stopped { position_ms: u64, duration_ms: u64 },
 }
 
 /// The played rule (03): played at a true end of stream with the whole expected length
 /// consumed, or when stopping within the podcast's tail (`played_tail_s`, 0 = off) of the
-/// end of a verified complete download. A stream that ends short, or a partial file, never
-/// counts.
+/// end of a verified complete download. An episode no longer than the tail counts only at
+/// its true end (else pausing it anywhere would). A stream that ends short, or a partial
+/// file, never counts.
 #[must_use]
 pub fn is_played(end: PlaybackEnd, played_tail_s: u32, verified_download: bool) -> bool {
     match end {
         PlaybackEnd::EndOfStream {
             full_length_consumed,
         } => full_length_consumed,
-        PlaybackEnd::Stopped { remaining_ms } => {
-            played_tail_s > 0 && verified_download && remaining_ms < u64::from(played_tail_s) * 1000
+        PlaybackEnd::Stopped {
+            position_ms,
+            duration_ms,
+        } => {
+            let tail_ms = u64::from(played_tail_s) * 1000;
+            tail_ms > 0
+                && verified_download
+                && duration_ms > tail_ms
+                && duration_ms.saturating_sub(position_ms) < tail_ms
         }
     }
 }
@@ -159,7 +179,8 @@ pub enum StartKind {
 #[must_use]
 pub fn skip_start_ms(start: StartKind, skip_start_s: u32, duration_ms: Option<u64>) -> Option<u64> {
     let target = u64::from(skip_start_s) * 1000;
-    let fits = duration_ms.is_none_or(|d| target < d);
+    // A feed's duration of 0 means "unknown".
+    let fits = duration_ms.filter(|&d| d > 0).is_none_or(|d| target < d);
     (start == StartKind::Fresh && target > 0 && fits).then_some(target)
 }
 
@@ -257,6 +278,27 @@ mod tests {
         ]);
         let order: Vec<i64> = serial_order(&list).iter().map(|e| e.id).collect();
         assert_eq!(order, [1, 10, 2]);
+        // Launch day: trailer and E1–E2 share a date; release order (ids) decides.
+        let list = eps(&[
+            (5, None, None, Some(10), false),
+            (6, Some(1), Some(1), Some(10), false),
+            (7, Some(1), Some(2), Some(10), false),
+        ]);
+        let order: Vec<i64> = serial_order(&list).iter().map(|e| e.id).collect();
+        assert_eq!(order, [5, 6, 7]);
+    }
+
+    #[test]
+    fn mixed_season_tags_fall_back_to_dates() {
+        // Season 1 tagged, season 2 not: by numbers alone S2 would come first.
+        let list = eps(&[
+            (1, Some(1), Some(1), Some(10), false),
+            (2, Some(1), Some(2), Some(20), false),
+            (3, None, Some(1), Some(30), false),
+            (4, None, Some(2), Some(40), false),
+        ]);
+        let order: Vec<i64> = serial_order(&list).iter().map(|e| e.id).collect();
+        assert_eq!(order, [1, 2, 3, 4]);
     }
 
     #[test]
@@ -337,7 +379,8 @@ mod tests {
             ), // short read
             (
                 Stopped {
-                    remaining_ms: 29_999,
+                    position_ms: 570_001,
+                    duration_ms: 600_000,
                 },
                 30,
                 true,
@@ -345,7 +388,8 @@ mod tests {
             ),
             (
                 Stopped {
-                    remaining_ms: 30_000,
+                    position_ms: 570_000,
+                    duration_ms: 600_000,
                 },
                 30,
                 true,
@@ -353,13 +397,40 @@ mod tests {
             ),
             (
                 Stopped {
-                    remaining_ms: 5_000,
+                    position_ms: 595_000,
+                    duration_ms: 600_000,
                 },
                 30,
                 false,
                 false,
             ), // stream or partial file
-            (Stopped { remaining_ms: 0 }, 0, true, false), // tail off: only a true end
+            (
+                Stopped {
+                    position_ms: 600_000,
+                    duration_ms: 600_000,
+                },
+                0,
+                true,
+                false,
+            ), // tail off: only a true end
+            (
+                Stopped {
+                    position_ms: 1_000,
+                    duration_ms: 25_000,
+                },
+                30,
+                true,
+                false,
+            ), // shorter than the tail
+            (
+                Stopped {
+                    position_ms: 24_000,
+                    duration_ms: 25_000,
+                },
+                30,
+                true,
+                false,
+            ),
         ];
         for (end, tail, verified, want) in cases {
             assert_eq!(
@@ -381,6 +452,7 @@ mod tests {
             (Fresh, 0, Some(600_000), None),
             (Fresh, 30, Some(30_001), Some(30_000)), // close to the end: still trusted
             (Fresh, 30, Some(30_000), None),         // nothing left after the skip
+            (Fresh, 30, Some(0), Some(30_000)),      // a bogus feed duration of 0
         ];
         for (start, skip, duration, want) in cases {
             assert_eq!(

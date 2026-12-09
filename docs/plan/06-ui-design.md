@@ -54,7 +54,8 @@ no rounded corners. Touch targets ≥48 dp.
 1. Library pivot: `podcasts` · `new` · `downloads`; podcasts filter: all / downloaded / in progress.
    No episode-order indicators here.
 2. Podcast: header art + title, episode list, settings section:
-   order (oldest/newest first), auto-play next, auto-download, keep N, default speed,
+   order (oldest/newest first), auto-play next, auto-download, keep N, speed (the last speed
+   used for this podcast, D39; changing it here or while playing is the same value),
    "count as played when this much is left", skip intro (off · 15 · 30 · 45 · 60 · 90 s · custom),
    snap to nearest pause (only when skip intro is on), smart single tap (default / on / off).
 3. Now playing: ghost title, full-bleed artwork, title, progress, speed, back/forward, play/pause.

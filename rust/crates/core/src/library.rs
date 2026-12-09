@@ -346,11 +346,22 @@ fn move_feed(db: &mut Db, id: SubscriptionId, to: &str) -> Result<(), LibraryErr
 
 /// The feed's episodes oldest first, so new ones get ids in release order: the next-episode
 /// policy breaks ties (same date, no numbers) by id. Feeds list newest first by convention;
-/// only dates that clearly ascend say otherwise.
+/// only dates that mostly ascend (by a vote of neighbouring items, so one pinned old trailer
+/// doesn't flip it) say otherwise.
 fn release_order(feed: &ParsedFeed) -> Vec<&crate::feed::ParsedEpisode> {
-    let mut dates = feed.episodes.iter().filter_map(|e| e.published_at);
-    let first = dates.next();
-    let ascending = matches!((first, dates.next_back()), (Some(a), Some(b)) if a < b);
+    let dates: Vec<i64> = feed
+        .episodes
+        .iter()
+        .filter_map(|e| e.published_at)
+        .collect();
+    let (up, down) = dates
+        .windows(2)
+        .fold((0, 0), |(up, down), w| match w[0].cmp(&w[1]) {
+            std::cmp::Ordering::Less => (up + 1, down),
+            std::cmp::Ordering::Greater => (up, down + 1),
+            std::cmp::Ordering::Equal => (up, down),
+        });
+    let ascending = up > down;
     let mut episodes: Vec<_> = feed.episodes.iter().collect();
     if !ascending {
         episodes.reverse();
@@ -757,6 +768,18 @@ mod tests {
             .map(|e| e.guid.as_str())
             .collect();
         assert_eq!(guids, ["a", "b", "c"]);
+        // A pinned old trailer on top of a newest-first feed: still newest first.
+        let pinned = feed(vec![
+            ep("trailer", Some(1)),
+            ep("e3", Some(30)),
+            ep("e2", Some(20)),
+            ep("e1", Some(10)),
+        ]);
+        let guids: Vec<&str> = release_order(&pinned)
+            .iter()
+            .map(|e| e.guid.as_str())
+            .collect();
+        assert_eq!(guids, ["e1", "e2", "e3", "trailer"]);
         let undated = feed(vec![ep("c", None), ep("b", None), ep("a", None)]);
         let guids: Vec<&str> = release_order(&undated)
             .iter()

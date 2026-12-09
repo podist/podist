@@ -157,7 +157,8 @@ changed only on the podcast screen.
 An episode is marked played when either:
 1. The engine reports end-of-stream with the full expected length consumed (02), or
 2. Playback stops with less than `played_tail_s` remaining AND the file is a verified
-   complete download (04).
+   complete download (04) AND the episode is longer than the tail (a shorter one counts only
+   by rule 1).
 A stream that ends short, or a partial file, never counts as played.
 
 ## Next-episode policy (R5)
@@ -166,8 +167,9 @@ There is no global queue: each podcast continues to its own next episode.
 - `oldest_first`: numbered episodes by (season, number, published_at, id), episodes without a
   number placed by publish date among them, undated ones last (D43); first unplayed after
   current; none after the last.
-- `newest_first`: order by published_at desc; first unplayed published before current;
-  if none, the newest unplayed overall.
+- `newest_first`: order by published_at desc (undated episodes count as oldest; ties by id,
+  i.e. release order); first unplayed published before current; if none, the newest
+  unplayed overall.
 - `auto_play_next = 0`, or nothing unplayed → `None` (playback stops).
 
 ## Import (R8)
