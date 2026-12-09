@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Fetching an episode into its `.part` file (04, D23). The downloader is the file's only
+//! writer and fills it in order from byte 0. A resume asks for the rest with `Range` and
+//! `If-Range`; anything but the exact continuation of the same file (a `200`, another start
+//! byte, another total length) restarts from 0. Responses are never spliced (L1).
+
+use std::path::Path;
+
+use tokio::io::AsyncWriteExt;
+
+use crate::net::{Http, NetError};
+
+/// What a resume needs to know about a partial file: the validator and total length of the
+/// response that started it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartInfo {
+    /// A strong `ETag`, else `Last-Modified`; without one a partial file can't be resumed.
+    pub validator: Option<String>,
+    pub total: Option<u64>,
+}
+
+/// Why a fetch failed. The message is safe to show to the user.
+#[derive(Debug, thiserror::Error)]
+pub enum DownloadError {
+    #[error(transparent)]
+    Net(#[from] NetError),
+    #[error("can't write the download: {0}")]
+    Io(#[from] std::io::Error),
+    /// The connection ended before the whole file arrived.
+    #[error("download ended early ({got} of {want} bytes)")]
+    Short { got: u64, want: u64 },
+    /// The server keeps answering with a part of the file nobody asked for.
+    #[error("the server sent the wrong part of the file")]
+    BadRange,
+    /// The resume info couldn't be stored, so nothing was written (a resume after a crash
+    /// could otherwise be checked against the wrong response).
+    #[error("can't record the download: {0}")]
+    Record(String),
+}
+
+/// Fetches `url` into `part`, resuming what's there if `known` allows it. `on_start` gets
+/// the new [`PartInfo`] whenever a response starts the file from byte 0, and must store it
+/// before any byte is written (an error stops the fetch there). Returns the file's length;
+/// the file is flushed to disk.
+///
+/// # Errors
+/// [`DownloadError`] on network failure, an early end, a write failure, a server that
+/// keeps sending the wrong range, or `on_start` failing. What was written stays, for a
+/// resume.
+pub async fn fetch(
+    http: &Http,
+    url: &str,
+    part: &Path,
+    known: &PartInfo,
+    mut on_start: impl FnMut(&PartInfo) -> Result<(), DownloadError>,
+) -> Result<u64, DownloadError> {
+    let mut known = known.clone();
+    let mut restarted = false;
+    loop {
+        let have = tokio::fs::metadata(part).await.map_or(0, |m| m.len());
+        // Every byte is already here (e.g. a crash before the rename): a range request
+        // would only get a 416.
+        if have > 0 && known.validator.is_some() && known.total == Some(have) {
+            return Ok(have);
+        }
+        let resume = match (&known.validator, have) {
+            (Some(v), 1..) => Some((have, v.as_str())),
+            _ => None,
+        };
+        let mut response = http.get_download(url, resume).await?;
+        let (append, total) = if response.status().as_u16() == 206 {
+            match content_range(&response) {
+                // The continuation of the same file: same start, same total length.
+                Some((start, total))
+                    if resume.is_some()
+                        && start == have
+                        && (known.total.is_none() || total == known.total) =>
+                {
+                    (true, total)
+                }
+                // A plain request answered from byte 0 with a 206: the file starts here.
+                Some((0, total)) if resume.is_none() => {
+                    let info = PartInfo {
+                        validator: validator(&response),
+                        total,
+                    };
+                    on_start(&info)?;
+                    (false, info.total)
+                }
+                // Not what we asked for: start over once without resuming.
+                _ if !restarted => {
+                    restarted = true;
+                    known = PartInfo::default();
+                    tokio::fs::write(part, b"").await?;
+                    continue;
+                }
+                _ => return Err(DownloadError::BadRange),
+            }
+        } else {
+            let info = PartInfo {
+                validator: validator(&response),
+                total: response.content_length(),
+            };
+            on_start(&info)?;
+            (false, info.total)
+        };
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(append)
+            .truncate(!append)
+            .open(part)
+            .await?;
+        let mut written = if append { have } else { 0 };
+        let body = async {
+            while let Some(chunk) = response.chunk().await.map_err(NetError::from)? {
+                file.write_all(&chunk).await?;
+                written += chunk.len() as u64;
+            }
+            Ok::<_, DownloadError>(())
+        }
+        .await;
+        // Also after a failed body: tokio finishes writes in the background, and the next
+        // attempt must see every byte that arrived before it measures the file to resume.
+        file.flush().await?;
+        file.sync_all().await?;
+        body?;
+        if let Some(want) = total
+            && written != want
+        {
+            return Err(DownloadError::Short { got: written, want });
+        }
+        return Ok(written);
+    }
+}
+
+/// `Content-Range: bytes <start>-<end>/<total>` → (start, total; `None` for `*`).
+fn content_range(response: &reqwest::Response) -> Option<(u64, Option<u64>)> {
+    let value = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)?
+        .to_str()
+        .ok()?;
+    let (range, total) = value.strip_prefix("bytes ")?.split_once('/')?;
+    let start = range.split_once('-')?.0.trim().parse().ok()?;
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse().ok()?),
+    };
+    Some((start, total))
+}
+
+/// The response's validator for `If-Range`: a strong `ETag` (weak ones can't be used
+/// there), else `Last-Modified`.
+fn validator(response: &reqwest::Response) -> Option<String> {
+    let header = |name| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v: &reqwest::header::HeaderValue| v.to_str().ok())
+    };
+    header(reqwest::header::ETAG)
+        .filter(|e| !e.starts_with("W/"))
+        .or_else(|| header(reqwest::header::LAST_MODIFIED))
+        .map(ToOwned::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_http::{response, serve_seq};
+
+    fn part_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("podist-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    fn http() -> Http {
+        Http::new("t").unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_whole_file_records_how_to_resume() {
+        let (url, server) =
+            serve_seq(vec![response("200 OK", "ETag: \"e1\"\r\n", "hello world")]).await;
+        let part = part_path("whole.part");
+        let mut started = Vec::new();
+        let n = fetch(&http(), &url, &part, &PartInfo::default(), |i| {
+            started.push(i.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(n, 11);
+        assert_eq!(std::fs::read(&part).unwrap(), b"hello world");
+        assert_eq!(
+            started,
+            [PartInfo {
+                validator: Some("\"e1\"".into()),
+                total: Some(11)
+            }]
+        );
+        let head = &server.await.unwrap()[0];
+        assert!(!head.contains("range:"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn a_resume_appends_the_continuation() {
+        let (url, server) = serve_seq(vec![response(
+            "206 Partial Content",
+            "Content-Range: bytes 5-10/11\r\n",
+            " world",
+        )])
+        .await;
+        let part = part_path("resume.part");
+        std::fs::write(&part, b"hello").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: Some(11),
+        };
+        let n = fetch(
+            &http(),
+            &url,
+            &part,
+            &known,
+            |_| -> Result<(), DownloadError> { panic!("not restarted") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(n, 11);
+        assert_eq!(std::fs::read(&part).unwrap(), b"hello world");
+        let head = &server.await.unwrap()[0];
+        assert!(head.contains("range: bytes=5-"), "{head}");
+        assert!(head.contains("if-range: \"e1\""), "{head}");
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_restarts_instead_of_splicing() {
+        // Dynamic ads: the server answers 200 with a different file.
+        let (url, _s) = serve_seq(vec![response(
+            "200 OK",
+            "ETag: \"e2\"\r\n",
+            "NEW AUDIO FILE",
+        )])
+        .await;
+        let part = part_path("changed.part");
+        std::fs::write(&part, b"hello").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: Some(11),
+        };
+        let mut started = Vec::new();
+        fetch(&http(), &url, &part, &known, |i| {
+            started.push(i.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), b"NEW AUDIO FILE");
+        assert_eq!(started[0].validator.as_deref(), Some("\"e2\""));
+    }
+
+    #[tokio::test]
+    async fn a_206_that_does_not_continue_the_file_restarts() {
+        // Wrong start, then a changed total: each time the file starts over from 0.
+        let (url, server) = serve_seq(vec![
+            response(
+                "206 Partial Content",
+                "Content-Range: bytes 0-10/11\r\n",
+                "hello world",
+            ),
+            response("200 OK", "ETag: \"e1\"\r\n", "hello world"),
+        ])
+        .await;
+        let part = part_path("wrong-start.part");
+        std::fs::write(&part, b"hello").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: Some(11),
+        };
+        fetch(&http(), &url, &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), b"hello world");
+        let heads = server.await.unwrap();
+        assert!(
+            !heads[1].contains("range:"),
+            "restarted without a range: {}",
+            heads[1]
+        );
+
+        let (url, _s) = serve_seq(vec![
+            response(
+                "206 Partial Content",
+                "Content-Range: bytes 5-12/13\r\n",
+                " world!!",
+            ),
+            response("200 OK", "", "fresh"),
+        ])
+        .await;
+        std::fs::write(&part, b"hello").unwrap();
+        fetch(&http(), &url, &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(&part).unwrap(),
+            b"fresh",
+            "total changed 11 → 13"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_validator_means_no_resume() {
+        let (url, server) = serve_seq(vec![response("200 OK", "", "hello world")]).await;
+        let part = part_path("novalidator.part");
+        std::fs::write(&part, b"hello").unwrap();
+        let mut started = Vec::new();
+        fetch(&http(), &url, &part, &PartInfo::default(), |i| {
+            started.push(i.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), b"hello world");
+        assert_eq!(started[0].validator, None);
+        assert!(!server.await.unwrap()[0].contains("range:"));
+    }
+
+    #[tokio::test]
+    async fn an_early_end_keeps_what_arrived() {
+        // Claims 11 bytes, sends 5 and closes.
+        let (url, _s) = serve_seq(vec![
+            "HTTP/1.1 200 OK\r\nETag: \"e1\"\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello".into(),
+        ])
+        .await;
+        let part = part_path("short.part");
+        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                DownloadError::Short { got: 5, want: 11 } | DownloadError::Net(_)
+            ),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&part).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_body_shorter_than_its_total_is_an_early_end() {
+        // A well-formed 206 for bytes 5-10, but the file is said to be 20 bytes long.
+        let (url, _s) = serve_seq(vec![response(
+            "206 Partial Content",
+            "Content-Range: bytes 5-10/20\r\n",
+            " world",
+        )])
+        .await;
+        let part = part_path("short-total.part");
+        std::fs::write(&part, b"hello").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: Some(20),
+        };
+        let err = fetch(&http(), &url, &part, &known, |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DownloadError::Short { got: 11, want: 20 }),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "download ended early (11 of 20 bytes)");
+    }
+
+    #[tokio::test]
+    async fn a_complete_part_needs_no_request() {
+        let part = part_path("complete.part");
+        std::fs::write(&part, b"hello world").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: Some(11),
+        };
+        // No server: any request would fail.
+        let n = fetch(&http(), "http://127.0.0.1:0/", &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(n, 11);
+    }
+
+    #[tokio::test]
+    async fn a_206_from_byte_0_starts_the_file_and_records_it() {
+        let (url, _s) = serve_seq(vec![response(
+            "206 Partial Content",
+            "ETag: \"e9\"\r\nContent-Range: bytes 0-4/5\r\n",
+            "hello",
+        )])
+        .await;
+        let part = part_path("206-start.part");
+        let mut started = Vec::new();
+        fetch(&http(), &url, &part, &PartInfo::default(), |i| {
+            started.push(i.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            started,
+            [PartInfo {
+                validator: Some("\"e9\"".into()),
+                total: Some(5)
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_keeps_sending_the_wrong_range_fails() {
+        let wrong = response(
+            "206 Partial Content",
+            "Content-Range: bytes 3-4/5\r\n",
+            "lo",
+        );
+        let (url, _s) = serve_seq(vec![wrong.clone(), wrong]).await;
+        let part = part_path("wrong-range.part");
+        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DownloadError::BadRange), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_record_writes_nothing() {
+        let (url, _s) = serve_seq(vec![response("200 OK", "ETag: \"e2\"\r\n", "NEW")]).await;
+        let part = part_path("record.part");
+        std::fs::write(&part, b"old").unwrap();
+        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| {
+            Err(DownloadError::Record("db locked".into()))
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(err, DownloadError::Record(_)), "{err:?}");
+        assert_eq!(std::fs::read(&part).unwrap(), b"old");
+    }
+
+    #[tokio::test]
+    async fn weak_etags_fall_back_to_last_modified() {
+        let (url, _s) = serve_seq(vec![
+            response(
+                "200 OK",
+                "ETag: W/\"weak\"\r\nLast-Modified: Tue, 02 Jan 2024 10:00:00 GMT\r\n",
+                "x",
+            ),
+            response("200 OK", "ETag: W/\"weak\"\r\n", "x"),
+        ])
+        .await;
+        let part = part_path("weak.part");
+        let mut started = Vec::new();
+        fetch(&http(), &url, &part, &PartInfo::default(), |i| {
+            started.push(i.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        fetch(&http(), &url, &part, &PartInfo::default(), |i| {
+            started.push(i.clone());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            started[0].validator.as_deref(),
+            Some("Tue, 02 Jan 2024 10:00:00 GMT")
+        );
+        assert_eq!(started[1].validator, None);
+    }
+
+    #[tokio::test]
+    async fn error_statuses_and_unknown_totals() {
+        let (url, _s) = serve_seq(vec![
+            response("404 Not Found", "", ""),
+            response(
+                "206 Partial Content",
+                "Content-Range: bytes 5-10/*\r\n",
+                " world",
+            ),
+        ])
+        .await;
+        let part = part_path("status.part");
+        let err = fetch(&http(), &url, &part, &PartInfo::default(), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, DownloadError::Net(NetError::Status(404))),
+            "{err:?}"
+        );
+        std::fs::write(&part, b"hello").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: None,
+        };
+        let n = fetch(&http(), &url, &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(n, 11, "an unknown total is accepted at the end of the body");
+    }
+}

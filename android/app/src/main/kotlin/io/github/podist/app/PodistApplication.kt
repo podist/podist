@@ -2,6 +2,7 @@
 package io.github.podist.app
 
 import android.app.Application
+import android.os.Environment
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppConfig
 import io.github.podist.app.core.AppException
@@ -42,6 +43,9 @@ class PodistApplication :
                         userAgent = "podist/${version()} (+https://github.com/podist/podist)",
                         // Private storage; userdata.db here is what backup will include (M3, 05).
                         dataDir = filesDir.path,
+                        // App-specific external storage: no permission, removed with the app.
+                        downloadDir =
+                            (getExternalFilesDir(Environment.DIRECTORY_PODCASTS) ?: filesDir.resolve("downloads")).path,
                     ),
                     events,
                 )

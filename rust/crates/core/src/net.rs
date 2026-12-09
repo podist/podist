@@ -49,6 +49,10 @@ pub enum Fetched {
 /// Redirects followed before giving up.
 const MAX_REDIRECTS: usize = 10;
 
+/// For every request: connecting, and the longest wait for the next bytes.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Per-feed limits (03): the whole fetch, and the body (large feeds run to ~20 MB).
 const FEED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const MAX_FEED_BYTES: usize = if cfg!(test) { 64 << 10 } else { 64 << 20 };
@@ -79,7 +83,12 @@ impl Http {
     /// # Errors
     /// Returns [`NetError`] if the TLS backend can't be initialised.
     pub fn new(user_agent: &str) -> Result<Self, NetError> {
-        let client = reqwest::Client::builder().user_agent(user_agent).build()?;
+        // No overall timeout here (downloads run long), but a stalled connection fails.
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .build()?;
         let manual = reqwest::Client::builder()
             .user_agent(user_agent)
             .redirect(reqwest::redirect::Policy::none())
@@ -95,6 +104,30 @@ impl Http {
     /// are returned as codes, not errors.
     pub async fn status(&self, url: &str) -> Result<u16, NetError> {
         Ok(self.client.get(url).send().await?.status().as_u16())
+    }
+
+    /// A GET for a download (04): the whole file, or from byte `offset` with `If-Range`
+    /// `validator` when resuming, so a changed file comes back whole (200) instead of
+    /// spliced (L1). Redirects are followed; only 200 and 206 are accepted.
+    ///
+    /// # Errors
+    /// [`NetError`] on network failure or any other status.
+    pub async fn get_download(
+        &self,
+        url: &str,
+        resume: Option<(u64, &str)>,
+    ) -> Result<reqwest::Response, NetError> {
+        let mut request = self.client.get(url);
+        if let Some((offset, validator)) = resume {
+            request = request
+                .header(reqwest::header::RANGE, format!("bytes={offset}-"))
+                .header(reqwest::header::IF_RANGE, validator);
+        }
+        let response = request.send().await?;
+        match response.status().as_u16() {
+            200 | 206 => Ok(response),
+            code => Err(NetError::Status(code)),
+        }
     }
 
     /// A conditional GET of `url` with `validators`, for feeds: 20 s at most for each

@@ -2,6 +2,7 @@
 //! podist core: library, feeds, database, search, artwork, downloads and policies.
 
 pub mod db;
+pub mod download;
 pub mod feed;
 pub mod library;
 pub mod net;

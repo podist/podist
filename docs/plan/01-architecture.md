@@ -122,7 +122,8 @@ pub trait AppEvents: Send + Sync {
   `AppConfig.data_dir` (the app's files dir, where both databases live), async `subscribe`,
   `refresh_all`, `podcasts`, `episodes` (async so a refresh's write never blocks the UI
   thread; their database reads run on the blocking pool), and `AppError::NotAFeed`. (M2's
-  speed button added `next_speed_preset`, D44.)
+  speed button added `next_speed_preset`, D44.) The downloader adds
+  `AppConfig.download_dir`, `download_now(episode)` and `EpisodeSummary.download`.
 - Each control call returns its command number; `PlayerState.last_command` is the last one
   handled, so a state that carries it already reflects the call. `RustPlayer` keeps Media3's
   expected state (e.g. the seek target) until then instead of showing a stale state.
