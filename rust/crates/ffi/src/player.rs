@@ -10,7 +10,6 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -18,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use audio_engine::decode::{Decoder, SymphoniaDecoder};
 use audio_engine::engine::{Engine, EngineConfig, EngineEvent, State, Status};
-use audio_engine::pipeline::Item;
+use audio_engine::pipeline::{Item, clamp_speed};
 use audio_engine::sink::Sink;
 
 /// Fixed skip steps until smart skip (M8, 10): back 15 s, forward 30 s.
@@ -116,8 +115,8 @@ enum Command {
 
 /// The handle `App` holds. Dropping it stops the control thread without waiting for it.
 pub struct Player {
-    commands: Sender<(u64, Command)>,
-    sent: AtomicU64,
+    /// The queue and the last number given out, under one lock so numbers follow queue order.
+    commands: Mutex<(u64, Sender<(u64, Command)>)>,
     state: Arc<Mutex<PlayerState>>,
 }
 
@@ -138,23 +137,25 @@ impl Player {
             state: Arc::clone(&state),
             last_sent: None,
             last_command: 0,
+            speed: 1.0,
         };
         thread::Builder::new()
             .name("podist-player".into())
             .spawn(move || control.run(&rx))?;
         Ok(Self {
-            commands,
-            sent: AtomicU64::new(0),
+            commands: Mutex::new((0, commands)),
             state,
         })
     }
 
     /// Queues `command` and returns its number (see `PlayerState::last_command`).
     fn send(&self, command: Command) -> u64 {
-        let number = self.sent.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut guard = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+        let (last, commands) = &mut *guard;
+        *last += 1;
         // The thread only exits once this handle is gone.
-        let _ = self.commands.send((number, command));
-        number
+        let _ = commands.send((*last, command));
+        *last
     }
 
     /// Opens `path` and loads it at `start_ms`, replacing whatever was loaded; playback
@@ -222,6 +223,8 @@ struct Control {
     state: Arc<Mutex<PlayerState>>,
     last_sent: Option<PlayerState>,
     last_command: u64,
+    /// The speed asked for, kept for an engine created later.
+    speed: f32,
 }
 
 impl Control {
@@ -232,8 +235,7 @@ impl Control {
             match rx.recv_timeout(wait) {
                 Ok((number, command)) => {
                     self.handle(command);
-                    // `max`: calls from several threads may number and queue out of order.
-                    self.last_command = self.last_command.max(number);
+                    self.last_command = number;
                     // Every call gets an answer at once (e.g. Playing right after play), and
                     // the tick rate follows the new state.
                     let active = self.publish(true);
@@ -253,7 +255,10 @@ impl Control {
     fn engine(&mut self, item_id: Option<u64>) -> Option<&mut Engine> {
         if self.engine.is_none() {
             match Engine::new((self.make_sink)(), EngineConfig::default()) {
-                Ok(engine) => self.engine = Some(engine),
+                Ok(mut engine) => {
+                    engine.set_speed(self.speed);
+                    self.engine = Some(engine);
+                }
                 Err(e) => {
                     notify(|| {
                         self.events
@@ -279,7 +284,7 @@ impl Control {
                 }
             }
             // The rest act only on an engine that exists: before the first playback there
-            // is nothing to pause, seek or skip.
+            // is nothing to pause, seek or skip (a speed is kept for later).
             Command::Pause => self.with_engine(Engine::pause),
             Command::SeekTo(ms) => self.with_engine(|e| e.seek(ms)),
             Command::Skip(direction) => self.with_engine(|e| {
@@ -288,7 +293,10 @@ impl Control {
                     SkipDirection::Forward => FORWARD_MS,
                 });
             }),
-            Command::SetSpeed(speed) => self.with_engine(|e| e.set_speed(speed)),
+            Command::SetSpeed(speed) => {
+                self.speed = clamp_speed(speed);
+                self.with_engine(|e| e.set_speed(speed));
+            }
         }
     }
 
@@ -338,8 +346,9 @@ impl Control {
     /// buffering), so ticks can slow down when it isn't.
     fn publish(&mut self, force: bool) -> bool {
         let Some(e) = self.engine.as_mut() else {
-            // No engine yet: nothing to report but which commands are done.
+            // No engine yet: nothing to report but the speed and which commands are done.
             let state = PlayerState {
+                speed: self.speed,
                 last_command: self.last_command,
                 ..PlayerState::IDLE
             };

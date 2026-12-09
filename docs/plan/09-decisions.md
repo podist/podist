@@ -65,6 +65,12 @@
 - **D37 `podist-ffi` has no desktop audio output**: off Android it plays to a silent
   real-time `NullSink` (it only runs in tests and the bindings build there). The CLI, which
   uses cpal directly, is the desktop player.
+- **D38 `RustPlayer` follows Rust through numbered commands.** `load_file` loads without
+  playing (Media3's prepare); play/pause stay separate calls. Every control call returns a
+  number and `PlayerState.last_command` is the last one handled, so `RustPlayer` keeps
+  Media3's expected state (seek target, new speed) until Rust's state includes the call.
+  All back/forward inputs, including previous/next from headsets and cars, reach
+  `skip_input` through a `ForwardingPlayer` (`SkipInputs`).
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -101,6 +107,8 @@ this table if a later version is taken.
 | activity-compose | 1.13.0 | |
 | kotlinx-coroutines | 1.11.0 | used by generated bindings |
 | JNA | 5.19.1 | aar |
+| Media3 (session) | 1.11.1 | `playback` module |
+| JUnit | 4.13.2 | Kotlin unit tests |
 | ktlint Gradle plugin | 15.0.0 | D31 |
 | NDK | 30.0.16248370 | |
 | compileSdk / targetSdk / minSdk | 37.2 / 37 / 28 | |
@@ -119,6 +127,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-09 — D38 — numbered control calls — without them SimpleBasePlayer either shows a stale Rust state right after each call (position and speed flicker back) or guesses when the call took effect.
 - 2026-12-08 — D22 — tap counter and `resolve_skip` call moved from the engine control thread to core — `resolve_skip` is in core, and the MIT engine must not depend on core or know skip concepts (D20).
 - 2026-12-08 — D23 — single in-order writer for `.part`; out-of-range seeks stream from a separate, unsaved range request — streamer and downloader writing one file out of order would splice responses (L1).
 - 2026-12-08 — position persistence, resume, backup and browse tree moved from M2 to M3 — they need the schema, which lands in M3.

@@ -178,18 +178,23 @@ private fun rememberController(context: Context): MediaController? {
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
+        var disposed = false
         future.addListener(
             {
-                controller =
-                    try {
-                        future.get()
-                    } catch (_: ExecutionException) {
-                        null
-                    }
+                // Released before it connected: the future is cancelled; get() would throw.
+                if (!disposed && !future.isCancelled) {
+                    controller =
+                        try {
+                            future.get()
+                        } catch (_: ExecutionException) {
+                            null
+                        }
+                }
             },
             context.mainExecutor,
         )
         onDispose {
+            disposed = true
             controller = null
             MediaController.releaseFuture(future)
         }

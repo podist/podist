@@ -3,7 +3,9 @@
 
 package io.github.podist.app.playback
 
+import android.content.Context
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -60,11 +62,18 @@ private val COMMANDS =
  * not a stale one. Runs on the main looper, where the flows are collected.
  */
 class RustPlayer(
+    context: Context,
     private val core: App,
     events: PlayerEvents,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var rust: PlayerState? = events.playerState.value
+
+    /** When [rust] arrived (elapsed realtime), to extrapolate its position from. */
+    private var rustAt = SystemClock.elapsedRealtime()
+
+    /** The message Media3 shows (system media UI, Android Auto); Rust's detail is the cause. */
+    private val errorText = context.getString(R.string.playback_error)
     private val waiting = ArrayDeque<Pair<ULong, SettableFuture<Unit>>>()
 
     private var item: MediaItem? = null
@@ -79,7 +88,6 @@ class RustPlayer(
     /** Rust has the current item (loaded since it was set or since it failed). */
     private var loaded = false
     private var playWhenReady = false
-    private var speed = rust?.speed ?: 1.0f
     private var error: PlaybackException? = null
 
     init {
@@ -89,6 +97,7 @@ class RustPlayer(
 
     private fun onRustState(state: PlayerState) {
         rust = state
+        rustAt = SystemClock.elapsedRealtime()
         while (waiting.isNotEmpty() && waiting.first().first <= state.lastCommand) {
             waiting.removeFirst().second.set(Unit)
         }
@@ -98,7 +107,7 @@ class RustPlayer(
     private fun onRustError(e: PlaybackError) {
         // No item to blame (no audio output) still means this player can't play.
         if (e.itemId != null && (item == null || e.itemId != itemId)) return
-        error = PlaybackException(e.message, null, PlaybackException.ERROR_CODE_UNSPECIFIED)
+        error = PlaybackException(errorText, IllegalStateException(e.message), PlaybackException.ERROR_CODE_UNSPECIFIED)
         loaded = false
         prepared = false
         // Media3 is idle now: nothing may sound, e.g. the item before a load that failed.
@@ -114,12 +123,16 @@ class RustPlayer(
 
     private fun done(): ListenableFuture<Unit> = Futures.immediateFuture(Unit)
 
+    /** Rust holds the current item and Media3 is prepared: Rust may sound. */
+    private fun canPlay() = prepared && item != null && loaded
+
     /** One skip press (back or forward) from any source; [SkipInputs] routes them here. */
     fun skip(direction: SkipDirection) {
-        if (prepared && loaded) core.skipInput(direction)
+        if (canPlay()) core.skipInput(direction)
     }
 
     override fun getState(): State {
+        val speed = rust?.speed ?: 1.0f
         val builder =
             State
                 .Builder()
@@ -133,7 +146,9 @@ class RustPlayer(
         val s = shown(rust, itemId, startMs, playWhenReady)
         val position =
             if (s.advancing) {
-                PositionSupplier.getExtrapolating(s.positionMs, speed)
+                // From when Rust's state arrived, not from now: getState runs at other times too.
+                val at = rustAt
+                PositionSupplier { s.positionMs + ((SystemClock.elapsedRealtime() - at) * speed).toLong() }
             } else {
                 PositionSupplier.getConstant(s.positionMs)
             }
@@ -176,9 +191,10 @@ class RustPlayer(
     private fun load(): ListenableFuture<*> {
         val path = item?.localConfiguration?.uri?.path
         if (path == null || itemIdOf(item?.mediaId.orEmpty()) == null) {
-            error = PlaybackException("unplayable item", null, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
+            error = PlaybackException(errorText, null, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
             prepared = false
-            return done()
+            // Idle now: the item before it must not keep sounding.
+            return handled(core.pause())
         }
         loaded = true
         return handled(core.loadFile(path, itemId, startMs.toULong()))
@@ -189,14 +205,15 @@ class RustPlayer(
         error = null
         var last: ListenableFuture<*> = done()
         if (item != null && !loaded) last = load()
-        if (prepared && playWhenReady) last = handled(core.play())
+        if (canPlay() && playWhenReady) last = handled(core.play())
         return last
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         this.playWhenReady = playWhenReady
-        // Idle: nothing may sound; prepare starts playback if it is still wanted.
-        if (!prepared) return done()
+        // Idle or nothing loaded: nothing may sound (Rust may still hold an old item);
+        // prepare starts playback if it is still wanted.
+        if (!canPlay()) return done()
         return handled(if (playWhenReady) core.play() else core.pause())
     }
 
@@ -223,8 +240,8 @@ class RustPlayer(
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
-        speed = playbackParameters.speed
-        return handled(core.setSpeed(speed))
+        // Rust keeps it (also before anything is loaded) and reports it back, clamped.
+        return handled(core.setSpeed(playbackParameters.speed))
     }
 
     override fun handleStop(): ListenableFuture<*> {

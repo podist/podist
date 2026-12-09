@@ -300,6 +300,18 @@ mod tests {
     }
 
     #[test]
+    fn a_speed_set_before_the_first_load_applies_to_it() {
+        let app = app();
+        app.set_speed(9.0); // clamped
+        app.load_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        app.play();
+        wait_until("playing at 3x", || {
+            let s = app.player_state();
+            s.state == PlaybackState::Playing && (s.speed - 3.0).abs() < f32::EPSILON
+        });
+    }
+
+    #[test]
     fn a_load_alone_does_not_play() {
         let app = app();
         app.load_file(fixture("tone_44k_stereo.flac"), 1, 300);
@@ -375,6 +387,7 @@ mod tests {
         assert_eq!(
             app.player_state(),
             PlayerState {
+                speed: 2.0,
                 last_command: 4,
                 ..PlayerState::IDLE
             }

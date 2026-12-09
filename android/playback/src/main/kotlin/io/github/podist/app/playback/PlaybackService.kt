@@ -31,7 +31,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         val podist = application as PodistCore
-        val player = SkipInputs(RustPlayer(podist.core, podist.events))
+        val player = SkipInputs(RustPlayer(this, podist.core, podist.events))
         session =
             MediaLibrarySession
                 .Builder(this, player, Callback(this))
