@@ -133,7 +133,10 @@ fun SearchScreen(
     var term by rememberSaveable { mutableStateOf(model.searchTerm) }
     val link = style.copy(color = LINK)
     val dim = style.copy(color = Color.Gray, fontSize = 15.sp)
-    LaunchedEffect(Unit) { model.reload() }
+    LaunchedEffect(Unit) {
+        model.clearNotice()
+        model.reload()
+    }
     Column {
         BasicText(stringResource(R.string.search_title), style = style.copy(fontSize = 34.sp))
         Spacer(Modifier.height(16.dp))
@@ -153,11 +156,14 @@ fun SearchScreen(
                     .padding(8.dp),
         )
         Action(stringResource(R.string.search_go), link) { if (term.isNotBlank()) model.search(term) }
-        model.searchFailure?.let { BasicText(failureText(it.failure, it.detail), style = style) }
-        when (val n = model.notice) {
-            Notice.Busy -> BasicText(stringResource(R.string.library_busy), style = style)
-            is Notice.Failed -> BasicText(failureText(n.failure, n.detail), style = style)
-            else -> {}
+        model.searchFailure?.let {
+            val text =
+                if (it.failure == Failure.NETWORK) {
+                    stringResource(R.string.error_search_network)
+                } else {
+                    failureText(it.failure, it.detail)
+                }
+            BasicText(text, style = style)
         }
         Spacer(Modifier.height(16.dp))
         val results = model.searchResults
@@ -179,7 +185,9 @@ fun SearchScreen(
                             )
                         if (details.isNotEmpty()) BasicText(details.joinToString(stringResource(R.string.list_separator)), style = dim)
                         val mine = byUrl[r.feedUrl] ?: model.subscribedFrom[r.feedUrl]?.let { byId[it] }
-                        if (mine != null) {
+                        if (r.feedUrl in model.subscribing) {
+                            BasicText(stringResource(R.string.search_subscribing), style = dim)
+                        } else if (mine != null) {
                             BasicText(
                                 stringResource(R.string.search_open),
                                 style = dim.copy(color = LINK),
@@ -189,7 +197,7 @@ fun SearchScreen(
                             BasicText(
                                 stringResource(R.string.library_subscribe),
                                 style = dim.copy(color = LINK),
-                                modifier = Modifier.clickable { model.subscribe(r.feedUrl) {} }.padding(vertical = 4.dp),
+                                modifier = Modifier.clickable { model.subscribeResult(r.feedUrl) }.padding(vertical = 4.dp),
                             )
                         }
                     }

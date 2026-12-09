@@ -190,7 +190,8 @@ There is no global queue: each podcast continues to its own next episode.
 - Cache results 24 h. The search screen always offers "paste a feed URL" (for now on the
   library screen). Results without a feed URL are left out, each feed once. A feed often
   moves on subscribe (`itunes:new-feed-url`, redirects), so the search screen remembers
-  which result became which podcast instead of matching URLs.
+  which result became which podcast instead of matching URLs (for the session; after a
+  restart such a result offers "subscribe" again, which finds the existing podcast).
 
 ## Artwork (R9)
 - Prefer the largest image the feed offers (`itunes:image`, Podcasting 2.0 image tags).

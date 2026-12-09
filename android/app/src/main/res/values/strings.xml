@@ -21,6 +21,8 @@
     <string name="search_searching">searching…</string>
     <string name="search_nothing">nothing found</string>
     <string name="search_open">subscribed · open</string>
+    <string name="search_subscribing">subscribing…</string>
+    <string name="error_search_network">couldn\'t reach search: check your connection</string>
     <plurals name="search_episodes">
         <item quantity="one">%1$d episode</item>
         <item quantity="other">%1$d episodes</item>

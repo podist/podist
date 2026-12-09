@@ -128,7 +128,11 @@ pub enum AppError {
 
 impl From<SearchError> for AppError {
     fn from(e: SearchError) -> Self {
-        Self::Network(e.to_string())
+        match e {
+            SearchError::Net(_) => Self::Network(e.to_string()),
+            // It answered, just not with results: not the user's connection.
+            SearchError::Unreadable(_) => Self::Internal(e.to_string()),
+        }
     }
 }
 
@@ -1233,6 +1237,8 @@ mod tests {
             }]
         );
         let err = app.search("other".into()).await.unwrap_err();
+        assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+        let err = app.search("third".into()).await.unwrap_err();
         assert!(matches!(err, AppError::Network(_)), "{err:?}");
     }
 

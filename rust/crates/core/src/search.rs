@@ -91,10 +91,9 @@ impl Search {
             return Err(NetError::Status(304).into());
         };
         let results = parse(&body)?;
-        self.cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, (Instant::now(), results.clone()));
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
+        cache.insert(key, (Instant::now(), results.clone()));
         Ok(results)
     }
 
@@ -117,9 +116,10 @@ fn parse(body: &[u8]) -> Result<Vec<SearchResult>, SearchError> {
         .into_iter()
         .filter_map(|item| {
             let feed_url = item.feed_url.filter(|u| !u.trim().is_empty())?;
+            let text = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
             seen.insert(feed_url.clone()).then(|| SearchResult {
-                title: item.collection_name.unwrap_or_else(|| feed_url.clone()),
-                author: item.artist_name,
+                title: text(item.collection_name).unwrap_or_else(|| feed_url.clone()),
+                author: text(item.artist_name),
                 feed_url,
                 artwork_url: item.artwork_url600,
                 episode_count: item.track_count,
@@ -137,7 +137,7 @@ mod tests {
         {"collectionName":"Serial","artistName":"Serial Productions","feedUrl":"https://feeds.simplecast.com/xl36XBC2","artworkUrl600":"https://img/serial.jpg","trackCount":129},
         {"collectionName":"No feed","artistName":"x"},
         {"collectionName":"Serial again","feedUrl":"https://feeds.simplecast.com/xl36XBC2"},
-        {"feedUrl":"https://e/untitled.xml"}
+        {"feedUrl":"https://e/untitled.xml","collectionName":" ","artistName":""}
     ]}"#;
 
     #[tokio::test]
@@ -161,6 +161,7 @@ mod tests {
             "no feed URL and a repeated feed are left out"
         );
         assert_eq!(results[1].title, "https://e/untitled.xml");
+        assert_eq!(results[1].author, None, "blank texts are no texts");
         // Same term, any case: from the cache, no second request.
         assert_eq!(search.search("serial show").await.unwrap(), results);
         let heads = server.await.unwrap();
