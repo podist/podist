@@ -45,6 +45,7 @@ import io.github.podist.app.core.PodcastSettings
 import io.github.podist.app.core.PodcastSummary
 import io.github.podist.app.playback.EPISODE_PREFIX
 import io.github.podist.app.playback.PlayerEvents
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -221,7 +222,14 @@ private fun PodcastSettingsSection(
     podcast: Long,
     model: LibraryModel,
 ) {
-    var confirming by remember { mutableStateOf(false) }
+    var confirming by remember(podcast) { mutableStateOf(false) }
+    // A second tap confirms only soon after the first.
+    LaunchedEffect(confirming) {
+        if (confirming) {
+            delay(4_000)
+            confirming = false
+        }
+    }
     val effective =
         stringResource(
             if (s.effectiveOrder == EpisodeOrder.OLDEST_FIRST) R.string.order_oldest_first else R.string.order_newest_first,
@@ -336,7 +344,8 @@ fun PodcastScreen(
             }
         }
     }
-    LaunchedEffect(podcast.id) {
+    // Also when the player's speed changes: D39 saves it from the notification too.
+    LaunchedEffect(podcast.id, player?.speed) {
         try {
             settings = core.podcastSettings(podcast.id)
         } catch (e: AppException) {
@@ -356,8 +365,8 @@ fun PodcastScreen(
         BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = style.copy(fontSize = 28.sp))
         settings?.let { s -> PodcastSettingsSection(s, dim, link, ::change, core, podcast.id, model) }
         Spacer(Modifier.height(16.dp))
-        val downloadFailure = model.downloadFailure?.takeIf { it.first == podcast.id }?.second
-        (error ?: downloadFailure)?.let { BasicText(failureText(it.failure, it.detail), style = style) }
+        val podcastFailure = model.podcastFailure?.takeIf { it.first == podcast.id }?.second
+        (error ?: podcastFailure)?.let { BasicText(failureText(it.failure, it.detail), style = style) }
         val list = episodes
         if (list != null && list.isEmpty()) BasicText(stringResource(R.string.podcast_no_episodes), style = style)
         val separator = stringResource(R.string.list_separator)

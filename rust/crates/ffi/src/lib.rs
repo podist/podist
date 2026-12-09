@@ -3,7 +3,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use audio_engine::decode::SymphoniaDecoder;
@@ -208,9 +208,6 @@ pub struct App {
     library: Arc<Library>,
     search: Arc<Search>,
     player: Player,
-    /// The library episode loaded last (`None` after a file): speed changes are saved to its
-    /// podcast.
-    episode: Mutex<Option<i64>>,
 }
 
 impl std::fmt::Debug for App {
@@ -256,7 +253,6 @@ impl App {
     /// `PlayerState` (episodes get their ids from the library in M3). Like every control
     /// call, it returns at once; failures arrive as `AppEvents::playback_error`.
     pub fn load_file(&self, path: String, item_id: u64, start_ms: u64) -> u64 {
-        *self.episode.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.player.load_file(path, item_id, start_ms)
     }
 
@@ -264,7 +260,6 @@ impl App {
     /// else streamed from its `.part` while its download runs (02, D23). Opening may wait
     /// for the first bytes, off every caller's thread; errors arrive as `playback_error`.
     pub fn load_episode(&self, episode: i64, start_ms: u64) -> u64 {
-        *self.episode.lock().unwrap_or_else(PoisonError::into_inner) = Some(episode);
         let library = Arc::clone(&self.library);
         let handle = self.handle.clone();
         let cancel = Cancel::default();
@@ -274,6 +269,7 @@ impl App {
             item,
             start_ms,
             cancel,
+            true,
             Box::new(move || {
                 // Starts the download, or joins the one running (one writer per episode).
                 let downloader = Arc::clone(&library);
@@ -281,15 +277,15 @@ impl App {
                 let source = library
                     .source(episode, source_cancel)
                     .map_err(|e| e.to_string())?;
-                // The podcast's speed (D39); played at 1.0x if it can't be read.
+                // The podcast's speed (D39); 1.0x if it can't be read.
                 let speed = library
                     .podcast_of(episode)
                     .and_then(|p| library.podcast_speed(p))
-                    .ok();
+                    .unwrap_or(1.0);
                 let decoder = SymphoniaDecoder::open(source).map_err(|e| e.to_string())?;
                 Ok(Opened {
                     decoder: Box::new(decoder),
-                    speed,
+                    speed: Some(speed),
                 })
             }),
         )
@@ -312,20 +308,9 @@ impl App {
         self.player.skip_input(direction)
     }
 
-    /// Sets the speed; while a library episode plays it's also remembered for its podcast
-    /// (D39).
+    /// Sets the speed; for a library episode it's also remembered for its podcast (D39).
     pub fn set_speed(&self, speed: f32) -> u64 {
-        let number = self.player.set_speed(speed);
-        let episode = *self.episode.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(episode) = episode {
-            let library = Arc::clone(&self.library);
-            self.handle.spawn_blocking(move || {
-                if let Ok(podcast) = library.podcast_of(episode) {
-                    let _ = library.set_podcast_speed(podcast, clamp_speed(speed));
-                }
-            });
-        }
-        number
+        self.player.set_speed(speed)
     }
 
     /// The last published state (doesn't wait for the player).
@@ -391,11 +376,15 @@ impl App {
     pub async fn set_podcast_speed(&self, podcast: i64, speed: f32) -> Result<(), AppError> {
         let speed = clamp_speed(speed);
         let library = Arc::clone(&self.library);
-        let episode = *self.episode.lock().unwrap_or_else(PoisonError::into_inner);
+        // The episode loaded or opening, not the one heard: right after a load nothing is.
+        let current = self
+            .player
+            .speed_owner()
+            .and_then(|i| i64::try_from(i).ok());
         let playing_it = self
             .blocking(move || {
                 library.set_podcast_speed(podcast, speed)?;
-                Ok(episode.is_some_and(|e| library.podcast_of(e).ok() == Some(podcast)))
+                Ok(current.is_some_and(|e| library.podcast_of(e).ok() == Some(podcast)))
             })
             .await?;
         if playing_it {
@@ -532,8 +521,30 @@ impl App {
                 .as_deref()
                 .unwrap_or(podist_core::search::KEYLESS_URL),
         ));
-        let player = Player::start(make_sink, events)
+        // Speed changes are saved in the order they happen, off the player's thread (D39).
+        let (speeds, changes) = std::sync::mpsc::channel::<(u64, f32)>();
+        let store = Arc::clone(&library);
+        std::thread::Builder::new()
+            .name("podist-speed".into())
+            .spawn(move || {
+                for (item, speed) in changes {
+                    let podcast = i64::try_from(item)
+                        .ok()
+                        .and_then(|e| store.podcast_of(e).ok());
+                    if let Some(podcast) = podcast {
+                        let _ = store.set_podcast_speed(podcast, speed);
+                    }
+                }
+            })
             .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
+        let player = Player::start(
+            make_sink,
+            events,
+            Box::new(move |item, speed| {
+                let _ = speeds.send((item, speed));
+            }),
+        )
+        .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
         // Last: a runtime dropped on an earlier failure would block (and panic in an async
         // caller).
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -549,7 +560,6 @@ impl App {
             library,
             search,
             player,
-            episode: Mutex::new(None),
         }))
     }
 
@@ -1191,6 +1201,7 @@ mod tests {
             2,
             0,
             Cancel::default(),
+            false,
             open_with(move || {
                 wait.recv().map_err(|e| e.to_string())?;
                 let file = std::fs::File::open(wav).map_err(|e| e.to_string())?;
@@ -1266,6 +1277,7 @@ mod tests {
             5,
             0,
             Cancel::default(),
+            false,
             open_with(|| Err("no such file".into())),
         );
         wait_until("the opener's error", || {
@@ -1283,6 +1295,7 @@ mod tests {
             6,
             0,
             Cancel::default(),
+            false,
             open_with(move || {
                 let source = FailsAfter {
                     bytes: std::io::Cursor::new(audio),
@@ -1305,6 +1318,36 @@ mod tests {
     }
 
     #[test]
+    fn a_speed_set_while_opening_beats_the_stored_one() {
+        let app = app();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wav = fixture("tone_48k_mono.wav");
+        app.player.load_with(
+            3,
+            0,
+            Cancel::default(),
+            true,
+            Box::new(move || {
+                wait.recv().map_err(|e| e.to_string())?;
+                let file = std::fs::File::open(wav).map_err(|e| e.to_string())?;
+                Ok(Opened {
+                    decoder: Box::new(
+                        SymphoniaDecoder::open(Box::new(file)).map_err(|e| e.to_string())?,
+                    ),
+                    speed: Some(1.5), // the podcast's, read before the user's change
+                })
+            }),
+        );
+        app.set_speed(1.1);
+        app.play();
+        go.send(()).unwrap();
+        wait_until("plays at the user's speed", || {
+            let s = app.player_state();
+            s.item_id == Some(3) && (s.speed - 1.1).abs() < 1e-6
+        });
+    }
+
+    #[test]
     fn a_second_load_while_opening_keeps_play() {
         let app = app();
         let (_hold, wait) = std::sync::mpsc::channel::<()>();
@@ -1312,6 +1355,7 @@ mod tests {
             8,
             0,
             Cancel::default(),
+            false,
             open_with(move || {
                 let _ = wait.recv(); // never answered: superseded below
                 Err("superseded".into())
@@ -1323,6 +1367,7 @@ mod tests {
             9,
             0,
             Cancel::default(),
+            false,
             open_with(move || {
                 let file = std::fs::File::open(wav).map_err(|e| e.to_string())?;
                 SymphoniaDecoder::open(Box::new(file))
@@ -1402,7 +1447,12 @@ mod tests {
             let s = app.player_state();
             s.state == PlaybackState::Playing && (s.speed - 1.5).abs() < f32::EPSILON
         });
-        // A speed change while it plays is remembered for the podcast...
+        // Setting it for the podcast changes it now (its episode is playing)...
+        app.set_podcast_speed(id, 1.25).await.unwrap();
+        wait_until("live speed follows", || {
+            (app.player_state().speed - 1.25).abs() < f32::EPSILON
+        });
+        // ...and a speed change while it plays is remembered for the podcast.
         app.set_speed(9.0);
         let mut saved = false;
         for _ in 0..200 {
@@ -1413,11 +1463,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(saved, "clamped and saved");
-        // ...and setting it for the podcast changes it now.
-        app.set_podcast_speed(id, 1.25).await.unwrap();
-        wait_until("live speed follows", || {
-            (app.player_state().speed - 1.25).abs() < f32::EPSILON
-        });
         app.set_podcast_order(id, Some(EpisodeOrder::OldestFirst))
             .await
             .unwrap();

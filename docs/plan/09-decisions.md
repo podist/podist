@@ -106,6 +106,10 @@
 - **D47 Keyless search ships before the rest of M4**, at the user's request, so device
   testing can find podcasts by name. Its own screen from the library; results without a feed
   URL are left out. The keyed Podcast Index API follows once a read-only key is registered.
+- **D48 Unsubscribe removes the podcast entirely:** its listening state and history, cached
+  episodes and downloaded files. It needs a second tap within 4 s on the podcast screen.
+  Resubscribing starts fresh. The podcast screen's order cycles from-the-feed → oldest first
+  → newest first.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -160,6 +164,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-09 — D48 — unsubscribe deletes everything of the podcast — matches 03's split (nothing in userdata outlives its subscription); keeping files nobody can reach would only take space. Confirmation by a timed second tap rather than a dialog (no dialogs in the design yet).
 - 2026-12-09 — D47 — keyless search early — the user wanted search and unsubscribe before testing on a device; the keyless endpoint needs no account.
 - 2026-12-09 — D46 — streaming through the download, interim wait past the frontier — the single-writer rule (D23) is built first; the range request for far reads comes next.
 - 2026-12-09 — D45 — downloader and streaming pulled ahead of M3 playback — chosen by the user over a throwaway download-then-play or plain streaming; built once to D23's rules.
