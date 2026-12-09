@@ -2,12 +2,14 @@
 //! Subscriptions and feed refresh (03). Refresh writes only `cache.db`; listening state in
 //! `userdata.db` is never touched by it (L2).
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::{Db, DbError};
+use crate::download::{self, DownloadError, PartInfo};
 use crate::feed::{self, FeedError, ParsedFeed};
 use crate::net::{Fetched, Http, NetError, Validators};
 use crate::policy::{EpisodeInfo, EpisodeOrder, effective_order, in_order};
@@ -24,6 +26,8 @@ pub enum LibraryError {
     Feed(#[from] FeedError),
     #[error(transparent)]
     Db(#[from] DbError),
+    #[error(transparent)]
+    Download(#[from] DownloadError),
     #[error("no such podcast")]
     NotFound,
 }
@@ -57,6 +61,17 @@ pub struct RefreshReport {
 /// Feeds refreshed at the same time (03).
 const REFRESH_CONCURRENCY: usize = 4;
 
+/// Downloads at the same time, and attempts per download before it counts as failed (04).
+const DOWNLOAD_CONCURRENCY: usize = 2;
+const DOWNLOAD_ATTEMPTS: u32 = 3;
+
+/// Wait before the second attempt; doubled for each one after.
+const RETRY_BASE: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(5)
+} else {
+    std::time::Duration::from_secs(2)
+};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Podcast {
     pub id: SubscriptionId,
@@ -73,6 +88,30 @@ pub struct EpisodeSummary {
     pub published_at: Option<i64>,
     pub duration_ms: Option<i64>,
     pub enclosure_url: String,
+    pub download: DownloadState,
+}
+
+/// `cache.episode.download_state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadState {
+    None,
+    Queued,
+    /// Started; may be running or waiting for a resume.
+    Partial,
+    Complete,
+    Failed,
+}
+
+impl DownloadState {
+    fn from_stored(s: &str) -> Self {
+        match s {
+            "queued" => Self::Queued,
+            "partial" => Self::Partial,
+            "complete" => Self::Complete,
+            "failed" => Self::Failed,
+            _ => Self::None,
+        }
+    }
 }
 
 /// The podcast library: databases plus the network.
@@ -80,6 +119,9 @@ pub struct EpisodeSummary {
 pub struct Library {
     db: Mutex<Db>,
     http: Http,
+    /// Where episode files go (the app's downloads dir).
+    downloads: PathBuf,
+    download_slots: tokio::sync::Semaphore,
 }
 
 fn now() -> i64 {
@@ -89,12 +131,133 @@ fn now() -> i64 {
 }
 
 impl Library {
+    /// A library on `db`, downloading into `downloads` (created when needed).
     #[must_use]
-    pub fn new(db: Db, http: Http) -> Self {
+    pub fn new(db: Db, http: Http, downloads: PathBuf) -> Self {
         Self {
             db: Mutex::new(db),
             http,
+            downloads,
+            download_slots: tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY),
         }
+    }
+
+    /// Downloads an episode (04): into `<id>.part`, resumed with `If-Range` across attempts
+    /// and restarts, then renamed to its final name and recorded as complete. Already
+    /// downloaded: returns its file at once. At most two run at a time; three attempts,
+    /// then the episode is marked `failed` (the partial file stays for a later resume).
+    ///
+    /// # Errors
+    /// [`LibraryError`] if the episode doesn't exist, the download fails, or the database
+    /// fails.
+    pub async fn download(&self, episode: i64) -> Result<PathBuf, LibraryError> {
+        let (url, state, path, mut known) = self
+            .with_db(|db| {
+                db.conn()
+                    .query_row(
+                        "SELECT enclosure_url, download_state, file_path, file_etag, file_bytes
+                         FROM cache.episode WHERE id = ?1",
+                        [episode],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, Option<String>>(2)?,
+                                PartInfo {
+                                    validator: r.get(3)?,
+                                    total: r
+                                        .get::<_, Option<i64>>(4)?
+                                        .and_then(|n| u64::try_from(n).ok()),
+                                },
+                            ))
+                        },
+                    )
+                    .optional()
+            })?
+            .ok_or(LibraryError::NotFound)?;
+        if let (true, Some(p)) = (state == "complete", path.as_deref())
+            && Path::new(p).exists()
+        {
+            return Ok(PathBuf::from(p));
+        }
+        // Never closed, so acquiring only waits.
+        let _slot = self.download_slots.acquire().await;
+        tokio::fs::create_dir_all(&self.downloads)
+            .await
+            .map_err(DownloadError::from)?;
+        let part = self.downloads.join(format!("{episode}.part"));
+        if !matches!(state.as_str(), "partial" | "failed") {
+            known = PartInfo::default();
+        }
+        self.set_download(episode, "partial", Some(&part), &known)?;
+        let mut attempt = 0;
+        let bytes = loop {
+            let mut started = None;
+            let result = download::fetch(&self.http, &url, &part, &known, |info| {
+                // Stored before any byte is written, so a resume after a crash is checked
+                // against the response that began the file.
+                let _ = self.set_download(episode, "partial", Some(&part), info);
+                started = Some(info.clone());
+            })
+            .await;
+            if let Some(info) = started {
+                known = info;
+            }
+            match result {
+                Ok(bytes) => break bytes,
+                Err(_) if attempt + 1 < DOWNLOAD_ATTEMPTS => {
+                    tokio::time::sleep(RETRY_BASE * 2_u32.pow(attempt)).await;
+                    attempt += 1;
+                }
+                Err(e) => {
+                    self.set_download(episode, "failed", Some(&part), &known)?;
+                    return Err(e.into());
+                }
+            }
+        };
+        let file = self
+            .downloads
+            .join(format!("{episode}.{}", extension(&url)));
+        tokio::fs::rename(&part, &file)
+            .await
+            .map_err(DownloadError::from)?;
+        self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE cache.episode SET download_state = 'complete', file_path = ?2,
+                   file_bytes = ?3, downloaded_at = ?4 WHERE id = ?1",
+                params![
+                    episode,
+                    file.to_string_lossy(),
+                    i64::try_from(bytes).unwrap_or(i64::MAX),
+                    now()
+                ],
+            )
+        })?;
+        Ok(file)
+    }
+
+    /// Records a download's state, file and resume info.
+    fn set_download(
+        &self,
+        episode: i64,
+        state: &str,
+        path: Option<&Path>,
+        info: &PartInfo,
+    ) -> Result<(), LibraryError> {
+        self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE cache.episode SET download_state = ?2, file_path = ?3, file_etag = ?4,
+                   file_bytes = ?5 WHERE id = ?1",
+                params![
+                    episode,
+                    state,
+                    path.map(|p| p.to_string_lossy().into_owned()),
+                    info.validator,
+                    info.total.and_then(|n| i64::try_from(n).ok())
+                ],
+            )
+        })?;
+        Ok(())
     }
 
     /// Runs `f` on the database. Never held across an `await`.
@@ -367,7 +530,8 @@ impl Library {
         let rows: Vec<(EpisodeSummary, EpisodeInfo)> = self.with_db(|db| {
             let conn = db.conn();
             let mut stmt = conn.prepare(
-                "SELECT id, guid, title, published_at, duration_ms, enclosure_url, season, number
+                "SELECT id, guid, title, published_at, duration_ms, enclosure_url, season, number,
+                        download_state
                  FROM cache.episode WHERE subscription_id = ?1",
             )?;
             let rows = stmt.query_map([id], |r| {
@@ -378,6 +542,7 @@ impl Library {
                     published_at: r.get(3)?,
                     duration_ms: r.get(4)?,
                     enclosure_url: r.get(5)?,
+                    download: DownloadState::from_stored(&r.get::<_, String>(8)?),
                 };
                 let info = EpisodeInfo {
                     id: summary.id,
@@ -398,6 +563,20 @@ impl Library {
             .filter_map(|i| by_id.remove(&i.id))
             .collect())
     }
+}
+
+/// The extension for a downloaded file, from its URL's path (`mp3`, `m4a`, ...); `audio`
+/// when there's no plausible one. It only helps the decoder guess the format.
+fn extension(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            let name = u.path_segments()?.next_back()?.to_owned();
+            let (_, ext) = name.rsplit_once('.')?;
+            (!ext.is_empty() && ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+                .then(|| ext.to_ascii_lowercase())
+        })
+        .unwrap_or_else(|| "audio".into())
 }
 
 fn find(db: &mut Db, url: &str) -> Result<Option<SubscriptionId>, LibraryError> {
@@ -549,8 +728,41 @@ mod tests {
         response("200 OK", "ETag: \"v1\"\r\n", body)
     }
 
+    /// A fresh downloads dir per call (tests run in parallel).
+    fn downloads_dir() -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("podist-lib-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A feed with one episode whose enclosure is `{base}/ep.mp3`.
+    fn feed_with_audio(base: &str) -> String {
+        format!(
+            "<rss version=\"2.0\"><channel><title>Show</title><item><guid>a</guid><title>A</title>\
+             <enclosure url=\"{base}/ep.mp3\" type=\"audio/mpeg\"/></item></channel></rss>"
+        )
+    }
+
+    fn download_state(lib: &Library) -> (String, Option<String>, Option<String>) {
+        lib.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT download_state, file_path, file_etag FROM cache.episode",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap()
+        })
+    }
+
     fn library() -> Library {
-        Library::new(Db::open_in_memory().unwrap(), Http::new("t").unwrap())
+        Library::new(
+            Db::open_in_memory().unwrap(),
+            Http::new("t").unwrap(),
+            downloads_dir(),
+        )
     }
 
     fn sql<T: rusqlite::types::FromSql>(lib: &Library, q: &str) -> T {
@@ -825,6 +1037,114 @@ mod tests {
             .unwrap();
         assert_eq!(guids(&lib), ["c", "b", "a"]);
         assert!(matches!(lib.episodes(99), Err(LibraryError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn download_an_episode() {
+        let (url, server) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                response("200 OK", "ETag: \"a1\"\r\n", "AUDIO BYTES"),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        let file = lib.download(episode).await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"AUDIO BYTES");
+        assert_eq!(file.extension().unwrap(), "mp3");
+        assert!(!file.with_extension("part").exists());
+        let (state, path, etag) = download_state(&lib);
+        assert_eq!(state, "complete");
+        assert_eq!(
+            lib.episodes(id).unwrap()[0].download,
+            DownloadState::Complete
+        );
+        assert_eq!(path.as_deref(), Some(file.to_str().unwrap()));
+        assert_eq!(etag.as_deref(), Some("\"a1\""));
+        // Already there: no request.
+        assert_eq!(lib.download(episode).await.unwrap(), file);
+        assert_eq!(server.await.unwrap().len(), 2);
+        assert!(matches!(
+            lib.download(999).await,
+            Err(LibraryError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_download_resumes_from_where_it_stopped() {
+        let (url, server) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                // Promises 11 bytes, sends 5.
+                "HTTP/1.1 200 OK\r\nETag: \"a1\"\r\nContent-Length: 11\r\nConnection: close\r\n\r\nAUDIO".into(),
+                response("206 Partial Content", "Content-Range: bytes 5-10/11\r\n", " BYTES"),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let file = lib.download(lib.episodes(id).unwrap()[0].id).await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"AUDIO BYTES");
+        let heads = server.await.unwrap();
+        assert!(heads[2].contains("range: bytes=5-"), "{}", heads[2]);
+        assert!(heads[2].contains("if-range: \"a1\""), "{}", heads[2]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_changes_mid_download_is_never_spliced() {
+        // Dynamic ads: the retry gets a different file (200, new ETag) and starts over.
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                "HTTP/1.1 200 OK\r\nETag: \"a1\"\r\nContent-Length: 11\r\nConnection: close\r\n\r\nAUDIO".into(),
+                response("200 OK", "ETag: \"a2\"\r\n", "DIFFERENT AD-FILLED AUDIO"),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let file = lib.download(lib.episodes(id).unwrap()[0].id).await.unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"DIFFERENT AD-FILLED AUDIO");
+        assert_eq!(download_state(&lib).2.as_deref(), Some("\"a2\""));
+    }
+
+    #[tokio::test]
+    async fn three_failures_mark_it_failed_and_keep_the_part() {
+        let short = "HTTP/1.1 200 OK\r\nETag: \"a1\"\r\nContent-Length: 11\r\nConnection: close\r\n\r\nAUDIO";
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                short.into(),
+                response("503 Service Unavailable", "", ""),
+                response("503 Service Unavailable", "", ""),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        let err = lib.download(episode).await.unwrap_err();
+        assert!(err.to_string().contains("503"), "{err}");
+        let (state, path, etag) = download_state(&lib);
+        assert_eq!(state, "failed");
+        assert_eq!(lib.episodes(id).unwrap()[0].download, DownloadState::Failed);
+        assert_eq!(
+            std::fs::read(path.unwrap()).unwrap(),
+            b"AUDIO",
+            "kept for a resume"
+        );
+        assert_eq!(etag.as_deref(), Some("\"a1\""));
+    }
+
+    #[test]
+    fn download_extensions() {
+        assert_eq!(extension("https://e/a/ep.MP3?x=1"), "mp3");
+        assert_eq!(extension("https://e/a/ep.m4a"), "m4a");
+        assert_eq!(extension("https://e/a/episode"), "audio");
+        assert_eq!(extension("https://e/a/ep.toolongext"), "audio");
+        assert_eq!(extension("not a url"), "audio");
     }
 
     #[tokio::test]

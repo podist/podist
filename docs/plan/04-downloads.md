@@ -7,7 +7,13 @@ Covers R11, R12, L1, L4.
 - Write to `<episode_id>.part`; on completion verify length (and `enclosure_length` when
   plausible), fsync, rename, record `file_etag`.
 - Resume with `Range` + `If-Range`. `200` instead of `206` → file changed: truncate and
-  restart. Never splice responses (L1).
+  restart. Never splice responses (L1). A `206` must start at the file's length and report
+  the same total as the response that began the file, else restart. The validator is a
+  strong `ETag`, else `Last-Modified`; without one a partial file restarts from 0. It and the
+  total are stored (`file_etag`, `file_bytes`) before the first byte is written, so a resume
+  after a crash is checked against the right response. Seen on a real DAI host (Serial via
+  podtrac/simplecast): no ETag and a `Last-Modified` of "now", so resumes restart; the file
+  stays one intact response.
 - Max 2 concurrent downloads. Exponential backoff, 3 attempts, then `failed`.
 - Downloads started by playback (streaming) on a metered network run at full speed until
   5 min of audio past the playback position, then stay 5 min ahead (D27). Unmetered: full speed.

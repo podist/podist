@@ -63,7 +63,7 @@ private fun Root(app: PodistApplication) {
             when {
                 error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
                 model == null -> {}
-                screen is Screen.Podcast -> PodcastScreen(app.core, screen.podcast, style)
+                screen is Screen.Podcast -> PodcastScreen(app.core, model, screen.podcast, style)
                 screen == Screen.Debug -> DebugScreen(app.core, app.events, style)
                 else -> LibraryScreen(model, style)
             }

@@ -94,6 +94,9 @@
   0.75 → 1.0 (`policy::next_speed_preset`); from a speed set in the app between presets it
   goes up to the next preset, and from above 2.0x it wraps to 0.5x like 2.0 does. The in-app
   control steps 0.1x (06).
+- **D45 The downloader and streaming come before M3's playback work.** M3's acceptance plays
+  feed episodes, which needs network audio; M5's first task (D23 downloader, `.part`
+  streaming) moves ahead of it. Smart download, cleanup and the workers stay in M5.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -148,6 +151,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-09 — D45 — downloader and streaming pulled ahead of M3 playback — chosen by the user over a throwaway download-then-play or plain streaming; built once to D23's rules.
 - 2026-12-09 — D44 — notification speed presets — chosen by the user after device testing; a notification button can only cycle, so quarter steps with the slow speeds after 2.0.
 - 2026-12-09 — D39 — per-podcast speed memory — the user expects The Daily at 1.2x and another show at its own last speed, without setting it each time.
 - 2026-12-09 — D40 — no app wake lock (O8) — the audio framework already keeps the CPU awake for an active stream; confirm in the device screen-off test.

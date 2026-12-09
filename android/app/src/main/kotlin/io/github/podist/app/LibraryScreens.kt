@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.DownloadState
 import io.github.podist.app.core.EpisodeSummary
 import io.github.podist.app.core.PodcastSummary
 import java.time.Instant
@@ -119,16 +120,20 @@ private fun failureText(
         Failure.INTERNAL -> stringResource(R.string.error_internal, detail)
     }
 
-/** A podcast and its episodes, newest first. Playing them needs streaming or downloads. */
+/**
+ * A podcast and its episodes in its order. An episode can be downloaded here; playing
+ * comes with streaming (D45).
+ */
 @Composable
 fun PodcastScreen(
     core: App,
+    model: LibraryModel,
     podcast: PodcastSummary,
     style: TextStyle,
 ) {
     var episodes by remember { mutableStateOf<List<EpisodeSummary>?>(null) }
     var error by remember { mutableStateOf<Notice.Failed?>(null) }
-    LaunchedEffect(podcast.id) {
+    LaunchedEffect(podcast.id, model.downloadsChanged) {
         try {
             episodes = core.episodes(podcast.id)
         } catch (e: AppException) {
@@ -136,18 +141,37 @@ fun PodcastScreen(
         }
     }
     val dim = style.copy(color = Color.Gray, fontSize = 15.sp)
+    val link = dim.copy(color = LINK)
     Column {
         BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = style.copy(fontSize = 28.sp))
         Spacer(Modifier.height(16.dp))
-        error?.let { BasicText(failureText(it.failure, it.detail), style = style) }
+        (error ?: model.downloadFailure)?.let { BasicText(failureText(it.failure, it.detail), style = style) }
         val list = episodes
         if (list != null && list.isEmpty()) BasicText(stringResource(R.string.podcast_no_episodes), style = style)
+        val separator = stringResource(R.string.list_separator)
         list?.forEach { e ->
             Column(Modifier.padding(bottom = 12.dp, end = 20.dp)) {
                 BasicText(e.title.ifBlank { stringResource(R.string.podcast_untitled) }, style = style)
                 val details = listOfNotNull(formatDate(e.publishedAt), durationText(e.durationMs))
-                val separator = stringResource(R.string.list_separator)
                 if (details.isNotEmpty()) BasicText(details.joinToString(separator), style = dim)
+                when {
+                    e.id in model.downloading -> BasicText(stringResource(R.string.episode_downloading), style = dim)
+                    e.download == DownloadState.COMPLETE ->
+                        BasicText(stringResource(R.string.episode_downloaded), style = dim)
+                    else -> {
+                        val label =
+                            if (e.download == DownloadState.FAILED || e.download == DownloadState.PARTIAL) {
+                                R.string.episode_download_resume
+                            } else {
+                                R.string.episode_download
+                            }
+                        BasicText(
+                            stringResource(label),
+                            style = link,
+                            modifier = Modifier.clickable { model.download(e.id) }.padding(vertical = 4.dp),
+                        )
+                    }
+                }
             }
         }
     }

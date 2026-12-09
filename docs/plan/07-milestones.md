@@ -64,6 +64,8 @@ Accept: 08 device checklist sections A and B pass on two devices, except reboot 
 (needs the library; M3).
 
 ## M3 — Library (R5, R6, R8, R15)
+Network audio first (D45): M5's downloader and `.part` streaming land before the playback
+tasks below.
 - [x] `userdata.db` + `cache.db` schemas and migrations (03); subscribe by URL; refresh with conditional GET
       (core and `podist-cli import`; checked on 7 real feeds; FFI with the UI below)
 - [ ] Order default from `itunes:type`; user override (core done: `policy::effective_order`,
@@ -92,6 +94,9 @@ Accept: search works with the key removed; now-playing artwork is the original r
 
 ## M5 — Downloads (R11, R12, L1, L4)
 - [ ] Downloader with If-Range integrity rules; single-writer `.part` read by streaming (D23)
+      (ahead of M3, D45). Downloader done: emulator downloads real episodes; killed
+      mid-download it resumes or restarts per the rules, and the file decodes cleanly.
+      Streaming from the `.part` next
 - [ ] Metered pacing for playback-started downloads (D27)
 - [ ] Plan + cleanup pure functions with tests; reports in settings
 - [ ] WorkManager refresh/download workers; UIDT for user downloads

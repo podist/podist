@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 
 use audio_engine::sink::Sink;
 use podist_core::db::Db;
-use podist_core::library::{Library, LibraryError};
+use podist_core::library::{self, Library, LibraryError};
 use podist_core::net::{Http, NetError};
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
@@ -42,6 +42,8 @@ pub struct AppConfig {
     pub user_agent: String,
     /// Where `userdata.db` and `cache.db` live (the app's private files dir).
     pub data_dir: String,
+    /// Where downloaded episodes go (the app's own external storage, 04).
+    pub download_dir: String,
 }
 
 /// A podcast in the library.
@@ -61,6 +63,29 @@ pub struct EpisodeSummary {
     /// Unix seconds.
     pub published_at: Option<i64>,
     pub duration_ms: Option<i64>,
+    pub download: DownloadState,
+}
+
+/// Whether an episode's file is here (04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DownloadState {
+    None,
+    Queued,
+    Partial,
+    Complete,
+    Failed,
+}
+
+impl From<library::DownloadState> for DownloadState {
+    fn from(s: library::DownloadState) -> Self {
+        match s {
+            library::DownloadState::None => Self::None,
+            library::DownloadState::Queued => Self::Queued,
+            library::DownloadState::Partial => Self::Partial,
+            library::DownloadState::Complete => Self::Complete,
+            library::DownloadState::Failed => Self::Failed,
+        }
+    }
 }
 
 /// What refreshing every podcast did.
@@ -90,6 +115,7 @@ impl From<LibraryError> for AppError {
     fn from(e: LibraryError) -> Self {
         match e {
             LibraryError::Net(e) => e.into(),
+            LibraryError::Download(e) => Self::Network(e.to_string()),
             LibraryError::Feed(e) => Self::NotAFeed(e.to_string()),
             LibraryError::Db(_) | LibraryError::NotFound => Self::Internal(e.to_string()),
         }
@@ -252,8 +278,23 @@ impl App {
                     title: e.title,
                     published_at: e.published_at,
                     duration_ms: e.duration_ms,
+                    download: e.download.into(),
                 })
                 .collect())
+        })
+        .await
+    }
+
+    /// Downloads an episode now (04: two at a time, resumed, never spliced). Returns when
+    /// it's complete.
+    ///
+    /// # Errors
+    /// [`AppError::Network`] if the download fails after its attempts.
+    pub async fn download_now(&self, episode: i64) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.run(async move {
+            library.download(episode).await?;
+            Ok(())
         })
         .await
     }
@@ -277,7 +318,11 @@ impl App {
         let http = Http::new(&config.user_agent)?;
         let db = Db::open(std::path::Path::new(&config.data_dir))
             .map_err(|e| AppError::Internal(e.to_string()))?;
-        let library = Arc::new(Library::new(db, http.clone()));
+        let library = Arc::new(Library::new(
+            db,
+            http.clone(),
+            std::path::PathBuf::from(&config.download_dir),
+        ));
         let player = Player::start(make_sink, events)
             .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
         // Last: a runtime dropped on an earlier failure would block (and panic in an async
@@ -377,6 +422,7 @@ mod tests {
         AppConfig {
             user_agent: "podist-test".into(),
             data_dir: dir.display().to_string(),
+            download_dir: dir.join("downloads").display().to_string(),
         }
     }
 
@@ -691,8 +737,15 @@ mod tests {
 
     /// Serves each body once, in order, to one connection each.
     async fn serve_bodies(bodies: Vec<&'static str>) -> String {
+        serve_with(|_| bodies.into_iter().map(String::from).collect()).await
+    }
+
+    /// Like [`serve_bodies`], with bodies built from the server's base URL.
+    async fn serve_with(bodies: impl FnOnce(&str) -> Vec<String>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/feed", listener.local_addr().unwrap());
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let url = format!("{base}/feed");
+        let bodies = bodies(&base);
         tokio::spawn(async move {
             for body in bodies {
                 let (mut sock, _) = listener.accept().await.unwrap();
@@ -731,7 +784,8 @@ mod tests {
                 id: 1,
                 title: "A".into(),
                 published_at: Some(1_704_189_600),
-                duration_ms: None
+                duration_ms: None,
+                download: DownloadState::None,
             }]
         );
         let report = app.refresh_all().await.unwrap();
@@ -745,6 +799,53 @@ mod tests {
         );
         let report = app.refresh_all().await.unwrap();
         assert_eq!(report.failed, 1, "the server now answers with junk");
+    }
+
+    #[tokio::test]
+    async fn download_an_episode() {
+        let url = serve_with(|base| {
+            vec![
+                format!(
+                    "<rss version=\"2.0\"><channel><title>S</title><item><guid>a</guid>\
+                     <enclosure url=\"{base}/a.mp3\" type=\"audio/mpeg\"/></item></channel></rss>"
+                ),
+                "AUDIO".into(),
+            ]
+        })
+        .await;
+        let app = app();
+        let id = app.subscribe(url).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        app.download_now(episode).await.unwrap();
+        assert_eq!(
+            app.episodes(id).await.unwrap()[0].download,
+            DownloadState::Complete
+        );
+        let err = app.download_now(999).await.unwrap_err();
+        assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+    }
+
+    #[test]
+    fn download_states_map() {
+        use library::DownloadState as Core;
+        let all = [
+            Core::None,
+            Core::Queued,
+            Core::Partial,
+            Core::Complete,
+            Core::Failed,
+        ];
+        let mapped: Vec<DownloadState> = all.into_iter().map(Into::into).collect();
+        assert_eq!(
+            mapped,
+            [
+                DownloadState::None,
+                DownloadState::Queued,
+                DownloadState::Partial,
+                DownloadState::Complete,
+                DownloadState::Failed
+            ]
+        );
     }
 
     #[tokio::test]

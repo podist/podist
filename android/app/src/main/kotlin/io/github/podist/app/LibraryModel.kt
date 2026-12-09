@@ -63,6 +63,34 @@ class LibraryModel(
     var notice by mutableStateOf<Notice?>(null)
         private set
 
+    /** Episodes downloading now, started from the podcast screen. */
+    var downloading by mutableStateOf(emptySet<Long>())
+        private set
+
+    /** Bumped when a download ends, so the podcast screen reloads its episodes. */
+    var downloadsChanged by mutableStateOf(0)
+        private set
+
+    /** The last download failure, for the podcast screen. */
+    var downloadFailure by mutableStateOf<Notice.Failed?>(null)
+        private set
+
+    /** Downloads an episode in the background (it keeps going if the screen goes away). */
+    fun download(episode: Long) {
+        if (episode in downloading) return
+        downloading = downloading + episode
+        downloadFailure = null
+        scope.launch {
+            try {
+                core.downloadNow(episode)
+            } catch (e: AppException) {
+                downloadFailure = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+            downloading = downloading - episode
+            downloadsChanged++
+        }
+    }
+
     fun reload() {
         scope.launch { load() }
     }

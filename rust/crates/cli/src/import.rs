@@ -17,7 +17,7 @@ pub fn run(url: &str, dir: &Path) -> Result<(), String> {
     let db = Db::open(dir).map_err(|e| e.to_string())?;
     let http =
         Http::new(&format!("podist-cli/{}", podist_core::version())).map_err(|e| e.to_string())?;
-    let library = Library::new(db, http);
+    let library = Library::new(db, http, dir.join("downloads"));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
