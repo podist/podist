@@ -249,6 +249,14 @@ mod tests {
             "the Q&A after the finale"
         );
         assert_eq!(next_episode(99, &list, OldestFirst, true), Some(10));
+        // An undated numbered episode keeps its number's place; loose ones wait for a date.
+        let list = eps(&[
+            (1, Some(1), Some(1), None, false),
+            (2, Some(1), Some(2), Some(20), false),
+            (10, None, None, Some(5), false),
+        ]);
+        let order: Vec<i64> = serial_order(&list).iter().map(|e| e.id).collect();
+        assert_eq!(order, [1, 10, 2]);
     }
 
     #[test]
