@@ -101,8 +101,15 @@ pub trait AppEvents: Send + Sync {
 
 pub type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send>;
 
-/// Opens an item's decoder; may wait (a stream's first bytes), so it runs on its own thread.
-pub type Opener = Box<dyn FnOnce() -> Result<Box<dyn Decoder>, String> + Send>;
+/// An opened item: its decoder, and the speed it plays at if it has its own (a podcast's,
+/// D39).
+pub struct Opened {
+    pub decoder: Box<dyn Decoder>,
+    pub speed: Option<f32>,
+}
+
+/// Opens an item; may wait (a stream's first bytes), so it runs on its own thread.
+pub type Opener = Box<dyn FnOnce() -> Result<Opened, String> + Send>;
 
 /// Command number for the control thread's own messages: they answer no caller.
 const INTERNAL: u64 = 0;
@@ -123,7 +130,7 @@ enum Command {
     /// An opener finished (from its thread).
     Opened {
         token: u64,
-        result: Result<Box<dyn Decoder>, String>,
+        result: Result<Opened, String>,
     },
     /// `Player` was dropped. (Openers hold senders too, so the queue alone never closes.)
     Shutdown,
@@ -457,7 +464,7 @@ impl Control {
     }
 
     /// An opener's result: loaded if it's still the load wanted, dropped otherwise.
-    fn opened(&mut self, token: u64, result: Result<Box<dyn Decoder>, String>) {
+    fn opened(&mut self, token: u64, result: Result<Opened, String>) {
         let Some(p) = self.pending.take_if(|p| p.token == token) else {
             return;
         };
@@ -467,8 +474,13 @@ impl Control {
                 self.muted = None;
                 notify(|| self.events.playback_error(Some(p.item_id), message));
             }
-            Ok(decoder) => {
+            Ok(Opened { decoder, speed }) => {
                 self.current_cancel = Some((p.item_id, p.cancel));
+                if let Some(speed) = speed {
+                    // Before the load, so its first sample already plays at it.
+                    self.speed = clamp_speed(speed);
+                    self.with_engine(|e| e.set_speed(speed));
+                }
                 self.load_decoder(p.item_id, decoder, p.start_ms);
                 if p.play
                     && let Some(e) = self.engine(Some(p.item_id))

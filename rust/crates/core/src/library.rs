@@ -278,12 +278,19 @@ impl Library {
         });
         // Readers that opened the `.part` keep reading it (renaming doesn't close files).
         finish(End::Complete);
-        if let Err(e) = recorded {
-            // Put the file back where the database says it is, so it isn't fetched again.
-            let _ = tokio::fs::rename(&file, &part).await;
-            return Err(e.into());
+        match recorded {
+            Err(e) => {
+                // Put the file back where the database says it is, so it isn't fetched again.
+                let _ = tokio::fs::rename(&file, &part).await;
+                Err(e.into())
+            }
+            // Unsubscribed while it downloaded: nothing refers to the file any more.
+            Ok(0) => {
+                let _ = tokio::fs::remove_file(&file).await;
+                Err(LibraryError::NotFound)
+            }
+            Ok(_) => Ok(file),
         }
-        Ok(file)
     }
 
     /// The download progress of `episode`, shared with readers.
@@ -637,6 +644,116 @@ impl Library {
         }
         report.failed.sort();
         Ok(report)
+    }
+
+    /// Unsubscribes: the subscription and its listening state go (userdata first, 03),
+    /// then its cached feed and episodes, then its downloaded files.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn unsubscribe(&self, id: SubscriptionId) -> Result<(), LibraryError> {
+        let files: Vec<PathBuf> = self.with_db(|db| {
+            let conn = db.conn();
+            let mut stmt =
+                conn.prepare("SELECT id, file_path FROM cache.episode WHERE subscription_id = ?1")?;
+            let rows = stmt.query_map([id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+            })?;
+            let mut files = Vec::new();
+            for row in rows {
+                let (episode, path) = row?;
+                files.extend(path.map(PathBuf::from));
+                files.push(self.downloads.join(format!("{episode}.part")));
+            }
+            Ok::<_, LibraryError>(files)
+        })?;
+        let removed = self.with_db(|db| {
+            db.conn()
+                .execute("DELETE FROM subscription WHERE id = ?1", [id])
+        })?;
+        if removed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        self.with_db(|db| {
+            db.conn()
+                .execute("DELETE FROM cache.feed WHERE subscription_id = ?1", [id])
+        })?;
+        for file in files {
+            let _ = std::fs::remove_file(file);
+        }
+        Ok(())
+    }
+
+    /// The podcast an episode belongs to.
+    ///
+    /// # Errors
+    /// If the episode doesn't exist or the database fails.
+    pub fn podcast_of(&self, episode: i64) -> Result<SubscriptionId, LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT subscription_id FROM cache.episode WHERE id = ?1",
+                    [episode],
+                    |r| r.get(0),
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
+    /// The speed this podcast plays at: the last one used for it (D39).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn podcast_speed(&self, id: SubscriptionId) -> Result<f32, LibraryError> {
+        let speed: Option<f64> = self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT default_speed FROM subscription WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()
+        })?;
+        #[expect(clippy::cast_possible_truncation, reason = "speeds are 0.5–3.0")]
+        speed.map(|s| s as f32).ok_or(LibraryError::NotFound)
+    }
+
+    /// Remembers `speed` for the podcast (D39; the caller has clamped it to the engine's range).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn set_podcast_speed(&self, id: SubscriptionId, speed: f32) -> Result<(), LibraryError> {
+        let changed = self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE subscription SET default_speed = ?2 WHERE id = ?1",
+                params![id, f64::from(speed)],
+            )
+        })?;
+        if changed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// The order chosen for a podcast, `None` = follow its feed (03).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn chosen_order(&self, id: SubscriptionId) -> Result<Option<EpisodeOrder>, LibraryError> {
+        let chosen: Option<Option<String>> = self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT episode_order FROM subscription WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()
+        })?;
+        Ok(chosen
+            .ok_or(LibraryError::NotFound)?
+            .as_deref()
+            .and_then(EpisodeOrder::from_stored))
     }
 
     /// All subscriptions, by title.
@@ -1437,6 +1554,81 @@ mod tests {
         std::io::Read::read_to_end(&mut source, &mut out).unwrap();
         assert_eq!(out, b"WHOLE");
         assert_eq!(server.await.unwrap().len(), 1, "no request for the audio");
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_removes_everything_of_the_podcast() {
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                response("200 OK", "ETag: \"a1\"\r\n", "AUDIO"),
+                ok(&feed_xml(&[("b", "B")], "")),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&format!("{url}/a")).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        let file = lib.download(episode).await.unwrap();
+        let other = lib.subscribe(&format!("{url}/b")).await.unwrap();
+        lib.with_db(|db| {
+            db.conn()
+                .execute(
+                    "INSERT INTO episode_state (subscription_id, guid, position_ms, state_updated_at)
+                       VALUES (?1, 'a', 5000, 1)",
+                    [id],
+                )
+                .unwrap();
+        });
+        assert_eq!(lib.podcast_of(episode).unwrap(), id);
+        lib.unsubscribe(id).unwrap();
+        assert!(!file.exists(), "its download is deleted");
+        assert_eq!(
+            lib.podcasts()
+                .unwrap()
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            [other]
+        );
+        let states: i64 = sql(&lib, "SELECT count(*) FROM episode_state");
+        let episodes: i64 = sql(&lib, "SELECT count(*) FROM cache.episode");
+        assert_eq!(
+            (states, episodes),
+            (0, 1),
+            "the other podcast's episode stays"
+        );
+        assert!(matches!(lib.unsubscribe(id), Err(LibraryError::NotFound)));
+        assert!(matches!(
+            lib.podcast_of(episode),
+            Err(LibraryError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn speed_and_order_per_podcast() {
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("a", "A")], ""))]).await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        assert!(
+            (lib.podcast_speed(id).unwrap() - 1.0).abs() < f32::EPSILON,
+            "1.0x until changed"
+        );
+        lib.set_podcast_speed(id, 1.3).unwrap();
+        assert!((lib.podcast_speed(id).unwrap() - 1.3).abs() < 1e-6);
+        assert_eq!(lib.chosen_order(id).unwrap(), None);
+        lib.set_episode_order(id, Some(EpisodeOrder::OldestFirst))
+            .unwrap();
+        assert_eq!(
+            lib.chosen_order(id).unwrap(),
+            Some(EpisodeOrder::OldestFirst)
+        );
+        assert!(matches!(lib.podcast_speed(9), Err(LibraryError::NotFound)));
+        assert!(matches!(
+            lib.set_podcast_speed(9, 1.0),
+            Err(LibraryError::NotFound)
+        ));
+        assert!(matches!(lib.chosen_order(9), Err(LibraryError::NotFound)));
     }
 
     #[test]

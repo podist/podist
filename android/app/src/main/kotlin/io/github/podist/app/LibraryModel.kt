@@ -116,6 +116,19 @@ class LibraryModel(
         }
     }
 
+    /** Unsubscribes and returns to the library (keeps going if the screen goes away). */
+    fun unsubscribe(podcast: Long) {
+        scope.launch {
+            try {
+                core.unsubscribe(podcast)
+                screen = Screen.Library
+            } catch (e: AppException) {
+                notice = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+            load()
+        }
+    }
+
     /** Forgets the library screen's last notice (it belongs to that screen). */
     fun clearNotice() {
         if (notice != Notice.Busy) notice = null

@@ -74,11 +74,12 @@ tasks below.
       `policy::next_episode`)
 - [ ] Played rule with per-podcast tail (policy done: `policy::is_played`; needs the engine's
       end-of-stream report and the library-backed player)
-- [ ] Speed remembered per podcast (D39): a speed change while an episode plays saves its
-      podcast's `default_speed`; episodes start at it
+- [x] Speed remembered per podcast (D39): a speed change while an episode plays saves its
+      podcast's `default_speed`; episodes start at it (also set on the podcast screen)
 - [ ] Skip at start (plain value) and "from start" (policy done: `policy::skip_start_ms`)
 - [ ] Podcast settings; basic UI: library list, podcast screen, play (library list with
-      subscribe/refresh and the podcast screen done; play needs network audio, settings next)
+      subscribe/refresh, search, the podcast screen with play, order, speed and unsubscribe
+      done; the other settings come with their features)
 - [ ] Browse tree backed by `browse_children`
 - [ ] Position persisted; resume after `am kill`; playback resumption after reboot
 - [ ] Auto Backup rules + WAL checkpoint on background

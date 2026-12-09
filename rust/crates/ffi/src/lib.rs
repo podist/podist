@@ -3,10 +3,11 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
-use audio_engine::decode::{Decoder, SymphoniaDecoder};
+use audio_engine::decode::SymphoniaDecoder;
+use audio_engine::pipeline::clamp_speed;
 use audio_engine::sink::Sink;
 use podist_core::db::Db;
 use podist_core::library::{self, Library, LibraryError};
@@ -21,7 +22,7 @@ mod android_init;
 mod player;
 
 pub use player::{AppEvents, PlaybackState, PlayerState, SkipDirection};
-use player::{Player, SinkFactory};
+use player::{Opened, Player, SinkFactory};
 
 uniffi::setup_scaffolding!();
 
@@ -103,6 +104,42 @@ pub struct SearchResult {
     pub episode_count: Option<u32>,
 }
 
+/// Episode order (03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EpisodeOrder {
+    OldestFirst,
+    NewestFirst,
+}
+
+impl From<podist_core::policy::EpisodeOrder> for EpisodeOrder {
+    fn from(o: podist_core::policy::EpisodeOrder) -> Self {
+        match o {
+            podist_core::policy::EpisodeOrder::OldestFirst => Self::OldestFirst,
+            podist_core::policy::EpisodeOrder::NewestFirst => Self::NewestFirst,
+        }
+    }
+}
+
+impl From<EpisodeOrder> for podist_core::policy::EpisodeOrder {
+    fn from(o: EpisodeOrder) -> Self {
+        match o {
+            EpisodeOrder::OldestFirst => Self::OldestFirst,
+            EpisodeOrder::NewestFirst => Self::NewestFirst,
+        }
+    }
+}
+
+/// A podcast's settings that work so far (06; more come with their features).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PodcastSettings {
+    /// The user's choice; `None` follows the feed (`itunes:type`).
+    pub order: Option<EpisodeOrder>,
+    /// The order in effect.
+    pub effective_order: EpisodeOrder,
+    /// The last speed used for this podcast (D39).
+    pub speed: f32,
+}
+
 /// What refreshing every podcast did.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RefreshReport {
@@ -171,6 +208,9 @@ pub struct App {
     library: Arc<Library>,
     search: Arc<Search>,
     player: Player,
+    /// The library episode loaded last (`None` after a file): speed changes are saved to its
+    /// podcast.
+    episode: Mutex<Option<i64>>,
 }
 
 impl std::fmt::Debug for App {
@@ -216,6 +256,7 @@ impl App {
     /// `PlayerState` (episodes get their ids from the library in M3). Like every control
     /// call, it returns at once; failures arrive as `AppEvents::playback_error`.
     pub fn load_file(&self, path: String, item_id: u64, start_ms: u64) -> u64 {
+        *self.episode.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.player.load_file(path, item_id, start_ms)
     }
 
@@ -223,6 +264,7 @@ impl App {
     /// else streamed from its `.part` while its download runs (02, D23). Opening may wait
     /// for the first bytes, off every caller's thread; errors arrive as `playback_error`.
     pub fn load_episode(&self, episode: i64, start_ms: u64) -> u64 {
+        *self.episode.lock().unwrap_or_else(PoisonError::into_inner) = Some(episode);
         let library = Arc::clone(&self.library);
         let handle = self.handle.clone();
         let cancel = Cancel::default();
@@ -239,9 +281,16 @@ impl App {
                 let source = library
                     .source(episode, source_cancel)
                     .map_err(|e| e.to_string())?;
-                SymphoniaDecoder::open(source)
-                    .map(|d| Box::new(d) as Box<dyn Decoder>)
-                    .map_err(|e| e.to_string())
+                // The podcast's speed (D39); played at 1.0x if it can't be read.
+                let speed = library
+                    .podcast_of(episode)
+                    .and_then(|p| library.podcast_speed(p))
+                    .ok();
+                let decoder = SymphoniaDecoder::open(source).map_err(|e| e.to_string())?;
+                Ok(Opened {
+                    decoder: Box::new(decoder),
+                    speed,
+                })
             }),
         )
     }
@@ -263,8 +312,20 @@ impl App {
         self.player.skip_input(direction)
     }
 
+    /// Sets the speed; while a library episode plays it's also remembered for its podcast
+    /// (D39).
     pub fn set_speed(&self, speed: f32) -> u64 {
-        self.player.set_speed(speed)
+        let number = self.player.set_speed(speed);
+        let episode = *self.episode.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(episode) = episode {
+            let library = Arc::clone(&self.library);
+            self.handle.spawn_blocking(move || {
+                if let Ok(podcast) = library.podcast_of(episode) {
+                    let _ = library.set_podcast_speed(podcast, clamp_speed(speed));
+                }
+            });
+        }
+        number
     }
 
     /// The last published state (doesn't wait for the player).
@@ -281,6 +342,66 @@ impl App {
         let library = Arc::clone(&self.library);
         self.run(async move { Ok(library.subscribe(url.trim()).await?) })
             .await
+    }
+
+    /// Unsubscribes: the podcast, its listening state, cached episodes and downloads go.
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn unsubscribe(&self, podcast: i64) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.unsubscribe(podcast)?))
+            .await
+    }
+
+    /// The podcast's settings.
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn podcast_settings(&self, podcast: i64) -> Result<PodcastSettings, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(PodcastSettings {
+                order: library.chosen_order(podcast)?.map(Into::into),
+                effective_order: library.episode_order(podcast)?.into(),
+                speed: library.podcast_speed(podcast)?,
+            })
+        })
+        .await
+    }
+
+    /// Chooses the podcast's order, or `None` to follow its feed again.
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn set_podcast_order(
+        &self,
+        podcast: i64,
+        order: Option<EpisodeOrder>,
+    ) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.set_episode_order(podcast, order.map(Into::into))?))
+            .await
+    }
+
+    /// Sets the podcast's speed (D39); if one of its episodes is playing, it changes now.
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn set_podcast_speed(&self, podcast: i64, speed: f32) -> Result<(), AppError> {
+        let speed = clamp_speed(speed);
+        let library = Arc::clone(&self.library);
+        let episode = *self.episode.lock().unwrap_or_else(PoisonError::into_inner);
+        let playing_it = self
+            .blocking(move || {
+                library.set_podcast_speed(podcast, speed)?;
+                Ok(episode.is_some_and(|e| library.podcast_of(e).ok() == Some(podcast)))
+            })
+            .await?;
+        if playing_it {
+            self.player.set_speed(speed);
+        }
+        Ok(())
     }
 
     /// Podcasts matching `query` by name (03: Podcast Index, keyless for now; cached 24 h).
@@ -428,6 +549,7 @@ impl App {
             library,
             search,
             player,
+            episode: Mutex::new(None),
         }))
     }
 
@@ -481,6 +603,7 @@ impl<T> Drop for AbortOnDrop<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use audio_engine::decode::Decoder;
     use player::Opener;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1068,7 +1191,7 @@ mod tests {
             2,
             0,
             Cancel::default(),
-            Box::new(move || {
+            open_with(move || {
                 wait.recv().map_err(|e| e.to_string())?;
                 let file = std::fs::File::open(wav).map_err(|e| e.to_string())?;
                 SymphoniaDecoder::open(Box::new(file))
@@ -1127,7 +1250,12 @@ mod tests {
     fn open_with(
         open: impl FnOnce() -> Result<Box<dyn Decoder>, String> + Send + 'static,
     ) -> Opener {
-        Box::new(open)
+        Box::new(move || {
+            open().map(|decoder| Opened {
+                decoder,
+                speed: None,
+            })
+        })
     }
 
     #[test]
@@ -1240,6 +1368,72 @@ mod tests {
         assert!(matches!(err, AppError::Internal(_)), "{err:?}");
         let err = app.search("third".into()).await.unwrap_err();
         assert!(matches!(err, AppError::Network(_)), "{err:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn podcast_settings_speed_and_unsubscribe() {
+        let audio = std::fs::read(fixture("tone_44k_stereo.flac")).unwrap();
+        let base = serve_raw(move |base| {
+            let mut file = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                audio.len()
+            )
+            .into_bytes();
+            file.extend_from_slice(&audio);
+            vec![Some(feed_bytes(base)), Some(file)]
+        })
+        .await;
+        let app = app();
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        assert_eq!(
+            app.podcast_settings(id).await.unwrap(),
+            PodcastSettings {
+                order: None,
+                effective_order: EpisodeOrder::NewestFirst,
+                speed: 1.0
+            }
+        );
+        // The podcast's speed is where its episodes start (D39).
+        app.set_podcast_speed(id, 1.5).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        app.load_episode(episode, 0);
+        app.play();
+        wait_until("playing at the podcast's speed", || {
+            let s = app.player_state();
+            s.state == PlaybackState::Playing && (s.speed - 1.5).abs() < f32::EPSILON
+        });
+        // A speed change while it plays is remembered for the podcast...
+        app.set_speed(9.0);
+        let mut saved = false;
+        for _ in 0..200 {
+            if (app.podcast_settings(id).await.unwrap().speed - 3.0).abs() < 1e-6 {
+                saved = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(saved, "clamped and saved");
+        // ...and setting it for the podcast changes it now.
+        app.set_podcast_speed(id, 1.25).await.unwrap();
+        wait_until("live speed follows", || {
+            (app.player_state().speed - 1.25).abs() < f32::EPSILON
+        });
+        app.set_podcast_order(id, Some(EpisodeOrder::OldestFirst))
+            .await
+            .unwrap();
+        let settings = app.podcast_settings(id).await.unwrap();
+        assert_eq!(settings.order, Some(EpisodeOrder::OldestFirst));
+        assert_eq!(settings.effective_order, EpisodeOrder::OldestFirst);
+        // A file isn't an episode: its speed changes are nobody's.
+        app.load_file(fixture("tone_48k_mono.wav"), 1 << 40, 0);
+        app.set_speed(2.0);
+        app.unsubscribe(id).await.unwrap();
+        assert_eq!(app.podcasts().await.unwrap(), []);
+        assert!(matches!(
+            app.unsubscribe(id).await,
+            Err(AppError::Internal(_))
+        ));
+        assert!(app.podcast_settings(id).await.is_err());
     }
 
     #[tokio::test]
