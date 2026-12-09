@@ -381,6 +381,45 @@ mod tests {
         assert_eq!(app.player_state().state, PlaybackState::Idle);
     }
 
+    /// A listener whose state callback panics (a Kotlin exception, through UniFFI).
+    #[derive(Default)]
+    struct Throwing {
+        errors: std::sync::Mutex<Vec<Option<u64>>>,
+    }
+
+    impl AppEvents for Throwing {
+        fn player_state(&self, _: PlayerState) {
+            panic!("listener bug");
+        }
+        fn playback_error(&self, item_id: Option<u64>, _: String) {
+            self.errors.lock().unwrap().push(item_id);
+        }
+    }
+
+    #[test]
+    fn a_throwing_listener_does_not_stop_the_player() {
+        let events = Arc::new(Throwing::default());
+        let app = App::build(&config(), events.clone(), Box::new(default_sink)).unwrap();
+        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        wait_until("playing", || {
+            app.player_state().state == PlaybackState::Playing
+        });
+        // Still taking commands after the panicking callbacks.
+        app.play_file("/nonexistent.mp3".into(), 2, 0);
+        wait_until("error delivered", || {
+            *events.errors.lock().unwrap() == [Some(2)]
+        });
+    }
+
+    #[test]
+    fn a_reload_under_the_same_id_takes_its_duration_once_heard() {
+        let app = app();
+        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        wait_until("1 s file", || app.player_state().duration_ms == Some(1000));
+        app.play_file(fixture("tone_48k_mono.wav"), 1, 0);
+        wait_until("0.5 s file", || app.player_state().duration_ms == Some(500));
+    }
+
     #[test]
     fn bad_files_are_playback_errors() {
         let events = Arc::new(Recorder::default());

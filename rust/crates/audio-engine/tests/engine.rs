@@ -4,6 +4,7 @@
 
 use std::fs::File;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,9 +21,28 @@ const RATE: u32 = 48_000;
 type Slot = Arc<Mutex<Option<Box<dyn RenderFn>>>>;
 
 /// A sink the test drives by hand.
+#[derive(Default)]
 struct ManualSink {
     renderer: Slot,
     channels: u16,
+    /// Device latency in frames; `None`: no timestamps (the engine assumes none).
+    latency: Option<u64>,
+    rendered: Arc<AtomicU64>,
+}
+
+/// Counts the frames rendered, for `ManualSink::presented_frames`.
+struct Counting {
+    inner: Box<dyn RenderFn>,
+    rendered: Arc<AtomicU64>,
+    channels: u64,
+}
+
+impl RenderFn for Counting {
+    fn render(&mut self, out: &mut [f32]) {
+        self.inner.render(out);
+        self.rendered
+            .fetch_add(out.len() as u64 / self.channels, Ordering::Relaxed);
+    }
 }
 
 impl Sink for ManualSink {
@@ -34,7 +54,12 @@ impl Sink for ManualSink {
         })
     }
     fn start(&mut self, render: Box<dyn RenderFn>) -> Result<(), SinkError> {
-        *self.renderer.lock().unwrap() = Some(render);
+        self.rendered.store(0, Ordering::Relaxed);
+        *self.renderer.lock().unwrap() = Some(Box::new(Counting {
+            inner: render,
+            rendered: Arc::clone(&self.rendered),
+            channels: u64::from(self.channels),
+        }));
         Ok(())
     }
     fn stop(&mut self) -> Result<(), SinkError> {
@@ -42,7 +67,9 @@ impl Sink for ManualSink {
         Ok(())
     }
     fn presented_frames(&self) -> Option<(u64, Instant)> {
-        None
+        let rendered = self.rendered.load(Ordering::Relaxed);
+        self.latency
+            .map(|l| (rendered.saturating_sub(l), Instant::now()))
     }
     fn session_id(&self) -> Option<i32> {
         None
@@ -50,10 +77,16 @@ impl Sink for ManualSink {
 }
 
 fn engine() -> (Engine, Slot) {
+    engine_with_latency(None)
+}
+
+fn engine_with_latency(latency: Option<u64>) -> (Engine, Slot) {
     let slot: Slot = Arc::new(Mutex::new(None));
     let sink = ManualSink {
         renderer: Arc::clone(&slot),
         channels: 2,
+        latency,
+        ..ManualSink::default()
     };
     (
         Engine::new(Box::new(sink), EngineConfig::default()).unwrap(),
@@ -314,6 +347,7 @@ fn plays_through_with_a_ring_smaller_than_the_item() {
     let sink = ManualSink {
         renderer: Arc::clone(&slot),
         channels: 2,
+        ..ManualSink::default()
     };
     let config = EngineConfig {
         buffer_ms: 100,
@@ -878,4 +912,77 @@ fn a_skip_after_a_load_counts_from_the_new_start() {
     e.skip_by(200);
     let pos = e.update().position.unwrap();
     assert_eq!((pos.source, pos.ms), (2, 200));
+}
+
+/// Repeated skips right after a load add up (they don't all count from the start).
+#[test]
+fn repeated_skips_after_a_load_add_up() {
+    let (mut e, _slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    for _ in 0..3 {
+        e.skip_by(200);
+    }
+    assert_eq!(e.update().position.map(|p| p.ms), Some(600));
+}
+
+/// A natural end is reported when its last frame is heard, not when the ring runs dry
+/// (the device still has a latency's worth to play).
+#[test]
+fn an_end_waits_for_the_device_latency() {
+    let (mut e, slot) = engine_with_latency(Some(9_600)); // 200 ms
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render(&slot, 1_100); // the 1 s file has left the ring; ~900 ms heard
+    assert_ne!(e.update().state, State::Ended);
+    assert!(!e.take_events().contains(&EngineEvent::Ended(1)));
+    render(&slot, 300);
+    assert_eq!(e.update().state, State::Ended);
+    assert!(e.take_events().contains(&EngineEvent::Ended(1)));
+}
+
+/// Loading the item that is playing again (same id) is heard as a new start: skips then
+/// count from the new position.
+#[test]
+fn reloading_the_same_item_starts_it_again() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render_realtime(&slot, 100);
+    e.take_events();
+    e.load(Item {
+        start_ms: 500,
+        ..item(1, "tone_44k_stereo.flac")
+    });
+    let start = Instant::now();
+    while !e.take_events().contains(&EngineEvent::Started(1)) {
+        render(&slot, 10);
+        e.update();
+        assert!(start.elapsed() < Duration::from_secs(5), "never started");
+    }
+    render_realtime(&slot, 100);
+    e.skip_by(-100);
+    let ms = e.update().position.unwrap().ms;
+    assert!((480..=560).contains(&ms), "from the new position: {ms}");
+}
+
+/// Back-to-back flushes with nothing heard between them, then a seek past the end: the item
+/// still ends (the discarded stretches add up).
+#[test]
+fn back_to_back_seeks_then_past_the_end_ends() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render_realtime(&slot, 100);
+    e.seek(600);
+    e.set_speed(1.5);
+    e.seek(60_000);
+    let start = Instant::now();
+    while e.update().state != State::Ended {
+        render(&slot, 10);
+        assert!(start.elapsed() < Duration::from_secs(5), "never ended");
+    }
 }

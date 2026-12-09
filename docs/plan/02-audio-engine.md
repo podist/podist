@@ -197,10 +197,14 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   position from before it until the new ring plays. Cleared by load.
 - `skip_by(delta)` skips from the current position; right after a load, from the new item's
   start (what was heard before belongs to the previous item).
-- An item's end (or failure) is reached once every frame before it has been heard, or, when
-  the ring has run dry, once they have all left the ring: a seek past the end discards the
-  tail unheard and must still end the item (up to one device latency early in that case).
-  This holds with nothing heard yet on the stream (a start past the end).
+- An item's end (or failure) is reached once every frame before it has been heard. Frames a
+  flush discarded are never heard, so an end among them (a seek past the end discards the
+  tail) is reached once the audio before the flush has been; consecutive flushes with
+  nothing heard between them count as one discarded stretch. This holds with nothing heard
+  yet on the stream (a start past the end). `Ended` waits for the decode thread to have
+  handled the last load and seek.
+- A load of the item already playing (same id) is a new start: the decode thread records
+  where the load's audio begins, and `Started` fires when it is heard.
 - `update` must be called in every state, paused and ended included (it does the
   housekeeping); `Status.underruns` totals across restarts.
 - Up to the device latency of audio may replay or be skipped around a restart (frames handed

@@ -127,6 +127,7 @@ impl Player {
             engine: None,
             make_sink,
             durations: HashMap::new(),
+            loaded: None,
             events,
             state: Arc::clone(&state),
             last_sent: None,
@@ -183,12 +184,26 @@ impl Player {
     }
 }
 
+/// Calls into Kotlin. UniFFI turns an exception thrown by a callback without a `Result` into
+/// a panic; caught here so a bug in a listener can't kill the player thread (and with it
+/// every control).
+fn notify(callback: impl FnOnce()) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
+}
+
+fn tick(active: bool) -> Duration {
+    if active { TICK_ACTIVE } else { TICK_IDLE }
+}
+
 /// The control thread's state.
 struct Control {
     engine: Option<Engine>,
     make_sink: SinkFactory,
-    /// Durations of the items that may be audible (the one heard and the one loaded).
+    /// Durations of the items heard (the current one and, briefly, the one before).
     durations: HashMap<u64, u64>,
+    /// The last loaded item's id and duration, applied once it is heard: until then the
+    /// state describes the item before it, which may have the same id.
+    loaded: Option<(u64, Option<u64>)>,
     events: Arc<dyn AppEvents>,
     state: Arc<Mutex<PlayerState>>,
     last_sent: Option<PlayerState>,
@@ -202,12 +217,14 @@ impl Control {
             match rx.recv_timeout(wait) {
                 Ok(command) => {
                     self.handle(command);
-                    // Every call gets an answer at once (e.g. Playing right after play).
-                    self.publish(true);
+                    // Every call gets an answer at once (e.g. Playing right after play), and
+                    // the tick rate follows the new state.
+                    let active = self.publish(true);
+                    next_tick = next_tick.min(Instant::now() + tick(active));
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     let active = self.publish(false);
-                    next_tick = Instant::now() + if active { TICK_ACTIVE } else { TICK_IDLE };
+                    next_tick = Instant::now() + tick(active);
                 }
                 // `Player` dropped: the engine stops here, off the caller's thread.
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -221,8 +238,10 @@ impl Control {
             match Engine::new((self.make_sink)(), EngineConfig::default()) {
                 Ok(engine) => self.engine = Some(engine),
                 Err(e) => {
-                    self.events
-                        .playback_error(item_id, format!("audio output: {e}"));
+                    notify(|| {
+                        self.events
+                            .playback_error(item_id, format!("audio output: {e}"));
+                    });
                     return None;
                 }
             }
@@ -269,15 +288,11 @@ impl Control {
         };
         let decoder: Box<dyn Decoder> = match decoder {
             Ok(d) => Box::new(d),
-            Err(message) => return self.events.playback_error(Some(item_id), message),
+            Err(message) => {
+                return notify(|| self.events.playback_error(Some(item_id), message));
+            }
         };
-        let heard = self.last_sent.as_ref().and_then(|s| s.item_id);
-        self.durations.retain(|&id, _| Some(id) == heard);
-        if let Some(ms) = decoder.duration_ms() {
-            self.durations.insert(item_id, ms);
-        } else {
-            self.durations.remove(&item_id);
-        }
+        self.loaded = Some((item_id, decoder.duration_ms()));
         if let Some(e) = self.engine(Some(item_id)) {
             e.load(Item {
                 id: item_id,
@@ -311,8 +326,20 @@ impl Control {
         let status = e.update();
         let session = e.sink_info().session_id;
         for event in e.take_events() {
-            if let EngineEvent::Failed { id, error } = event {
-                self.events.playback_error(Some(id), error);
+            match event {
+                EngineEvent::Started(id) => {
+                    if let Some((loaded, duration)) = self.loaded.filter(|&(l, _)| l == id) {
+                        self.loaded = None;
+                        self.durations.clear();
+                        if let Some(ms) = duration {
+                            self.durations.insert(loaded, ms);
+                        }
+                    }
+                }
+                EngineEvent::Failed { id, error } => {
+                    notify(|| self.events.playback_error(Some(id), error));
+                }
+                EngineEvent::Ended(_) => {}
             }
         }
         let state = self.to_state(status, session);
@@ -323,7 +350,7 @@ impl Control {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state.clone();
         if force || active || self.last_sent.as_ref() != Some(&state) {
             self.last_sent = Some(state.clone());
-            self.events.player_state(state);
+            notify(|| self.events.player_state(state));
         }
         active
     }
