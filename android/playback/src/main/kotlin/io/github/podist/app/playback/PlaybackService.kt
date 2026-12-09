@@ -4,6 +4,8 @@ package io.github.podist.app.playback
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
@@ -26,8 +28,32 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         val podist = application as PodistCore
         val player = SkipInputs(RustPlayer(podist.core, podist.events))
-        session = MediaLibrarySession.Builder(this, player, Callback(this)).build()
+        session =
+            MediaLibrarySession
+                .Builder(this, player, Callback(this))
+                .setMediaButtonPreferences(buttons())
+                .build()
     }
+
+    /**
+     * Notification slots (05, R13): back and forward beside play/pause, never previous/next
+     * episode. They send seek back/forward, which [SkipInputs] turns into skip presses.
+     */
+    private fun buttons(): ImmutableList<CommandButton> =
+        ImmutableList.of(
+            CommandButton
+                .Builder(CommandButton.ICON_SKIP_BACK_15)
+                .setDisplayName(getString(R.string.notification_skip_back))
+                .setPlayerCommand(Player.COMMAND_SEEK_BACK)
+                .setSlots(CommandButton.SLOT_BACK)
+                .build(),
+            CommandButton
+                .Builder(CommandButton.ICON_SKIP_FORWARD_30)
+                .setDisplayName(getString(R.string.notification_skip_forward))
+                .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
+                .setSlots(CommandButton.SLOT_FORWARD)
+                .build(),
+        )
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 

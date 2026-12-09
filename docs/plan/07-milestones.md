@@ -44,9 +44,11 @@ Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
 - [x] `PlaybackService` as `MediaLibraryService` (Auto-ready; browse tree in M3); `RustPlayer`
       playing a file chosen on the debug player. Emulator: plays in the foreground service
       with the app in the background, after its task is removed, and with the screen off
-- [ ] Commands declared; notification slots: play/pause, back, forward collapsed;
-      speed and mark played in overflow
-- [ ] Skip inputs from app, notification, headset and car routed to `skip_input`
+- [x] Commands declared; notification slots: play/pause, back, forward collapsed (Media3's
+      15/30 icons until the bold glyphs of 05 and smart skip's amounts)
+- [ ] Notification overflow: speed (presets to decide) and mark played (needs the library, M3)
+- [x] Skip inputs from app, notification, headset and car routed to `skip_input` (all go
+      through `SkipInputs`; emulator: app, notification, media keys; car in 08)
 - [ ] Audio focus, becoming-noisy, EQ broadcast
 - [ ] Spike S1: custom large-button notification on Android 13–17; go/no-go in 09 (O9)
 - [ ] Wake-lock test with screen off; decide O8
