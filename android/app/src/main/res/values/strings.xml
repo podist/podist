@@ -34,6 +34,15 @@
     <string name="error_internal">something went wrong (%1$s)</string>
     <string name="startup_failed">podist couldn\'t start: %1$s</string>
     <string name="podcast_untitled">untitled episode</string>
+    <string name="settings_order">order: %1$s</string>
+    <string name="order_oldest_first">oldest first</string>
+    <string name="order_newest_first">newest first</string>
+    <string name="order_from_feed">%1$s (from the feed)</string>
+    <string name="settings_speed">speed %1$.1fx</string>
+    <string name="settings_slower">−</string>
+    <string name="settings_faster">+</string>
+    <string name="settings_unsubscribe">unsubscribe</string>
+    <string name="settings_unsubscribe_confirm">tap again to unsubscribe (deletes its downloads)</string>
     <string name="episode_playing">playing · %1$s</string>
     <string name="episode_paused">paused · %1$s</string>
     <string name="episode_loading">loading…</string>

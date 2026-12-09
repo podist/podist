@@ -19,6 +19,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -37,11 +38,15 @@ import androidx.media3.common.MediaMetadata
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.DownloadState
+import io.github.podist.app.core.EpisodeOrder
 import io.github.podist.app.core.EpisodeSummary
 import io.github.podist.app.core.PlaybackState
+import io.github.podist.app.core.PodcastSettings
 import io.github.podist.app.core.PodcastSummary
 import io.github.podist.app.playback.EPISODE_PREFIX
 import io.github.podist.app.playback.PlayerEvents
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -206,6 +211,79 @@ fun SearchScreen(
     }
 }
 
+/** Order, speed and unsubscribe (06; more settings come with their features). */
+@Composable
+private fun PodcastSettingsSection(
+    s: PodcastSettings,
+    dim: TextStyle,
+    link: TextStyle,
+    change: (suspend () -> Unit) -> Unit,
+    core: App,
+    podcast: Long,
+    model: LibraryModel,
+) {
+    var confirming by remember(podcast) { mutableStateOf(false) }
+    // A second tap confirms only soon after the first.
+    LaunchedEffect(confirming) {
+        if (confirming) {
+            delay(4_000)
+            confirming = false
+        }
+    }
+    val effective =
+        stringResource(
+            if (s.effectiveOrder == EpisodeOrder.OLDEST_FIRST) R.string.order_oldest_first else R.string.order_newest_first,
+        )
+    val order = if (s.order == null) stringResource(R.string.order_from_feed, effective) else effective
+    Column(Modifier.padding(top = 8.dp)) {
+        // Cycles: from the feed → oldest first → newest first → from the feed.
+        BasicText(
+            stringResource(R.string.settings_order, order),
+            style = link,
+            modifier =
+                Modifier
+                    .clickable {
+                        val next =
+                            when (s.order) {
+                                null -> EpisodeOrder.OLDEST_FIRST
+                                EpisodeOrder.OLDEST_FIRST -> EpisodeOrder.NEWEST_FIRST
+                                EpisodeOrder.NEWEST_FIRST -> null
+                            }
+                        change { core.setPodcastOrder(podcast, next) }
+                    }.padding(vertical = 6.dp),
+        )
+        Row {
+            BasicText(
+                stringResource(R.string.settings_speed, s.speed),
+                style = dim,
+                modifier = Modifier.padding(vertical = 6.dp, horizontal = 0.dp),
+            )
+            for ((label, step) in listOf(R.string.settings_slower to -0.1f, R.string.settings_faster to 0.1f)) {
+                BasicText(
+                    stringResource(label),
+                    style = link.copy(fontSize = 22.sp),
+                    modifier =
+                        Modifier
+                            .clickable {
+                                // Steps of 0.1x within 0.5–3.0x (06); rounded so steps don't drift.
+                                val next = (Math.round((s.speed + step) * 10) / 10f).coerceIn(0.5f, 3.0f)
+                                change { core.setPodcastSpeed(podcast, next) }
+                            }.padding(horizontal = 16.dp),
+                )
+            }
+        }
+        BasicText(
+            stringResource(if (confirming) R.string.settings_unsubscribe_confirm else R.string.settings_unsubscribe),
+            style = link,
+            modifier =
+                Modifier
+                    .clickable {
+                        if (confirming) model.unsubscribe(podcast) else confirming = true
+                    }.padding(vertical = 6.dp),
+        )
+    }
+}
+
 @Composable
 private fun failureText(
     failure: Failure,
@@ -252,7 +330,29 @@ fun PodcastScreen(
     }
     var episodes by remember { mutableStateOf<List<EpisodeSummary>?>(null) }
     var error by remember { mutableStateOf<Notice.Failed?>(null) }
-    LaunchedEffect(podcast.id, model.downloadsChanged) {
+    var settings by remember { mutableStateOf<PodcastSettings?>(null) }
+    val scope = rememberCoroutineScope()
+
+    /** Runs a settings change, then reloads the settings (and with them the episode order). */
+    fun change(action: suspend () -> Unit) {
+        scope.launch {
+            try {
+                action()
+                settings = core.podcastSettings(podcast.id)
+            } catch (e: AppException) {
+                error = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+        }
+    }
+    // Also when the player's speed changes: D39 saves it from the notification too.
+    LaunchedEffect(podcast.id, player?.speed) {
+        try {
+            settings = core.podcastSettings(podcast.id)
+        } catch (e: AppException) {
+            error = Notice.Failed(e.failure(), e.message.orEmpty())
+        }
+    }
+    LaunchedEffect(podcast.id, model.downloadsChanged, settings?.effectiveOrder) {
         try {
             episodes = core.episodes(podcast.id)
         } catch (e: AppException) {
@@ -263,9 +363,10 @@ fun PodcastScreen(
     val link = dim.copy(color = LINK)
     Column {
         BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = style.copy(fontSize = 28.sp))
+        settings?.let { s -> PodcastSettingsSection(s, dim, link, ::change, core, podcast.id, model) }
         Spacer(Modifier.height(16.dp))
-        val downloadFailure = model.downloadFailure?.takeIf { it.first == podcast.id }?.second
-        (error ?: downloadFailure)?.let { BasicText(failureText(it.failure, it.detail), style = style) }
+        val podcastFailure = model.podcastFailure?.takeIf { it.first == podcast.id }?.second
+        (error ?: podcastFailure)?.let { BasicText(failureText(it.failure, it.detail), style = style) }
         val list = episodes
         if (list != null && list.isEmpty()) BasicText(stringResource(R.string.podcast_no_episodes), style = style)
         val separator = stringResource(R.string.list_separator)

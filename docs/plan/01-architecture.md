@@ -126,6 +126,8 @@ pub trait AppEvents: Send + Sync {
   `AppConfig.download_dir`, `download_now(episode)` and `EpisodeSummary.download`; streaming
   adds `load_episode(episode, start_ms)` (Media3 media id `episode:<id>`). Search adds
   async `search(query)` and `AppConfig.search_url` (a test override; `None` = Podcast Index).
+  Managing adds `unsubscribe`, `podcast_settings`, `set_podcast_order`, `set_podcast_speed`;
+  `set_speed` while an episode plays saves it for its podcast (D39).
 - Each control call returns its command number; `PlayerState.last_command` is the last one
   handled, so a state that carries it already reflects the call. `RustPlayer` keeps Media3's
   expected state (e.g. the seek target) until then instead of showing a stale state.

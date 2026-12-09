@@ -278,12 +278,19 @@ impl Library {
         });
         // Readers that opened the `.part` keep reading it (renaming doesn't close files).
         finish(End::Complete);
-        if let Err(e) = recorded {
-            // Put the file back where the database says it is, so it isn't fetched again.
-            let _ = tokio::fs::rename(&file, &part).await;
-            return Err(e.into());
+        match recorded {
+            Err(e) => {
+                // Put the file back where the database says it is, so it isn't fetched again.
+                let _ = tokio::fs::rename(&file, &part).await;
+                Err(e.into())
+            }
+            // Unsubscribed while it downloaded: nothing refers to the file any more.
+            Ok(0) => {
+                let _ = tokio::fs::remove_file(&file).await;
+                Err(LibraryError::NotFound)
+            }
+            Ok(_) => Ok(file),
         }
-        Ok(file)
     }
 
     /// The download progress of `episode`, shared with readers.
@@ -334,9 +341,12 @@ impl Library {
             return Ok(Box::new(file));
         }
         let frontier = self.frontier(episode);
-        // A previous download's failure is history: the caller just started a new one.
-        if matches!(frontier.snapshot().end, Some(End::Failed(_))) {
-            frontier.begin();
+        match frontier.snapshot().end {
+            // A previous download's failure is history: the caller just started a new one.
+            Some(End::Failed(_)) => frontier.begin(),
+            // "Complete" for a file that isn't here (deleted, or an id reused): stale.
+            Some(End::Complete) => frontier.restart(None),
+            None => {}
         }
         Ok(Box::new(PartFileSource::new(
             self.downloads.join(format!("{episode}.part")),
@@ -446,6 +456,8 @@ impl Library {
                 params![feed_url, now()],
             )?;
             let id = conn.last_insert_rowid();
+            // Ids can be reused: cache rows of an earlier podcast with this id go first.
+            conn.execute("DELETE FROM cache.feed WHERE subscription_id = ?1", [id])?;
             if let Err(e) = write_cache(db, id, &parsed, &validators) {
                 // Keep the promise: nothing stored when subscribing fails.
                 let _ = db
@@ -639,6 +651,130 @@ impl Library {
         Ok(report)
     }
 
+    /// Unsubscribes: the subscription and its listening state go (userdata first, 03),
+    /// then its cached feed and episodes, then its downloaded files.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn unsubscribe(&self, id: SubscriptionId) -> Result<(), LibraryError> {
+        // Reading the files and deleting the rows under one lock: a download finishing now
+        // either is in the list or finds its row gone and deletes its own file.
+        let (episodes, files) = self.with_db(|db| {
+            let tx = db.conn().transaction()?;
+            let mut episodes = Vec::new();
+            let mut files = Vec::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT id, file_path FROM cache.episode WHERE subscription_id = ?1",
+                )?;
+                let rows = stmt.query_map([id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+                })?;
+                for row in rows {
+                    let (episode, path) = row?;
+                    episodes.push(episode);
+                    files.extend(path.map(PathBuf::from));
+                    files.push(self.downloads.join(format!("{episode}.part")));
+                }
+            }
+            if tx.execute("DELETE FROM subscription WHERE id = ?1", [id])? == 0 {
+                return Err(LibraryError::NotFound);
+            }
+            tx.execute("DELETE FROM cache.feed WHERE subscription_id = ?1", [id])?;
+            tx.commit()?;
+            Ok((episodes, files))
+        })?;
+        for file in files {
+            let _ = std::fs::remove_file(file);
+        }
+        // Episode ids can be reused now: forget their downloads' progress.
+        let mut frontiers = self
+            .frontiers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut locks = self
+            .downloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for episode in episodes {
+            frontiers.remove(&episode);
+            locks.remove(&episode);
+        }
+        Ok(())
+    }
+
+    /// The podcast an episode belongs to.
+    ///
+    /// # Errors
+    /// If the episode doesn't exist or the database fails.
+    pub fn podcast_of(&self, episode: i64) -> Result<SubscriptionId, LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT subscription_id FROM cache.episode WHERE id = ?1",
+                    [episode],
+                    |r| r.get(0),
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
+    /// The speed this podcast plays at: the last one used for it (D39).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn podcast_speed(&self, id: SubscriptionId) -> Result<f32, LibraryError> {
+        let speed: Option<f64> = self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT default_speed FROM subscription WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()
+        })?;
+        #[expect(clippy::cast_possible_truncation, reason = "speeds are 0.5–3.0")]
+        speed.map(|s| s as f32).ok_or(LibraryError::NotFound)
+    }
+
+    /// Remembers `speed` for the podcast (D39; the caller has clamped it to the engine's range).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn set_podcast_speed(&self, id: SubscriptionId, speed: f32) -> Result<(), LibraryError> {
+        let changed = self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE subscription SET default_speed = ?2 WHERE id = ?1",
+                params![id, f64::from(speed)],
+            )
+        })?;
+        if changed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// The order chosen for a podcast, `None` = follow its feed (03).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn chosen_order(&self, id: SubscriptionId) -> Result<Option<EpisodeOrder>, LibraryError> {
+        let chosen: Option<Option<String>> = self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT episode_order FROM subscription WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()
+        })?;
+        Ok(chosen
+            .ok_or(LibraryError::NotFound)?
+            .as_deref()
+            .and_then(EpisodeOrder::from_stored))
+    }
+
     /// All subscriptions, by title.
     ///
     /// # Errors
@@ -777,6 +913,15 @@ fn write_cache(
     validators: &Validators,
 ) -> Result<usize, LibraryError> {
     let tx = db.conn().transaction()?;
+    // Unsubscribed while its refresh was on the network: nothing to write.
+    let subscribed: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.subscription WHERE id = ?1)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if !subscribed {
+        return Ok(0);
+    }
     let count = |tx: &rusqlite::Transaction| -> rusqlite::Result<i64> {
         tx.query_row(
             "SELECT count(*) FROM cache.episode WHERE subscription_id = ?1",
@@ -1437,6 +1582,132 @@ mod tests {
         std::io::Read::read_to_end(&mut source, &mut out).unwrap();
         assert_eq!(out, b"WHOLE");
         assert_eq!(server.await.unwrap().len(), 1, "no request for the audio");
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_removes_everything_of_the_podcast() {
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                response("200 OK", "ETag: \"a1\"\r\n", "AUDIO"),
+                ok(&feed_xml(&[("b", "B")], "")),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&format!("{url}/a")).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        let file = lib.download(episode).await.unwrap();
+        let other = lib.subscribe(&format!("{url}/b")).await.unwrap();
+        lib.with_db(|db| {
+            db.conn()
+                .execute(
+                    "INSERT INTO episode_state (subscription_id, guid, position_ms, state_updated_at)
+                       VALUES (?1, 'a', 5000, 1)",
+                    [id],
+                )
+                .unwrap();
+        });
+        assert_eq!(lib.podcast_of(episode).unwrap(), id);
+        lib.unsubscribe(id).unwrap();
+        assert!(!file.exists(), "its download is deleted");
+        assert_eq!(
+            lib.podcasts()
+                .unwrap()
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            [other]
+        );
+        let states: i64 = sql(&lib, "SELECT count(*) FROM episode_state");
+        let episodes: i64 = sql(&lib, "SELECT count(*) FROM cache.episode");
+        assert_eq!(
+            (states, episodes),
+            (0, 1),
+            "the other podcast's episode stays"
+        );
+        assert!(matches!(lib.unsubscribe(id), Err(LibraryError::NotFound)));
+        assert!(matches!(
+            lib.podcast_of(episode),
+            Err(LibraryError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_refresh_landing_after_unsubscribe_writes_nothing() {
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("a", "A")], ""))]).await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        lib.unsubscribe(id).unwrap();
+        // What a refresh still on the network would write afterwards.
+        let feed = crate::feed::parse(feed_xml(&[("a", "A")], "").as_bytes()).unwrap();
+        let new = lib
+            .with_db(|db| write_cache(db, id, &feed, &Validators::default()))
+            .unwrap();
+        assert_eq!(new, 0);
+        let feeds: i64 = sql(&lib, "SELECT count(*) FROM cache.feed");
+        assert_eq!(feeds, 0);
+    }
+
+    #[tokio::test]
+    async fn a_reused_id_starts_clean() {
+        let (url, _s) = serve_seq(vec![
+            ok(&feed_xml(&[("a", "A")], "")),
+            ok(&feed_xml(&[("b", "B")], "")),
+        ])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&format!("{url}/one")).await.unwrap();
+        // Leftover cache rows under the id (as if written after an unsubscribe).
+        lib.with_db(|db| {
+            db.conn()
+                .execute_batch(
+                    "DELETE FROM subscription;
+                 INSERT INTO cache.episode (subscription_id, guid, title, enclosure_url)
+                   VALUES (1, 'stale', 'Stale', 'https://e/s.mp3');",
+                )
+                .unwrap();
+        });
+        let again = lib.subscribe(&format!("{url}/two")).await.unwrap();
+        assert_eq!(again, id, "SQLite reuses the id");
+        let guids: Vec<String> = lib
+            .episodes(again)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.guid)
+            .collect();
+        assert_eq!(guids, ["b"]);
+        // A stale "complete" for an episode that isn't downloaded is reset for its reader.
+        let episode = lib.episodes(again).unwrap()[0].id;
+        lib.frontier(episode).finish(End::Complete);
+        let _source = lib.source(episode, Cancel::default()).unwrap();
+        assert_eq!(lib.frontier(episode).snapshot().end, None);
+    }
+
+    #[tokio::test]
+    async fn speed_and_order_per_podcast() {
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("a", "A")], ""))]).await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        assert!(
+            (lib.podcast_speed(id).unwrap() - 1.0).abs() < f32::EPSILON,
+            "1.0x until changed"
+        );
+        lib.set_podcast_speed(id, 1.3).unwrap();
+        assert!((lib.podcast_speed(id).unwrap() - 1.3).abs() < 1e-6);
+        assert_eq!(lib.chosen_order(id).unwrap(), None);
+        lib.set_episode_order(id, Some(EpisodeOrder::OldestFirst))
+            .unwrap();
+        assert_eq!(
+            lib.chosen_order(id).unwrap(),
+            Some(EpisodeOrder::OldestFirst)
+        );
+        assert!(matches!(lib.podcast_speed(9), Err(LibraryError::NotFound)));
+        assert!(matches!(
+            lib.set_podcast_speed(9, 1.0),
+            Err(LibraryError::NotFound)
+        ));
+        assert!(matches!(lib.chosen_order(9), Err(LibraryError::NotFound)));
     }
 
     #[test]

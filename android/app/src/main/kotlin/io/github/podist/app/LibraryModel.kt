@@ -116,6 +116,24 @@ class LibraryModel(
         }
     }
 
+    private var unsubscribing = emptySet<Long>()
+
+    /** Unsubscribes and returns to the library (keeps going if the screen goes away). */
+    fun unsubscribe(podcast: Long) {
+        if (podcast in unsubscribing) return
+        unsubscribing = unsubscribing + podcast
+        scope.launch {
+            try {
+                core.unsubscribe(podcast)
+                screen = Screen.Library
+            } catch (e: AppException) {
+                podcastFailure = podcast to Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+            unsubscribing = unsubscribing - podcast
+            load()
+        }
+    }
+
     /** Forgets the library screen's last notice (it belongs to that screen). */
     fun clearNotice() {
         if (notice != Notice.Busy) notice = null
@@ -129,8 +147,8 @@ class LibraryModel(
     var downloadsChanged by mutableStateOf(0)
         private set
 
-    /** The last download failure and the podcast it belongs to (shown only there). */
-    var downloadFailure by mutableStateOf<Pair<Long, Notice.Failed>?>(null)
+    /** The last failure of a podcast-screen action and its podcast (shown only there). */
+    var podcastFailure by mutableStateOf<Pair<Long, Notice.Failed>?>(null)
         private set
 
     /** Downloads an episode of [podcast] in the background (it keeps going if the screen goes away). */
@@ -140,12 +158,12 @@ class LibraryModel(
     ) {
         if (episode in downloading) return
         downloading = downloading + episode
-        downloadFailure = null
+        podcastFailure = null
         scope.launch {
             try {
                 core.downloadNow(episode)
             } catch (e: AppException) {
-                downloadFailure = podcast to Notice.Failed(e.failure(), e.message.orEmpty())
+                podcastFailure = podcast to Notice.Failed(e.failure(), e.message.orEmpty())
             }
             downloading = downloading - episode
             downloadsChanged++

@@ -101,8 +101,19 @@ pub trait AppEvents: Send + Sync {
 
 pub type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send>;
 
-/// Opens an item's decoder; may wait (a stream's first bytes), so it runs on its own thread.
-pub type Opener = Box<dyn FnOnce() -> Result<Box<dyn Decoder>, String> + Send>;
+/// Told `(item, speed)` whenever the speed changes for an item that remembers its speed,
+/// in the order the changes happen.
+pub type SpeedListener = Box<dyn Fn(u64, f32) + Send>;
+
+/// An opened item: its decoder, and the speed it plays at if it has its own (a podcast's,
+/// D39).
+pub struct Opened {
+    pub decoder: Box<dyn Decoder>,
+    pub speed: Option<f32>,
+}
+
+/// Opens an item; may wait (a stream's first bytes), so it runs on its own thread.
+pub type Opener = Box<dyn FnOnce() -> Result<Opened, String> + Send>;
 
 /// Command number for the control thread's own messages: they answer no caller.
 const INTERNAL: u64 = 0;
@@ -113,17 +124,19 @@ enum Command {
         item_id: u64,
         start_ms: u64,
     },
-    /// Load what `open` opens; `cancel` stops its source's waits.
+    /// Load what `open` opens; `cancel` stops its source's waits. With `remember_speed`,
+    /// speed changes while it's the item are reported (D39).
     LoadWith {
         item_id: u64,
         start_ms: u64,
         open: Opener,
         cancel: Cancel,
+        remember_speed: bool,
     },
     /// An opener finished (from its thread).
     Opened {
         token: u64,
-        result: Result<Box<dyn Decoder>, String>,
+        result: Result<Opened, String>,
     },
     /// `Player` was dropped. (Openers hold senders too, so the queue alone never closes.)
     Shutdown,
@@ -139,6 +152,8 @@ pub struct Player {
     /// The queue and the last number given out, under one lock so numbers follow queue order.
     commands: Mutex<(u64, Sender<(u64, Command)>)>,
     state: Arc<Mutex<PlayerState>>,
+    /// The control thread's `speed_owner`, for readers off it.
+    speed_owner: Arc<Mutex<Option<u64>>>,
 }
 
 impl Player {
@@ -146,15 +161,23 @@ impl Player {
     ///
     /// # Errors
     /// If the thread can't be spawned.
-    pub fn start(make_sink: SinkFactory, events: Arc<dyn AppEvents>) -> std::io::Result<Self> {
+    pub fn start(
+        make_sink: SinkFactory,
+        events: Arc<dyn AppEvents>,
+        on_speed: SpeedListener,
+    ) -> std::io::Result<Self> {
         let (commands, rx) = mpsc::channel();
         let state = Arc::new(Mutex::new(PlayerState::IDLE));
+        let speed_owner = Arc::new(Mutex::new(None));
         let control = Control {
             commands: commands.clone(),
             next_token: 0,
             pending: None,
             current_cancel: None,
             muted: None,
+            on_speed,
+            speed_owner: None,
+            shared_owner: Arc::clone(&speed_owner),
             engine: None,
             make_sink,
             durations: HashMap::new(),
@@ -171,18 +194,27 @@ impl Player {
         Ok(Self {
             commands: Mutex::new((0, commands)),
             state,
+            speed_owner,
         })
     }
 
     /// Loads the item `open` opens, at `start_ms`, replacing whatever was loaded (like
     /// [`Player::load_file`]). `open` runs on its own thread, so a stream waiting for its
     /// first bytes never holds up the other controls; a newer load cancels it.
-    pub fn load_with(&self, item_id: u64, start_ms: u64, cancel: Cancel, open: Opener) -> u64 {
+    pub fn load_with(
+        &self,
+        item_id: u64,
+        start_ms: u64,
+        cancel: Cancel,
+        remember_speed: bool,
+        open: Opener,
+    ) -> u64 {
         self.send(Command::LoadWith {
             item_id,
             start_ms,
             open,
             cancel,
+            remember_speed,
         })
     }
 
@@ -228,6 +260,14 @@ impl Player {
         self.send(Command::SetSpeed(speed))
     }
 
+    /// The item (loaded or opening) whose speed is remembered, as of the last command handled.
+    pub fn speed_owner(&self) -> Option<u64> {
+        *self
+            .speed_owner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The last published state.
     pub fn state(&self) -> PlayerState {
         self.state
@@ -270,6 +310,8 @@ struct Pending {
     start_ms: u64,
     /// Whether it should play once open; play/pause while it opens set this.
     play: bool,
+    /// A speed was set while it opened: that, not the opener's stored one, applies.
+    speed_set: bool,
     cancel: Cancel,
 }
 
@@ -283,6 +325,10 @@ struct Control {
     current_cancel: Option<(u64, Cancel)>,
     /// An item whose source was cancelled: its failure is expected, not reported.
     muted: Option<u64>,
+    on_speed: SpeedListener,
+    /// The item (loaded or opening) whose speed changes are remembered, if any.
+    speed_owner: Option<u64>,
+    shared_owner: Arc<Mutex<Option<u64>>>,
     engine: Option<Engine>,
     make_sink: SinkFactory,
     /// Durations of the items heard (the current one and, briefly, the one before).
@@ -356,6 +402,7 @@ impl Control {
             } => {
                 // Replacing an item still opening keeps what was wanted for it (play).
                 let play = self.pending.as_ref().is_some_and(|p| p.play);
+                self.set_speed_owner(None);
                 self.replace_current();
                 self.load_file(&path, item_id, start_ms);
                 if play && let Some(e) = self.engine(Some(item_id)) {
@@ -367,7 +414,11 @@ impl Control {
                 start_ms,
                 open,
                 cancel,
-            } => self.load_with(item_id, start_ms, open, cancel),
+                remember_speed,
+            } => {
+                self.set_speed_owner(remember_speed.then_some(item_id));
+                self.load_with(item_id, start_ms, open, cancel);
+            }
             Command::Opened { token, result } => self.opened(token, result),
             Command::Shutdown => {}
             // While an item opens, the controls are for it, not for the paused one before.
@@ -390,8 +441,20 @@ impl Control {
             Command::SetSpeed(speed) => {
                 self.speed = clamp_speed(speed);
                 self.with_engine(|e| e.set_speed(speed));
+                self.with_pending(|p| p.speed_set = true);
+                if let Some(item) = self.speed_owner {
+                    (self.on_speed)(item, self.speed);
+                }
             }
         }
+    }
+
+    fn set_speed_owner(&mut self, owner: Option<u64>) {
+        self.speed_owner = owner;
+        *self
+            .shared_owner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = owner;
     }
 
     fn with_pending(&mut self, f: impl FnOnce(&mut Pending)) {
@@ -438,6 +501,7 @@ impl Control {
             item_id,
             start_ms,
             play,
+            speed_set: false,
             cancel,
         });
         let commands = self.commands.clone();
@@ -457,7 +521,7 @@ impl Control {
     }
 
     /// An opener's result: loaded if it's still the load wanted, dropped otherwise.
-    fn opened(&mut self, token: u64, result: Result<Box<dyn Decoder>, String>) {
+    fn opened(&mut self, token: u64, result: Result<Opened, String>) {
         let Some(p) = self.pending.take_if(|p| p.token == token) else {
             return;
         };
@@ -467,8 +531,13 @@ impl Control {
                 self.muted = None;
                 notify(|| self.events.playback_error(Some(p.item_id), message));
             }
-            Ok(decoder) => {
+            Ok(Opened { decoder, speed }) => {
                 self.current_cancel = Some((p.item_id, p.cancel));
+                if let Some(speed) = speed.filter(|_| !p.speed_set) {
+                    // Before the load, so its first sample already plays at it.
+                    self.speed = clamp_speed(speed);
+                    self.with_engine(|e| e.set_speed(speed));
+                }
                 self.load_decoder(p.item_id, decoder, p.start_ms);
                 if p.play
                     && let Some(e) = self.engine(Some(p.item_id))
