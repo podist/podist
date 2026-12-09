@@ -584,6 +584,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_feed_naming_itself_is_not_fetched_again() {
+        let (url, server) = serve_with(|base| {
+            vec![ok(&feed_xml(
+                &[("a", "A")],
+                &new_feed(&format!("{base}/feed")),
+            ))]
+        })
+        .await;
+        let lib = library();
+        lib.subscribe(&format!("{url}/feed")).await.unwrap();
+        assert_eq!(server.await.unwrap().len(), 1);
+        let feed_url: String = sql(&lib, "SELECT feed_url FROM subscription");
+        assert_eq!(feed_url, format!("{url}/feed"));
+        // ftp is no move either (and isn't fetched).
+        let (url2, _s2) = serve_seq(vec![ok(&feed_xml(
+            &[("b", "B")],
+            &new_feed("ftp://e/feed"),
+        ))])
+        .await;
+        lib.subscribe(&format!("{url2}/b")).await.unwrap();
+        assert_eq!(lib.podcasts().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn a_failed_cache_write_undoes_the_subscription() {
         let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("a", "A")], ""))]).await;
         let lib = library();
