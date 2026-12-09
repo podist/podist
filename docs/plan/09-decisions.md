@@ -62,8 +62,9 @@
   command and return; `player_state` reads the last published state; failures (file, decode,
   no output) arrive as `AppEvents::playback_error`; the audio session id is part of
   `PlayerState`. State is pushed after every command and at 4 Hz while playing or buffering.
-- **D37 cpal in `podist-ffi` is an off-by-default `cpal` feature**; without it a desktop
-  build plays to a silent real-time `NullSink`. The CLI keeps cpal.
+- **D37 `podist-ffi` has no desktop audio output**: off Android it plays to a silent
+  real-time `NullSink` (it only runs in tests and the bindings build there). The CLI, which
+  uses cpal directly, is the desktop player.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -138,5 +139,5 @@ Add entries as `YYYY-MM-DD — Dn — decision — reason`.
 - 2026-12-08 — O6/D33 — M1 listening check: wsola speech clear enough at 2.0x, so O6 stays for the M6 review; instant speed changes (D33) confirmed by ear.
 - 2026-12-08 — D34 — sink lifecycle and AAudio probe stream — the renderer needs the device format before the stream starts; AAudio timestamps are sampled off the callback because `getTimestamp` can block on the legacy path.
 - 2026-12-08 — D36 — player control thread — review of the first FFI cut: the engine behind a mutex shared by Kotlin calls and the ticker could block the main thread on a stream open, a route-change restart or a 1 s flush wait (ANR risk), delayed state up to the 1 s idle tick, and blocked whichever thread dropped `App`.
-- 2026-12-08 — D37 — cpal behind a feature — the Gradle bindings build compiles `podist-ffi` for the host, and on Linux cpal needs ALSA headers that F-Droid's build servers don't have.
+- 2026-12-08 — D37 — no cpal in `podist-ffi` — the Gradle bindings build compiles it for the host, and on Linux cpal needs ALSA headers that F-Droid's build servers don't have; nothing plays audio through `podist-ffi` on a desktop, so an opt-in feature would be a switch nobody sets.
 - 2026-12-08 — D35 — fresh ring per stream start — keeping the renderer alive across restarts needed a lock in the callback, left flushes waiting on a stopped stream, carried gain over (clicks) and made the same-format and new-format paths diverge; refilling from the audible position is near-instant.

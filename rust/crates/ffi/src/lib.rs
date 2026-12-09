@@ -69,14 +69,13 @@ impl std::fmt::Debug for App {
     }
 }
 
-/// The platform's audio output: AAudio on Android; on a desktop, cpal with the `cpal`
-/// feature, otherwise silence (host builds for bindings and tests need no audio stack).
+/// The platform's audio output: AAudio on Android. Elsewhere this crate only runs in tests
+/// and the bindings build, so it plays to a silent real-time sink (D37; the CLI is the
+/// desktop player).
 fn default_sink() -> Box<dyn Sink> {
     #[cfg(target_os = "android")]
     return Box::new(audio_aaudio::AAudioSink::new());
-    #[cfg(all(not(target_os = "android"), feature = "cpal"))]
-    return Box::new(audio_cpal::CpalSink::new());
-    #[cfg(all(not(target_os = "android"), not(feature = "cpal")))]
+    #[cfg(not(target_os = "android"))]
     Box::new(audio_engine::null::NullSink::new(48_000, 2))
 }
 

@@ -23,11 +23,6 @@ audio-aaudio = { version = "0.1.0", path = "../audio-aaudio" }
 jni = "0.22.4"
 rustls-platform-verifier = "0.7.1"
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
-# Off by default: the Gradle bindings build compiles this crate for the host, and F-Droid's
-# build servers have no ALSA headers.
-audio-cpal = { version = "0.1.0", path = "../audio-cpal", optional = true }
-
 [lib]
 name = "podist_ffi"
 crate-type = ["cdylib", "lib"]
@@ -38,8 +33,6 @@ required-features = ["bindgen"]
 
 [features]
 bindgen = ["uniffi/cli"]
-# Desktop audio output through cpal (needs ALSA on Linux).
-cpal = ["dep:audio-cpal"]
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["rt", "macros", "net", "io-util", "time", "sync"] }

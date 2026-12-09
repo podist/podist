@@ -127,9 +127,8 @@ pub trait AppEvents: Send + Sync {
   command, every active tick, and on change. Dropping `App` stops the thread without
   waiting; the engine shuts down on it. A callback that throws is caught (UniFFI turns it
   into a panic) so it can't kill the thread (D36).
-- `podist-ffi` uses AAudio on Android. On a desktop it uses cpal only with its `cpal`
-  feature (off by default: the Gradle bindings build compiles it for the host, and F-Droid's
-  servers have no ALSA), otherwise a silent real-time sink (D37).
+- `podist-ffi` uses AAudio on Android. On a desktop it only runs in tests and the bindings
+  build, so it plays to a silent real-time sink; the CLI is the desktop player (D37).
 - Callbacks arrive on Rust threads. Kotlin hops to the main looper before touching Media3 or UI.
 - `AppConfig`: `data_dir`, `cache_dir`, `downloads_dir`, user agent, Podcast Index read-only key.
 
