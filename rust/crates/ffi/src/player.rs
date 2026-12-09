@@ -101,15 +101,28 @@ pub trait AppEvents: Send + Sync {
 
 pub type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send>;
 
-/// Told `(item, speed)` whenever the speed changes for an item that remembers its speed,
-/// in the order the changes happen.
-pub type SpeedListener = Box<dyn Fn(u64, f32) + Send>;
+/// What the player tells the library about its library item (an episode), in order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Report {
+    /// The speed changed while it was the item (D39).
+    Speed { item: u64, speed: f32 },
+    /// Where listening stands (02: every 5 s while playing; on pause, seek, switch, end,
+    /// shutdown).
+    Position { item: u64, ms: u64 },
+}
+
+pub type ReportListener = Box<dyn Fn(Report) + Send>;
+
+/// How often a playing item's position is saved (02).
+const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 /// An opened item: its decoder, and the speed it plays at if it has its own (a podcast's,
 /// D39).
 pub struct Opened {
     pub decoder: Box<dyn Decoder>,
     pub speed: Option<f32>,
+    /// Where it starts if the load didn't say (a saved position, to resume).
+    pub start_ms: Option<u64>,
 }
 
 /// Opens an item; may wait (a stream's first bytes), so it runs on its own thread.
@@ -124,14 +137,14 @@ enum Command {
         item_id: u64,
         start_ms: u64,
     },
-    /// Load what `open` opens; `cancel` stops its source's waits. With `remember_speed`,
-    /// speed changes while it's the item are reported (D39).
+    /// Load what `open` opens; `cancel` stops its source's waits. A `library` item (an
+    /// episode) has its speed and position reported.
     LoadWith {
         item_id: u64,
         start_ms: u64,
         open: Opener,
         cancel: Cancel,
-        remember_speed: bool,
+        library: bool,
     },
     /// An opener finished (from its thread).
     Opened {
@@ -152,8 +165,8 @@ pub struct Player {
     /// The queue and the last number given out, under one lock so numbers follow queue order.
     commands: Mutex<(u64, Sender<(u64, Command)>)>,
     state: Arc<Mutex<PlayerState>>,
-    /// The control thread's `speed_owner`, for readers off it.
-    speed_owner: Arc<Mutex<Option<u64>>>,
+    /// The control thread's `library_item`, for readers off it.
+    library_item: Arc<Mutex<Option<u64>>>,
 }
 
 impl Player {
@@ -164,20 +177,22 @@ impl Player {
     pub fn start(
         make_sink: SinkFactory,
         events: Arc<dyn AppEvents>,
-        on_speed: SpeedListener,
+        report: ReportListener,
     ) -> std::io::Result<Self> {
         let (commands, rx) = mpsc::channel();
         let state = Arc::new(Mutex::new(PlayerState::IDLE));
-        let speed_owner = Arc::new(Mutex::new(None));
+        let library_item = Arc::new(Mutex::new(None));
         let control = Control {
             commands: commands.clone(),
             next_token: 0,
             pending: None,
             current_cancel: None,
             muted: None,
-            on_speed,
-            speed_owner: None,
-            shared_owner: Arc::clone(&speed_owner),
+            report,
+            library_item: None,
+            heard: None,
+            last_saved: Instant::now(),
+            shared_item: Arc::clone(&library_item),
             engine: None,
             make_sink,
             durations: HashMap::new(),
@@ -194,7 +209,7 @@ impl Player {
         Ok(Self {
             commands: Mutex::new((0, commands)),
             state,
-            speed_owner,
+            library_item,
         })
     }
 
@@ -206,7 +221,7 @@ impl Player {
         item_id: u64,
         start_ms: u64,
         cancel: Cancel,
-        remember_speed: bool,
+        library: bool,
         open: Opener,
     ) -> u64 {
         self.send(Command::LoadWith {
@@ -214,7 +229,7 @@ impl Player {
             start_ms,
             open,
             cancel,
-            remember_speed,
+            library,
         })
     }
 
@@ -260,10 +275,10 @@ impl Player {
         self.send(Command::SetSpeed(speed))
     }
 
-    /// The item (loaded or opening) whose speed is remembered, as of the last command handled.
-    pub fn speed_owner(&self) -> Option<u64> {
+    /// The library item (loaded or opening), as of the last command handled.
+    pub fn library_item(&self) -> Option<u64> {
         *self
-            .speed_owner
+            .library_item
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
@@ -312,6 +327,8 @@ struct Pending {
     play: bool,
     /// A speed was set while it opened: that, not the opener's stored one, applies.
     speed_set: bool,
+    /// A seek or skip while it opened: that, not the opener's saved position, applies.
+    start_set: bool,
     cancel: Cancel,
 }
 
@@ -325,10 +342,13 @@ struct Control {
     current_cancel: Option<(u64, Cancel)>,
     /// An item whose source was cancelled: its failure is expected, not reported.
     muted: Option<u64>,
-    on_speed: SpeedListener,
-    /// The item (loaded or opening) whose speed changes are remembered, if any.
-    speed_owner: Option<u64>,
-    shared_owner: Arc<Mutex<Option<u64>>>,
+    report: ReportListener,
+    /// The episode (loaded or opening) whose speed and position are reported, if any.
+    library_item: Option<u64>,
+    /// The latest position heard, and when a position was last reported.
+    heard: Option<audio_engine::clock::Position>,
+    last_saved: Instant,
+    shared_item: Arc<Mutex<Option<u64>>>,
     engine: Option<Engine>,
     make_sink: SinkFactory,
     /// Durations of the items heard (the current one and, briefly, the one before).
@@ -352,10 +372,15 @@ impl Control {
             match rx.recv_timeout(wait) {
                 Ok((_, Command::Shutdown)) | Err(RecvTimeoutError::Disconnected) => {
                     // The engine stops here, off the caller's thread; waiting sources end.
+                    self.save_position();
                     self.replace_current();
                     return;
                 }
                 Ok((number, command)) => {
+                    let saves = matches!(
+                        command,
+                        Command::Pause | Command::SeekTo(_) | Command::Skip(_)
+                    );
                     self.handle(command);
                     if number != INTERNAL {
                         self.last_command = number;
@@ -363,6 +388,9 @@ impl Control {
                     // Every call gets an answer at once (e.g. Playing right after play), and
                     // the tick rate follows the new state.
                     let active = self.publish(true);
+                    if saves {
+                        self.save_position();
+                    }
                     next_tick = next_tick.min(Instant::now() + tick(active));
                 }
                 Err(RecvTimeoutError::Timeout) => {
@@ -402,7 +430,8 @@ impl Control {
             } => {
                 // Replacing an item still opening keeps what was wanted for it (play).
                 let play = self.pending.as_ref().is_some_and(|p| p.play);
-                self.set_speed_owner(None);
+                self.save_position();
+                self.set_library_item(None);
                 self.replace_current();
                 self.load_file(&path, item_id, start_ms);
                 if play && let Some(e) = self.engine(Some(item_id)) {
@@ -414,9 +443,10 @@ impl Control {
                 start_ms,
                 open,
                 cancel,
-                remember_speed,
+                library,
             } => {
-                self.set_speed_owner(remember_speed.then_some(item_id));
+                self.save_position();
+                self.set_library_item(library.then_some(item_id));
                 self.load_with(item_id, start_ms, open, cancel);
             }
             Command::Opened { token, result } => self.opened(token, result),
@@ -424,9 +454,13 @@ impl Control {
             // While an item opens, the controls are for it, not for the paused one before.
             Command::Play if self.pending.is_some() => self.with_pending(|p| p.play = true),
             Command::Pause if self.pending.is_some() => self.with_pending(|p| p.play = false),
-            Command::SeekTo(ms) if self.pending.is_some() => self.with_pending(|p| p.start_ms = ms),
+            Command::SeekTo(ms) if self.pending.is_some() => self.with_pending(|p| {
+                p.start_ms = ms;
+                p.start_set = true;
+            }),
             Command::Skip(direction) if self.pending.is_some() => self.with_pending(|p| {
                 p.start_ms = p.start_ms.saturating_add_signed(skip_step(direction));
+                p.start_set = true;
             }),
             Command::Play => {
                 if let Some(e) = self.engine(None) {
@@ -442,17 +476,30 @@ impl Control {
                 self.speed = clamp_speed(speed);
                 self.with_engine(|e| e.set_speed(speed));
                 self.with_pending(|p| p.speed_set = true);
-                if let Some(item) = self.speed_owner {
-                    (self.on_speed)(item, self.speed);
+                if let Some(item) = self.library_item {
+                    (self.report)(Report::Speed {
+                        item,
+                        speed: self.speed,
+                    });
                 }
             }
         }
     }
 
-    fn set_speed_owner(&mut self, owner: Option<u64>) {
-        self.speed_owner = owner;
+    /// Reports where the library item stands, if it's the one heard.
+    fn save_position(&mut self) {
+        if let (Some(item), Some(p)) = (self.library_item, self.heard)
+            && p.source == item
+        {
+            self.last_saved = Instant::now();
+            (self.report)(Report::Position { item, ms: p.ms });
+        }
+    }
+
+    fn set_library_item(&mut self, owner: Option<u64>) {
+        self.library_item = owner;
         *self
-            .shared_owner
+            .shared_item
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = owner;
     }
@@ -502,6 +549,7 @@ impl Control {
             start_ms,
             play,
             speed_set: false,
+            start_set: false,
             cancel,
         });
         let commands = self.commands.clone();
@@ -531,14 +579,19 @@ impl Control {
                 self.muted = None;
                 notify(|| self.events.playback_error(Some(p.item_id), message));
             }
-            Ok(Opened { decoder, speed }) => {
+            Ok(Opened {
+                decoder,
+                speed,
+                start_ms,
+            }) => {
+                let start = start_ms.filter(|_| !p.start_set).unwrap_or(p.start_ms);
                 self.current_cancel = Some((p.item_id, p.cancel));
                 if let Some(speed) = speed.filter(|_| !p.speed_set) {
                     // Before the load, so its first sample already plays at it.
                     self.speed = clamp_speed(speed);
                     self.with_engine(|e| e.set_speed(speed));
                 }
-                self.load_decoder(p.item_id, decoder, p.start_ms);
+                self.load_decoder(p.item_id, decoder, start);
                 if p.play
                     && let Some(e) = self.engine(Some(p.item_id))
                 {
@@ -623,10 +676,23 @@ impl Control {
                         notify(|| self.events.playback_error(Some(id), error));
                     }
                 }
-                EngineEvent::Ended(_) => {}
+                // Finished: it starts over next time (the played rule decides more, 03).
+                EngineEvent::Ended(id) => {
+                    if self.library_item == Some(id) {
+                        self.last_saved = Instant::now();
+                        (self.report)(Report::Position { item: id, ms: 0 });
+                    }
+                }
             }
         }
+        if let Some(p) = status.position {
+            self.heard = Some(p);
+        }
+        let playing = status.state == State::Playing;
         let state = self.to_state(status, session);
+        if playing && self.last_saved.elapsed() >= SAVE_EVERY {
+            self.save_position();
+        }
         let active = matches!(
             state.state,
             PlaybackState::Playing | PlaybackState::Buffering

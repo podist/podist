@@ -353,7 +353,8 @@ fun PodcastScreen(
             error = Notice.Failed(e.failure(), e.message.orEmpty())
         }
     }
-    LaunchedEffect(podcast.id, model.downloadsChanged, settings?.effectiveOrder) {
+    // Also when playback pauses or stops: the "resume" positions change then.
+    LaunchedEffect(podcast.id, model.downloadsChanged, settings?.effectiveOrder, player?.state) {
         try {
             episodes = core.episodes(podcast.id)
         } catch (e: AppException) {
@@ -378,6 +379,13 @@ fun PodcastScreen(
                     style = style,
                     modifier = Modifier.clickable { play(e) },
                 )
+                val current = player?.itemId == e.id.toULong()
+                if (!current && e.positionMs > 0uL) {
+                    BasicText(
+                        stringResource(R.string.episode_resume, formatPosition(e.positionMs)),
+                        style = dim,
+                    )
+                }
                 player?.takeIf { it.itemId == e.id.toULong() }?.let { p ->
                     val at = formatPosition(p.positionMs)
                     val text =

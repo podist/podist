@@ -83,7 +83,9 @@ tasks below.
 - [x] Interim player view (D49, ahead of M7 for device testing): mini player under every
       screen, now playing with seek bar, back/forward, play/pause and speed
 - [ ] Browse tree backed by `browse_children`
-- [ ] Position persisted; resume after `am kill`; playback resumption after reboot
+- [x] Position persisted; resume after `am kill`; playback resumption after reboot (emulator:
+      position kept across a kill, tapping resumes, a media key with the app gone resumes the
+      last episode; reboot is checked on a device, 08 B)
 - [ ] Auto Backup rules + WAL checkpoint on background
 Accept: subscribe to 3 real feeds; finish an episode; next plays in the configured order,
 starting at its skip point. `am kill` and reboot resume the last episode; backup restore

@@ -6,6 +6,7 @@ package io.github.podist.app.playback
 import android.net.Uri
 import android.os.Bundle
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -20,7 +21,14 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import io.github.podist.app.core.AppException
 import io.github.podist.app.core.nextSpeedPreset
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.io.File
 
 private const val ROOT_ID = "root"
@@ -35,6 +43,9 @@ private val SPEED = SessionCommand("io.github.podist.app.SPEED", Bundle.EMPTY)
  */
 class PlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
+
+    /** For the session callback's suspending calls; ends with the service. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
         super.onCreate()
@@ -87,12 +98,53 @@ class PlaybackService : MediaLibraryService() {
             release()
         }
         session = null
+        scope.cancel()
         super.onDestroy()
     }
 
     private class Callback(
         private val service: PlaybackService,
     ) : MediaLibrarySession.Callback {
+        /**
+         * Playback resumption (05): a media button or the system's resume control after the
+         * app was gone (reboot, killed) plays the episode played last, from where it stopped.
+         */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            val podist = service.application as PodistCore
+            if (!podist.ready) return Futures.immediateFailedFuture(UnsupportedOperationException())
+            service.scope.launch {
+                val last =
+                    try {
+                        podist.core.lastPlayed()
+                    } catch (e: AppException) {
+                        null
+                    }
+                if (last == null) {
+                    result.setException(UnsupportedOperationException("nothing played yet"))
+                    return@launch
+                }
+                val item =
+                    MediaItem
+                        .Builder()
+                        .setMediaId(EPISODE_PREFIX + last.episode)
+                        .setMediaMetadata(
+                            MediaMetadata
+                                .Builder()
+                                .setTitle(last.title)
+                                .setArtist(last.podcastTitle)
+                                .build(),
+                        ).build()
+                // No start position: Rust resumes where listening stopped.
+                result.set(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, C.TIME_UNSET))
+            }
+            return result
+        }
+
         override fun onConnect(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
