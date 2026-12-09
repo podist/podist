@@ -12,9 +12,12 @@ class PodistApplication : Application() {
     lateinit var core: App
         private set
 
+    /** Rust's callbacks: player state and errors, as flows. */
+    val events = PlayerEvents()
+
     override fun onCreate() {
         super.onCreate()
         NativeInit.init(this)
-        core = App(AppConfig(userAgent = "podist/${version()} (+https://github.com/podist/podist)"))
+        core = App(AppConfig(userAgent = "podist/${version()} (+https://github.com/podist/podist)"), events)
     }
 }

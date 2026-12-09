@@ -46,6 +46,8 @@ struct Shared {
     /// Ring frame where the latest completed flush started discarding.
     discarded_from: AtomicU64,
     rendered: AtomicU64,
+    /// Ring frames that have left the ring, played or discarded (the renderer's own count).
+    consumed: AtomicU64,
     underruns: AtomicU64,
     starved: AtomicBool,
 }
@@ -207,6 +209,12 @@ impl Transport {
         self.shared.playing.load(Ordering::Acquire)
     }
 
+    /// Ring frames that have left the ring, played or discarded.
+    #[must_use]
+    pub fn consumed_frames(&self) -> u64 {
+        self.shared.consumed.load(Ordering::Acquire)
+    }
+
     /// Device frames rendered, silence included.
     #[must_use]
     pub fn rendered_frames(&self) -> u64 {
@@ -287,6 +295,7 @@ impl Renderer {
             .discarded_from
             .store(self.consumed, Ordering::Release);
         self.consumed += frames;
+        self.shared.consumed.store(self.consumed, Ordering::Release);
         self.armed = false;
         self.shared.flush_done.store(requested, Ordering::Release);
     }
@@ -340,6 +349,7 @@ impl RenderFn for Renderer {
                 }
                 chunk.commit(done * ch);
                 self.consumed += done as u64;
+                self.shared.consumed.store(self.consumed, Ordering::Release);
             }
         }
         out[done * ch..].fill(0.0);
@@ -567,6 +577,11 @@ mod tests {
         render(&mut renderer, 20); // 10 frames of fade (ring 20..30), then the discard
         assert!(feeder.flush_done(seq));
         assert_eq!(feeder.discarded_from(), 30, "first frame not heard");
+        assert_eq!(
+            transport.consumed_frames(),
+            60,
+            "played and discarded frames left the ring"
+        );
         assert_eq!(feeder.buffered_frames(), 10, "the 10 later frames survive");
     }
 

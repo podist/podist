@@ -111,8 +111,15 @@ pub trait AppEvents: Send + Sync {
   runtime and only awaits the handle: UniFFI polls a future on whatever thread Kotlin awaits
   from (often the UI thread), and TLS verification calls back into Java networking, which
   Android forbids on the main thread.
-- The sketch above is the target; `AppConfig` fields and `AppEvents` are added when a feature
-  first needs them.
+- The sketch above is the target; `AppConfig` fields and `AppEvents` methods are added when a
+  feature first needs them. M2 has: `App::new(config, events)`, `play_file(path, item_id,
+  start_ms)` (local files until the library lands in M3), `play`, `pause`, `seek_to`,
+  `skip_input` (fixed −15/+30 s until M8), `set_speed`, `audio_session_id`, `player_state`;
+  `AppEvents::player_state` and `playback_error`.
+- The engine is created on first playback (so `App` works without an audio device). A ticker
+  on core's runtime calls `Engine::update` at 4 Hz while playing and 1 Hz otherwise (it does
+  the stream housekeeping) and sends `player_state`: every tick while playing, on change
+  otherwise.
 - Callbacks arrive on Rust threads. Kotlin hops to the main looper before touching Media3 or UI.
 - `AppConfig`: `data_dir`, `cache_dir`, `downloads_dir`, user agent, Podcast Index read-only key.
 
@@ -124,7 +131,7 @@ from `App` queries after `library_changed`. One process; `App` is created in
 
 ## Errors
 `thiserror` enums in core, mapped to one `AppError` (UniFFI error) with a user-safe message
-and a `kind` (Network, NotAFeed, Unsupported, Storage, Internal). It is a flat error
+and a `kind` (Network, NotAFeed, Unsupported, Storage, Audio, Internal). It is a flat error
 (`#[uniffi(flat_error)]`): Kotlin gets `AppException.<Kind>` whose `message` is the Rust
 `Display` text. Network messages include the full cause chain. Kinds are added as used.
 

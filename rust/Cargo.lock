@@ -1419,6 +1419,9 @@ dependencies = [
 name = "podist-ffi"
 version = "0.1.0"
 dependencies = [
+ "audio-aaudio",
+ "audio-cpal",
+ "audio-engine",
  "jni",
  "podist-core",
  "rustls-platform-verifier",

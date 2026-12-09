@@ -103,6 +103,15 @@ enum Command {
     Shutdown,
 }
 
+/// A position reported in place of the audible one; see `Engine::hint`.
+#[derive(Debug, Clone, Copy)]
+struct Hint {
+    position: Position,
+    /// The audible frame when the hint was set (`None`: a new timeline); cleared once a
+    /// later frame plays.
+    heard_at: Option<u64>,
+}
+
 /// What the decode thread publishes for the handle.
 #[derive(Debug)]
 struct Published {
@@ -143,9 +152,9 @@ pub struct Engine {
     stopped: bool,
     /// Since when nothing has been playing (paused, ended, idle): the idle-stop timer.
     idle_since: Option<Instant>,
-    /// Where playback stood when the stream was last rebuilt; reported until the new ring has
-    /// played something (e.g. while paused after a route change). Cleared by load and seek.
-    resume_hint: Option<Position>,
+    /// A position to report until audio past it is heard: after a seek (the target, while
+    /// paused or refilling) or a stream restart (where playback stood). See [`Hint`].
+    hint: Option<Hint>,
     /// Underruns counted by earlier streams' rings.
     underruns_before: u64,
     /// The latest loaded item hasn't been heard yet: a seek targets it, not what was heard.
@@ -242,7 +251,7 @@ impl Engine {
             events: Vec::new(),
             stopped,
             idle_since: Some(Instant::now()),
-            resume_hint: None,
+            hint: None,
             underruns_before: 0,
             load_unheard: false,
             last_loaded: None,
@@ -259,7 +268,7 @@ impl Engine {
     /// [`Engine::play`] to start).
     pub fn load(&mut self, item: Item) {
         self.wake();
-        self.resume_hint = None;
+        self.hint = None;
         self.load_unheard = true;
         self.last_loaded = Some(item.id);
         self.load_gen += 1;
@@ -289,7 +298,12 @@ impl Engine {
         let heard = self.update().position.map(|p| p.source);
         // Right after a load, nothing of the new item has been heard: seek in it.
         let id = if self.load_unheard { None } else { heard };
-        self.resume_hint = None;
+        if let Some(source) = id.or(self.last_loaded) {
+            self.hint = Some(Hint {
+                position: Position { source, ms },
+                heard_at: self.last_audible,
+            });
+        }
         self.send(Command::Seek { id, ms });
     }
 
@@ -312,9 +326,9 @@ impl Engine {
     /// The audible position, without collecting events.
     fn position_now(&mut self) -> Option<Position> {
         let audible = self.timeline.audible_ring_frame(self.presented());
-        audible
-            .and_then(|f| lock(&self.published).clock.position(f))
-            .or(self.resume_hint)
+        self.hint
+            .map(|h| h.position)
+            .or_else(|| audible.and_then(|f| lock(&self.published).clock.position(f)))
     }
 
     /// Device frames heard on the current stream (same count as the current renderer's).
@@ -363,7 +377,11 @@ impl Engine {
             self.timeline = timeline;
             self.info = info;
             self.last_audible = None;
-            self.resume_hint = hint;
+            // A new timeline: the hint stands until the new ring plays anything.
+            self.hint = hint.map(|position| Hint {
+                position,
+                heard_at: None,
+            });
             match self.sink.start(Box::new(renderer)) {
                 Ok(()) => {
                     self.stopped = false;
@@ -400,23 +418,31 @@ impl Engine {
         let presented = self.presented();
         let audible = self.timeline.audible_ring_frame(presented);
         let mut published = lock(&self.published);
-        let position = match audible.and_then(|f| published.clock.position(f)) {
-            Some(pos) => {
-                self.resume_hint = None;
-                Some(pos)
-            }
-            None => self.resume_hint,
+        // A hint stands until a frame newer than the one heard when it was set plays.
+        if let (Some(hint), Some(a)) = (self.hint, audible)
+            && hint.heard_at.is_none_or(|h| a > h)
+        {
+            self.hint = None;
+        }
+        let position = match self.hint {
+            Some(hint) => Some(hint.position),
+            None => audible.and_then(|f| published.clock.position(f)),
         };
 
         // Everything that became audible since the last update, in time order: items starting
         // (a segment of a new source), ending (their last frame heard) and failing (all their
         // audio heard). Several can happen between two updates.
         let mut timed: Vec<(u64, EngineEvent)> = Vec::new();
-        // A failure is due once everything before it has been heard.
-        let first_unheard = audible.map_or(0, |a| a + 1);
+        // A frame is reached once every frame before it has been heard, or, when the ring has
+        // run dry, once they have all left the ring (some may have been discarded unheard,
+        // e.g. by a seek past the end; this can be up to one device latency early).
+        let consumed = self.transport.consumed_frames();
+        let drained = self.transport.is_starved();
+        let reached =
+            move |f: u64| audible.map_or(f == 0, |a| a + 1 >= f) || (drained && consumed >= f);
         let failures = std::mem::take(&mut published.failures);
         for (frame, id, error) in failures {
-            if frame <= first_unheard {
+            if reached(frame) {
                 timed.push((frame, EngineEvent::Failed { id, error }));
             } else {
                 published.failures.push((frame, id, error));
@@ -436,7 +462,7 @@ impl Engine {
                 }
             }
             while let Some(&(id, end)) = published.ends.front() {
-                if audible + 1 < end {
+                if !reached(end) {
                     break;
                 }
                 published.ends.pop_front();

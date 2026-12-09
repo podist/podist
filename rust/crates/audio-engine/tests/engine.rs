@@ -770,3 +770,40 @@ fn a_seek_right_after_a_load_moves_the_new_item() {
     assert_eq!(p.source, 2);
     assert!((570..=640).contains(&p.ms), "{p:?}");
 }
+
+/// A seek while paused shows the target at once, not the last position heard.
+#[test]
+fn a_seek_while_paused_reports_the_target() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render(&slot, 200);
+    e.pause();
+    render(&slot, 30);
+    e.update();
+    e.seek(700);
+    assert_eq!(e.update().position.map(|p| p.ms), Some(700));
+    settle();
+    e.play();
+    render_realtime(&slot, 100);
+    let ms = e.update().position.unwrap().ms;
+    assert!((770..=830).contains(&ms), "then plays on from there: {ms}");
+}
+
+/// A seek past the end ends the item, though its tail was never heard.
+#[test]
+fn a_seek_past_the_end_ends_the_item() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_44k_stereo.flac"));
+    settle();
+    e.play();
+    render_realtime(&slot, 100);
+    e.seek(60_000);
+    let start = Instant::now();
+    while e.update().state != State::Ended {
+        render(&slot, 10);
+        assert!(start.elapsed() < Duration::from_secs(5), "never ended");
+    }
+    assert!(e.take_events().contains(&EngineEvent::Ended(1)));
+}
