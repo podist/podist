@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+@file:OptIn(UnstableApi::class)
+
+package io.github.podist.app.playback
+
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import java.io.File
+
+private const val ROOT_ID = "root"
+
+/**
+ * Background playback (05): a Media3 library service around [RustPlayer]. Media3 runs the
+ * notification and the foreground state from the player's state. A library service from
+ * the start, so Android Auto can connect; the browse tree comes in M3.
+ */
+class PlaybackService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val podist = application as PodistCore
+        val player = SkipInputs(RustPlayer(this, podist.core, podist.events))
+        session =
+            MediaLibrarySession
+                .Builder(this, player, Callback(this))
+                .setMediaButtonPreferences(buttons())
+                .build()
+    }
+
+    /**
+     * Notification slots (05, R13): back and forward beside play/pause, never previous/next
+     * episode. They send seek back/forward, which [SkipInputs] turns into skip presses.
+     */
+    private fun buttons(): ImmutableList<CommandButton> =
+        ImmutableList.of(
+            CommandButton
+                .Builder(CommandButton.ICON_SKIP_BACK_15)
+                .setDisplayName(getString(R.string.notification_skip_back))
+                .setPlayerCommand(Player.COMMAND_SEEK_BACK)
+                .setSlots(CommandButton.SLOT_BACK)
+                .build(),
+            CommandButton
+                .Builder(CommandButton.ICON_SKIP_FORWARD_30)
+                .setDisplayName(getString(R.string.notification_skip_forward))
+                .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
+                .setSlots(CommandButton.SLOT_FORWARD)
+                .build(),
+        )
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
+
+    override fun onDestroy() {
+        session?.run {
+            player.release()
+            release()
+        }
+        session = null
+        super.onDestroy()
+    }
+
+    private class Callback(
+        private val service: PlaybackService,
+    ) : MediaLibrarySession.Callback {
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val root =
+                MediaItem
+                    .Builder()
+                    .setMediaId(ROOT_ID)
+                    .setMediaMetadata(
+                        MediaMetadata
+                            .Builder()
+                            .setIsBrowsable(true)
+                            .setIsPlayable(false)
+                            .build(),
+                    ).build()
+            return Futures.immediateFuture(LibraryResult.ofItem(root, params))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
+
+        /**
+         * Media3 strips a controller's item URIs. Until the library resolves ids (M3), the
+         * debug player sends a file URI in the request metadata; only files in the app's
+         * external files dir are accepted, so another app can't make us open other paths.
+         */
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+        ): ListenableFuture<List<MediaItem>> =
+            Futures.immediateFuture(
+                mediaItems.map { item ->
+                    val uri = item.requestMetadata.mediaUri?.takeIf(::allowed)
+                    item.buildUpon().setUri(uri).build()
+                },
+            )
+
+        private fun allowed(uri: Uri): Boolean {
+            val dir = service.getExternalFilesDir(null) ?: return false
+            val path = uri.path ?: return false
+            return uri.scheme == "file" && File(path).canonicalFile.parentFile == dir.canonicalFile
+        }
+    }
+}

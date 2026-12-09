@@ -44,6 +44,7 @@ android {
 
 dependencies {
     implementation(project(":bindings"))
+    implementation(project(":playback"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.foundation)
     implementation(libs.activity.compose)

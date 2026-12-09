@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use audio_engine::decode::{Decoder, SymphoniaDecoder};
 use audio_engine::engine::{Engine, EngineConfig, EngineEvent, State, Status};
-use audio_engine::pipeline::Item;
+use audio_engine::pipeline::{Item, clamp_speed};
 use audio_engine::sink::Sink;
 
 /// Fixed skip steps until smart skip (M8, 10): back 15 s, forward 30 s.
@@ -62,6 +62,9 @@ pub struct PlayerState {
     /// The AAudio session, for the system EQ broadcast (R3, 05); `None` before the first
     /// playback and on the host.
     pub audio_session_id: Option<i32>,
+    /// The number of the last control call handled (each returns its number): this state
+    /// already reflects it. `RustPlayer` holds Media3's expected state until then.
+    pub last_command: u64,
 }
 
 impl PlayerState {
@@ -72,6 +75,7 @@ impl PlayerState {
         duration_ms: None,
         speed: 1.0,
         audio_session_id: None,
+        last_command: 0,
     };
 }
 
@@ -97,7 +101,7 @@ pub trait AppEvents: Send + Sync {
 pub type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send>;
 
 enum Command {
-    PlayFile {
+    LoadFile {
         path: String,
         item_id: u64,
         start_ms: u64,
@@ -111,7 +115,8 @@ enum Command {
 
 /// The handle `App` holds. Dropping it stops the control thread without waiting for it.
 pub struct Player {
-    commands: Sender<Command>,
+    /// The queue and the last number given out, under one lock so numbers follow queue order.
+    commands: Mutex<(u64, Sender<(u64, Command)>)>,
     state: Arc<Mutex<PlayerState>>,
 }
 
@@ -131,48 +136,58 @@ impl Player {
             events,
             state: Arc::clone(&state),
             last_sent: None,
+            last_command: 0,
+            speed: 1.0,
         };
         thread::Builder::new()
             .name("podist-player".into())
             .spawn(move || control.run(&rx))?;
-        Ok(Self { commands, state })
+        Ok(Self {
+            commands: Mutex::new((0, commands)),
+            state,
+        })
     }
 
-    fn send(&self, command: Command) {
+    /// Queues `command` and returns its number (see `PlayerState::last_command`).
+    fn send(&self, command: Command) -> u64 {
+        let mut guard = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+        let (last, commands) = &mut *guard;
+        *last += 1;
         // The thread only exits once this handle is gone.
-        let _ = self.commands.send(command);
+        let _ = commands.send((*last, command));
+        *last
     }
 
-    /// Opens `path` and plays it from `start_ms`, replacing whatever was playing. Errors
-    /// arrive through `AppEvents::playback_error`.
-    pub fn play_file(&self, path: String, item_id: u64, start_ms: u64) {
-        self.send(Command::PlayFile {
+    /// Opens `path` and loads it at `start_ms`, replacing whatever was loaded; playback
+    /// state is unchanged. Errors arrive through `AppEvents::playback_error`.
+    pub fn load_file(&self, path: String, item_id: u64, start_ms: u64) -> u64 {
+        self.send(Command::LoadFile {
             path,
             item_id,
             start_ms,
-        });
+        })
     }
 
-    pub fn play(&self) {
-        self.send(Command::Play);
+    pub fn play(&self) -> u64 {
+        self.send(Command::Play)
     }
 
-    pub fn pause(&self) {
-        self.send(Command::Pause);
+    pub fn pause(&self) -> u64 {
+        self.send(Command::Pause)
     }
 
-    pub fn seek_to(&self, ms: u64) {
-        self.send(Command::SeekTo(ms));
+    pub fn seek_to(&self, ms: u64) -> u64 {
+        self.send(Command::SeekTo(ms))
     }
 
     /// One press of back/forward from any source (app, notification, headset, car: 05).
     /// Fixed steps for now; tap counting and smart skip come in M8 (D22).
-    pub fn skip_input(&self, direction: SkipDirection) {
-        self.send(Command::Skip(direction));
+    pub fn skip_input(&self, direction: SkipDirection) -> u64 {
+        self.send(Command::Skip(direction))
     }
 
-    pub fn set_speed(&self, speed: f32) {
-        self.send(Command::SetSpeed(speed));
+    pub fn set_speed(&self, speed: f32) -> u64 {
+        self.send(Command::SetSpeed(speed))
     }
 
     /// The last published state.
@@ -207,16 +222,20 @@ struct Control {
     events: Arc<dyn AppEvents>,
     state: Arc<Mutex<PlayerState>>,
     last_sent: Option<PlayerState>,
+    last_command: u64,
+    /// The speed asked for, kept for an engine created later.
+    speed: f32,
 }
 
 impl Control {
-    fn run(mut self, rx: &Receiver<Command>) {
+    fn run(mut self, rx: &Receiver<(u64, Command)>) {
         let mut next_tick = Instant::now();
         loop {
             let wait = next_tick.saturating_duration_since(Instant::now());
             match rx.recv_timeout(wait) {
-                Ok(command) => {
+                Ok((number, command)) => {
                     self.handle(command);
+                    self.last_command = number;
                     // Every call gets an answer at once (e.g. Playing right after play), and
                     // the tick rate follows the new state.
                     let active = self.publish(true);
@@ -236,7 +255,10 @@ impl Control {
     fn engine(&mut self, item_id: Option<u64>) -> Option<&mut Engine> {
         if self.engine.is_none() {
             match Engine::new((self.make_sink)(), EngineConfig::default()) {
-                Ok(engine) => self.engine = Some(engine),
+                Ok(mut engine) => {
+                    engine.set_speed(self.speed);
+                    self.engine = Some(engine);
+                }
                 Err(e) => {
                     notify(|| {
                         self.events
@@ -251,18 +273,18 @@ impl Control {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::PlayFile {
+            Command::LoadFile {
                 path,
                 item_id,
                 start_ms,
-            } => self.play_file(&path, item_id, start_ms),
+            } => self.load_file(&path, item_id, start_ms),
             Command::Play => {
                 if let Some(e) = self.engine(None) {
                     e.play();
                 }
             }
             // The rest act only on an engine that exists: before the first playback there
-            // is nothing to pause, seek or skip.
+            // is nothing to pause, seek or skip (a speed is kept for later).
             Command::Pause => self.with_engine(Engine::pause),
             Command::SeekTo(ms) => self.with_engine(|e| e.seek(ms)),
             Command::Skip(direction) => self.with_engine(|e| {
@@ -271,7 +293,10 @@ impl Control {
                     SkipDirection::Forward => FORWARD_MS,
                 });
             }),
-            Command::SetSpeed(speed) => self.with_engine(|e| e.set_speed(speed)),
+            Command::SetSpeed(speed) => {
+                self.speed = clamp_speed(speed);
+                self.with_engine(|e| e.set_speed(speed));
+            }
         }
     }
 
@@ -281,7 +306,7 @@ impl Control {
         }
     }
 
-    fn play_file(&mut self, path: &str, item_id: u64, start_ms: u64) {
+    fn load_file(&mut self, path: &str, item_id: u64, start_ms: u64) {
         let decoder = match File::open(path) {
             Err(e) => Err(format!("{path}: {e}")),
             Ok(file) => SymphoniaDecoder::open(Box::new(file)).map_err(|e| e.to_string()),
@@ -299,7 +324,6 @@ impl Control {
                 decoder,
                 start_ms,
             });
-            e.play();
         }
     }
 
@@ -312,6 +336,7 @@ impl Control {
             duration_ms: item_id.and_then(|id| self.durations.get(&id).copied()),
             speed: status.speed,
             audio_session_id: session,
+            last_command: self.last_command,
         }
     }
 
@@ -321,6 +346,16 @@ impl Control {
     /// buffering), so ticks can slow down when it isn't.
     fn publish(&mut self, force: bool) -> bool {
         let Some(e) = self.engine.as_mut() else {
+            // No engine yet: nothing to report but the speed and which commands are done.
+            let state = PlayerState {
+                speed: self.speed,
+                last_command: self.last_command,
+                ..PlayerState::IDLE
+            };
+            *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state.clone();
+            if force {
+                notify(|| self.events.player_state(state));
+            }
             return false;
         };
         let status = e.update();

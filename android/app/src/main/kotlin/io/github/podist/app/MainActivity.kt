@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.version
+import io.github.podist.app.playback.PlayerEvents
 
 /** M0 check URL: the search API host the app will use (03). */
 private const val HTTPS_CHECK_URL = "https://api.podcastindex.org/"
@@ -83,6 +84,6 @@ private fun SkeletonScreen(
                 is HttpsCheck.Failed -> stringResource(R.string.https_check_failed, c.message)
             }
         BasicText(line, style = style)
-        DebugPlayer(core, events, style)
+        DebugPlayer(events, style)
     }
 }

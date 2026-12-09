@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-package io.github.podist.app
+package io.github.podist.app.playback
 
 import io.github.podist.app.core.AppEvents
 import io.github.podist.app.core.PlayerState
