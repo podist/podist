@@ -191,8 +191,20 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   and start.
 - The decode thread drops the old ring's clock, ends and failures when it reconfigures, and
   `update` collects due events before any restart, so no event is lost or misplaced.
-- While the new ring has played nothing yet (e.g. paused after a route change), `update`
-  reports the position from before the restart (cleared by load and seek).
+- Position hint: after a seek, `update` reports the target at once (also while paused),
+  then where the decode thread says it landed (a seek past the end lands at the end), until
+  audio from the landing point plays; a seek that did nothing drops it. After a restart, the
+  position from before it until the new ring plays. Cleared by load.
+- `skip_by(delta)` skips from the current position; right after a load, from the new item's
+  start (what was heard before belongs to the previous item).
+- An item's end (or failure) is reached once every frame before it has been heard. Frames a
+  flush discarded are never heard, so an end among them (a seek past the end discards the
+  tail) is reached once the audio before the flush has been; consecutive flushes with
+  nothing heard between them count as one discarded stretch. This holds with nothing heard
+  yet on the stream (a start past the end). `Ended` waits for the decode thread to have
+  handled the last load and seek.
+- A load of the item already playing (same id) is a new start: the decode thread records
+  where the load's audio begins, and `Started` fires when it is heard.
 - `update` must be called in every state, paused and ended included (it does the
   housekeeping); `Status.underruns` totals across restarts.
 - Up to the device latency of audio may replay or be skipped around a restart (frames handed

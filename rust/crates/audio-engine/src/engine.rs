@@ -91,6 +91,8 @@ enum Command {
     Seek {
         id: Option<SourceId>,
         ms: u64,
+        /// Matches `Published::seek` to this seek.
+        generation: u64,
     },
     /// Applied from the first unheard frame (where the flush starts discarding).
     SetSpeed(f32),
@@ -101,6 +103,31 @@ enum Command {
         channels: u16,
     },
     Shutdown,
+}
+
+/// A position reported in place of the audible one; see `Engine::hint`.
+#[derive(Debug, Clone, Copy)]
+struct Hint {
+    position: Position,
+    until: HintUntil,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HintUntil {
+    /// A new timeline (stream restart): until it plays anything.
+    Audible,
+    /// A seek: until audio from where it landed plays (see `Published::seek`).
+    Seek(u64),
+}
+
+/// Where a seek landed, as the decode thread saw it.
+#[derive(Debug, Clone, Copy)]
+struct Landing {
+    generation: u64,
+    /// First ring frame of the audio from the landing point.
+    ring_frame: u64,
+    /// `None`: the seek did nothing (failed, or its item was gone).
+    position: Option<Position>,
 }
 
 /// What the decode thread publishes for the handle.
@@ -116,6 +143,13 @@ struct Published {
     /// Generation of the last load the decode thread has processed. Until it matches the
     /// handle's, `active` describes what was playing before.
     load_gen: u64,
+    /// The latest seek the decode thread carried out.
+    seek: Option<Landing>,
+    /// The latest load: its generation and the ring frame where its audio starts.
+    load_start: Option<(u64, u64)>,
+    /// The ring frames the last flush discarded: from the first unheard one to the end of
+    /// what had been written.
+    discarded: Option<(u64, u64)>,
 }
 
 fn lock(p: &Mutex<Published>) -> std::sync::MutexGuard<'_, Published> {
@@ -143,14 +177,16 @@ pub struct Engine {
     stopped: bool,
     /// Since when nothing has been playing (paused, ended, idle): the idle-stop timer.
     idle_since: Option<Instant>,
-    /// Where playback stood when the stream was last rebuilt; reported until the new ring has
-    /// played something (e.g. while paused after a route change). Cleared by load and seek.
-    resume_hint: Option<Position>,
+    /// A position to report until audio past it is heard: after a seek (the target, while
+    /// paused or refilling) or a stream restart (where playback stood). See [`Hint`].
+    hint: Option<Hint>,
     /// Underruns counted by earlier streams' rings.
     underruns_before: u64,
     /// The latest loaded item hasn't been heard yet: a seek targets it, not what was heard.
     load_unheard: bool,
     last_loaded: Option<SourceId>,
+    last_loaded_start: u64,
+    seek_gen: u64,
 }
 
 impl std::fmt::Debug for Engine {
@@ -209,6 +245,9 @@ impl Engine {
             failures: Vec::new(),
             active: false,
             load_gen: 0,
+            seek: None,
+            load_start: None,
+            discarded: None,
         }));
         let (commands, rx) = mpsc::sync_channel(16);
         // A route change between open and start: start stopped; the first play/load restarts
@@ -242,10 +281,12 @@ impl Engine {
             events: Vec::new(),
             stopped,
             idle_since: Some(Instant::now()),
-            resume_hint: None,
+            hint: None,
             underruns_before: 0,
             load_unheard: false,
             last_loaded: None,
+            last_loaded_start: 0,
+            seek_gen: 0,
         })
     }
 
@@ -259,9 +300,10 @@ impl Engine {
     /// [`Engine::play`] to start).
     pub fn load(&mut self, item: Item) {
         self.wake();
-        self.resume_hint = None;
+        self.hint = None;
         self.load_unheard = true;
         self.last_loaded = Some(item.id);
+        self.last_loaded_start = item.start_ms;
         self.load_gen += 1;
         self.send(Command::Load(item, self.load_gen));
     }
@@ -289,8 +331,32 @@ impl Engine {
         let heard = self.update().position.map(|p| p.source);
         // Right after a load, nothing of the new item has been heard: seek in it.
         let id = if self.load_unheard { None } else { heard };
-        self.resume_hint = None;
-        self.send(Command::Seek { id, ms });
+        self.seek_gen += 1;
+        if let Some(source) = id.or(self.last_loaded) {
+            self.hint = Some(Hint {
+                position: Position { source, ms },
+                until: HintUntil::Seek(self.seek_gen),
+            });
+        }
+        self.send(Command::Seek {
+            id,
+            ms,
+            generation: self.seek_gen,
+        });
+    }
+
+    /// Skips `delta_ms` from where playback is (back if negative). Right after a load, from
+    /// the new item's start, not from what was heard before it.
+    pub fn skip_by(&mut self, delta_ms: i64) {
+        let base = if self.load_unheard {
+            // A seek since the load counts (repeated presses add up).
+            Some(self.hint.map_or(self.last_loaded_start, |h| h.position.ms))
+        } else {
+            self.update().position.map(|p| p.ms)
+        };
+        if let Some(ms) = base {
+            self.seek(ms.saturating_add_signed(delta_ms));
+        }
     }
 
     /// Changes speed (0.5–3.0x, pitch preserved). Takes effect at once: buffered audio is
@@ -312,9 +378,9 @@ impl Engine {
     /// The audible position, without collecting events.
     fn position_now(&mut self) -> Option<Position> {
         let audible = self.timeline.audible_ring_frame(self.presented());
-        audible
-            .and_then(|f| lock(&self.published).clock.position(f))
-            .or(self.resume_hint)
+        self.hint
+            .map(|h| h.position)
+            .or_else(|| audible.and_then(|f| lock(&self.published).clock.position(f)))
     }
 
     /// Device frames heard on the current stream (same count as the current renderer's).
@@ -363,7 +429,11 @@ impl Engine {
             self.timeline = timeline;
             self.info = info;
             self.last_audible = None;
-            self.resume_hint = hint;
+            // A new timeline: the hint stands until the new ring plays anything.
+            self.hint = hint.map(|position| Hint {
+                position,
+                until: HintUntil::Audible,
+            });
             match self.sink.start(Box::new(renderer)) {
                 Ok(()) => {
                     self.stopped = false;
@@ -400,23 +470,30 @@ impl Engine {
         let presented = self.presented();
         let audible = self.timeline.audible_ring_frame(presented);
         let mut published = lock(&self.published);
-        let position = match audible.and_then(|f| published.clock.position(f)) {
-            Some(pos) => {
-                self.resume_hint = None;
-                Some(pos)
-            }
-            None => self.resume_hint,
+        self.hint = next_hint(self.hint, audible, published.seek);
+        let position = match self.hint {
+            Some(hint) => Some(hint.position),
+            None => audible.and_then(|f| published.clock.position(f)),
         };
 
         // Everything that became audible since the last update, in time order: items starting
         // (a segment of a new source), ending (their last frame heard) and failing (all their
         // audio heard). Several can happen between two updates.
         let mut timed: Vec<(u64, EngineEvent)> = Vec::new();
-        // A failure is due once everything before it has been heard.
-        let first_unheard = audible.map_or(0, |a| a + 1);
+        // A frame is reached once every frame before it has been heard. The frames the last
+        // flush discarded are never heard: a frame among them (e.g. the end after a seek past
+        // the end) is reached once the audio before the flush has been.
+        let discarded = published.discarded;
+        let reached = move |f: u64| {
+            let f = match discarded {
+                Some((from, upto)) if (from..=upto).contains(&f) => from,
+                _ => f,
+            };
+            audible.map_or(f == 0, |a| a + 1 >= f)
+        };
         let failures = std::mem::take(&mut published.failures);
         for (frame, id, error) in failures {
-            if frame <= first_unheard {
+            if reached(frame) {
                 timed.push((frame, EngineEvent::Failed { id, error }));
             } else {
                 published.failures.push((frame, id, error));
@@ -435,16 +512,30 @@ impl Engine {
                     }
                 }
             }
-            while let Some(&(id, end)) = published.ends.front() {
-                if audible + 1 < end {
-                    break;
-                }
-                published.ends.pop_front();
-                timed.push((end.saturating_sub(1), EngineEvent::Ended(id)));
+            // A load of the item already playing (same id) starts no new source: its start
+            // is known from where the load's audio begins.
+            if self.load_unheard
+                && let (Some(id), Some((generation, frame))) =
+                    (self.last_loaded, published.load_start)
+                && generation == self.load_gen
+                && frame <= audible
+                && !timed
+                    .iter()
+                    .any(|(_, e)| matches!(e, EngineEvent::Started(s) if *s == id))
+            {
+                timed.push((frame, EngineEvent::Started(id)));
             }
             self.last_source = position.map(|p| p.source).or(source);
             self.last_audible = Some(audible);
             published.clock.prune(audible);
+        }
+        // Also with nothing heard on this stream yet (e.g. a start past the end).
+        while let Some(&(id, end)) = published.ends.front() {
+            if !reached(end) {
+                break;
+            }
+            published.ends.pop_front();
+            timed.push((end.saturating_sub(1), EngineEvent::Ended(id)));
         }
         timed.sort_by_key(|(frame, _)| *frame);
         if timed
@@ -455,7 +546,10 @@ impl Engine {
         }
         self.events.extend(timed.into_iter().map(|(_, e)| e));
 
-        let caught_up = published.load_gen == self.load_gen;
+        // The decode thread has handled the last load and seek (until then, what it
+        // published describes playback before them).
+        let caught_up = published.load_gen == self.load_gen
+            && published.seek.map_or(0, |l| l.generation) == self.seek_gen;
         let state = if self.load_gen == 0 {
             State::Idle
         } else if caught_up
@@ -606,11 +700,35 @@ impl DecodeThread<'_> {
         let mut load_gen = None;
         match command {
             Command::Load(item, generation) => {
+                let before = self.events.len();
                 self.pipeline.load(item, &mut self.events);
                 load_gen = Some(generation);
+                if let Some(seg) = first_segment(&self.events[before..]) {
+                    lock(self.published).load_start =
+                        Some((generation, seg.ring_frame - self.skipped));
+                }
             }
             Command::QueueNext(item) => self.pipeline.queue_next(item),
-            Command::Seek { id, ms } => self.pipeline.seek(id, ms, &mut self.events),
+            Command::Seek { id, ms, generation } => {
+                let before = self.events.len();
+                self.pipeline.seek(id, ms, &mut self.events);
+                // The seek's own segment, if it made one, says where it landed.
+                let landed = first_segment(&self.events[before..]);
+                let mut p = lock(self.published);
+                p.seek = Some(Landing {
+                    generation,
+                    ring_frame: landed.map_or(0, |seg| seg.ring_frame - self.skipped),
+                    position: landed.map(|seg| Position {
+                        source: seg.source,
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "segment positions are non-negative ms"
+                        )]
+                        ms: seg.source_ms.round() as u64,
+                    }),
+                });
+            }
             Command::SetSpeed(speed) => {
                 self.pipeline.set_speed(speed);
                 if let Some(pos) = resume {
@@ -642,6 +760,13 @@ impl DecodeThread<'_> {
         self.offset = 0;
         self.ended.retain(|&(_, end)| end <= from);
         let mut p = lock(self.published);
+        // Nothing heard since the previous flush (it starts at or before that one's end):
+        // both discarded ranges are one unheard stretch.
+        let start = match p.discarded {
+            Some((prev_from, prev_upto)) if from <= prev_upto => prev_from.min(from),
+            _ => from,
+        };
+        p.discarded = Some((start, self.feeder.written_frames()));
         let resume = p.clock.position(from);
         p.clock.truncate(from);
         p.ends.retain(|&(_, end)| end <= from);
@@ -668,6 +793,8 @@ impl DecodeThread<'_> {
             p.clock = Clock::new(rate);
             p.ends.clear();
             p.failures.clear();
+            p.discarded = None;
+            p.load_start = None;
             target
         };
         self.ended.clear();
@@ -711,6 +838,32 @@ impl DecodeThread<'_> {
         }
         p.active = self.pipeline.is_active();
     }
+}
+
+/// The hint after this update. A restart's hint stands until the new ring plays anything; a
+/// seek's until audio from its landing point plays. Meanwhile a seek reports where it
+/// actually landed (past the end, that is the end), and one that did nothing reports nothing.
+fn next_hint(hint: Option<Hint>, audible: Option<u64>, seek: Option<Landing>) -> Option<Hint> {
+    let hint = hint?;
+    match hint.until {
+        HintUntil::Audible if audible.is_some() => None,
+        HintUntil::Audible => Some(hint),
+        HintUntil::Seek(generation) => match seek.filter(|l| l.generation == generation) {
+            None => Some(hint), // not carried out yet
+            Some(l) => match l.position {
+                None => None,
+                Some(_) if audible.is_some_and(|a| a >= l.ring_frame) => None,
+                Some(position) => Some(Hint { position, ..hint }),
+            },
+        },
+    }
+}
+
+fn first_segment(events: &[Event]) -> Option<Segment> {
+    events.iter().find_map(|e| match e {
+        Event::Segment(seg) => Some(*seg),
+        _ => None,
+    })
 }
 
 /// How long a flush waits for the renderer. A running device acknowledges within one

@@ -44,10 +44,12 @@
 |--------|-------|------|
 | Android main | Kotlin | UI, Media3 session, focus callbacks |
 | tokio runtime (2 workers at M0) | core (owned by `App`) | network, feed parsing, db writes, artwork, skip tap counter (10) |
-| engine control | audio-engine | commands, stream lifecycle (idle stop, route-change reopen): runs on the caller's thread in `Engine::update`, no thread of its own (D35) |
+| podist-player | ffi | owns the engine: commands, `Engine::update` ticks and so the stream lifecycle (idle stop, route-change reopen, D35), state callbacks (D36) |
+| engine control | audio-engine | runs on whichever thread drives `Engine` (podist-player in the app, the main thread in the CLI); no thread of its own |
 | decode | audio-engine | read, decode, resample, stretch, push to ring |
 | analysis (low priority) | core | silence analysis of the download file, incremental behind the download frontier (10) |
 | AAudio callback | system | pop from ring into device buffer; real-time rules apply |
+| null sink | audio-engine | tests and audio-less host builds only: renders and discards at real-time pace |
 
 Commands into the engine go through a bounded channel. The real-time thread and the decode
 thread communicate only through the lock-free ring and atomics. The engine knows nothing
@@ -111,8 +113,22 @@ pub trait AppEvents: Send + Sync {
   runtime and only awaits the handle: UniFFI polls a future on whatever thread Kotlin awaits
   from (often the UI thread), and TLS verification calls back into Java networking, which
   Android forbids on the main thread.
-- The sketch above is the target; `AppConfig` fields and `AppEvents` are added when a feature
-  first needs them.
+- The sketch above is the target; `AppConfig` fields and `AppEvents` methods are added when a
+  feature first needs them. M2 has: `App::new(config, events)`, `play_file(path, item_id,
+  start_ms)` (local files until the library lands in M3), `play`, `pause`, `seek_to`,
+  `skip_input` (fixed −15/+30 s until M8), `set_speed`, `player_state` (which carries the
+  audio session id); `AppEvents::player_state` and `playback_error(item_id?, message)`.
+- Playback controls never block the caller (often the main thread). A `podist-player`
+  control thread owns the engine: calls queue a command and `player_state` returns the last
+  published state. The thread creates the engine on first playback (so `App` works without
+  an audio device), opens files (failures arrive as `playback_error`), and calls
+  `Engine::update` (which does the stream housekeeping) after every command and on ticks:
+  4 Hz while playing or buffering, 1 Hz otherwise. It sends `player_state` after every
+  command, every active tick, and on change. Dropping `App` stops the thread without
+  waiting; the engine shuts down on it. A callback that throws is caught (UniFFI turns it
+  into a panic) so it can't kill the thread (D36).
+- `podist-ffi` uses AAudio on Android. On a desktop it only runs in tests and the bindings
+  build, so it plays to a silent real-time sink; the CLI is the desktop player (D37).
 - Callbacks arrive on Rust threads. Kotlin hops to the main looper before touching Media3 or UI.
 - `AppConfig`: `data_dir`, `cache_dir`, `downloads_dir`, user agent, Podcast Index read-only key.
 

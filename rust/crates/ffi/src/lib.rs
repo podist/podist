@@ -6,12 +6,17 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use audio_engine::sink::Sink;
 use podist_core::net::{Http, NetError};
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
 
 #[cfg(target_os = "android")]
 mod android_init;
+mod player;
+
+pub use player::{AppEvents, PlaybackState, PlayerState, SkipDirection};
+use player::{Player, SinkFactory};
 
 uniffi::setup_scaffolding!();
 
@@ -46,7 +51,7 @@ impl From<NetError> for AppError {
 }
 
 /// The app's Rust side: created once in `Application.onCreate` and shared (01).
-#[derive(Debug, uniffi::Object)]
+#[derive(uniffi::Object)]
 pub struct App {
     /// Core's async work runs here (01 threads). Exported async functions only await a
     /// handle, so Kotlin can call them from any thread, the UI thread included, without
@@ -55,6 +60,23 @@ pub struct App {
     /// Owned only so `Drop` can shut it down without blocking.
     runtime: Option<Runtime>,
     http: Http,
+    player: Player,
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App").finish_non_exhaustive()
+    }
+}
+
+/// The platform's audio output: AAudio on Android. Elsewhere this crate only runs in tests
+/// and the bindings build, so it plays to a silent real-time sink (D37; the CLI is the
+/// desktop player).
+fn default_sink() -> Box<dyn Sink> {
+    #[cfg(target_os = "android")]
+    return Box::new(audio_aaudio::AAudioSink::new());
+    #[cfg(not(target_os = "android"))]
+    Box::new(audio_engine::null::NullSink::new(48_000, 2))
 }
 
 impl Drop for App {
@@ -75,18 +97,41 @@ impl App {
         clippy::needless_pass_by_value,
         reason = "UniFFI passes records by value"
     )]
-    pub fn new(config: AppConfig) -> Result<Arc<Self>, AppError> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("podist-core")
-            .enable_all()
-            .build()
-            .map_err(|e| AppError::Internal(format!("can't start runtime: {e}")))?;
-        Ok(Arc::new(Self {
-            handle: runtime.handle().clone(),
-            runtime: Some(runtime),
-            http: Http::new(&config.user_agent)?,
-        }))
+    pub fn new(config: AppConfig, events: Arc<dyn AppEvents>) -> Result<Arc<Self>, AppError> {
+        Self::build(&config, events, Box::new(default_sink))
+    }
+
+    /// Plays a local file from `start_ms`, replacing whatever was playing. `item_id` comes
+    /// back in `PlayerState` (episodes get their ids from the library in M3). Like every
+    /// control call, it returns at once; failures arrive as `AppEvents::playback_error`.
+    pub fn play_file(&self, path: String, item_id: u64, start_ms: u64) {
+        self.player.play_file(path, item_id, start_ms);
+    }
+
+    pub fn play(&self) {
+        self.player.play();
+    }
+
+    pub fn pause(&self) {
+        self.player.pause();
+    }
+
+    pub fn seek_to(&self, ms: u64) {
+        self.player.seek_to(ms);
+    }
+
+    /// Every back/forward press, from any source (05).
+    pub fn skip_input(&self, direction: SkipDirection) {
+        self.player.skip_input(direction);
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        self.player.set_speed(speed);
+    }
+
+    /// The last published state (doesn't wait for the player).
+    pub fn player_state(&self) -> PlayerState {
+        self.player.state()
     }
 
     /// M0 check that TLS works on the device: GET `url` and return the HTTP status code.
@@ -100,6 +145,28 @@ impl App {
 }
 
 impl App {
+    fn build(
+        config: &AppConfig,
+        events: Arc<dyn AppEvents>,
+        make_sink: SinkFactory,
+    ) -> Result<Arc<Self>, AppError> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("podist-core")
+            .enable_all()
+            .build()
+            .map_err(|e| AppError::Internal(format!("can't start runtime: {e}")))?;
+        let http = Http::new(&config.user_agent)?;
+        let player = Player::start(make_sink, events)
+            .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
+        Ok(Arc::new(Self {
+            handle: runtime.handle().clone(),
+            runtime: Some(runtime),
+            http,
+            player,
+        }))
+    }
+
     /// Runs `work` on the core runtime and waits for it. If Kotlin cancels the call
     /// (UniFFI drops this future), the work is aborted too.
     async fn run<T, F>(&self, work: F) -> Result<T, AppError>
@@ -137,11 +204,235 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    fn app() -> Arc<App> {
-        App::new(AppConfig {
+    /// Records callbacks.
+    #[derive(Default)]
+    struct Recorder {
+        states: std::sync::Mutex<Vec<PlayerState>>,
+        errors: std::sync::Mutex<Vec<(Option<u64>, String)>>,
+    }
+
+    impl AppEvents for Recorder {
+        fn player_state(&self, state: PlayerState) {
+            self.states.lock().unwrap().push(state);
+        }
+        fn playback_error(&self, item_id: Option<u64>, message: String) {
+            self.errors.lock().unwrap().push((item_id, message));
+        }
+    }
+
+    fn config() -> AppConfig {
+        AppConfig {
             user_agent: "podist-test".into(),
-        })
-        .unwrap()
+        }
+    }
+
+    /// An app whose audio goes to a real-time null sink (no audio hardware needed).
+    fn app_with(events: Arc<Recorder>) -> Arc<App> {
+        App::build(&config(), events, Box::new(default_sink)).unwrap()
+    }
+
+    fn app() -> Arc<App> {
+        app_with(Arc::new(Recorder::default()))
+    }
+
+    fn fixture(name: &str) -> String {
+        format!(
+            "{}/../audio-engine/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    }
+
+    fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !cond() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn plays_a_file_and_reports_state() {
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        assert_eq!(app.player_state().state, PlaybackState::Idle);
+        app.play_file(fixture("tone_44k_stereo.flac"), 7, 0);
+        wait_until("playing past 200 ms", || {
+            app.player_state().position_ms.is_some_and(|ms| ms > 200)
+        });
+        let s = app.player_state();
+        assert_eq!(s.state, PlaybackState::Playing);
+        assert_eq!(s.item_id, Some(7));
+        assert_eq!(s.duration_ms, Some(1000));
+        assert!((s.speed - 1.0).abs() < f32::EPSILON);
+        wait_until("a state callback", || {
+            events
+                .states
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|st| st.state == PlaybackState::Playing && st.item_id == Some(7))
+        });
+        assert_eq!(s.audio_session_id, None, "no session on the host");
+    }
+
+    #[test]
+    fn pause_play_skip_and_speed() {
+        let app = app();
+        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        wait_until("playing", || {
+            app.player_state().position_ms.is_some_and(|ms| ms > 100)
+        });
+        app.pause();
+        wait_until("paused", || {
+            app.player_state().state == PlaybackState::Paused
+        });
+        std::thread::sleep(Duration::from_millis(50)); // the 10 ms fade-out finishes
+        let held = app.player_state().position_ms.unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            app.player_state().position_ms,
+            Some(held),
+            "paused: position holds"
+        );
+        app.skip_input(SkipDirection::Back);
+        wait_until("back to the start", || {
+            app.player_state().position_ms == Some(0)
+        });
+        app.seek_to(600);
+        app.set_speed(1.5);
+        app.play();
+        wait_until("playing at 1.5x", || {
+            let s = app.player_state();
+            s.state == PlaybackState::Playing && (s.speed - 1.5).abs() < f32::EPSILON
+        });
+        app.skip_input(SkipDirection::Forward);
+        wait_until("forward past the end", || {
+            app.player_state().state == PlaybackState::Ended
+        });
+    }
+
+    #[test]
+    fn controls_before_anything_loaded_do_nothing() {
+        let app = app();
+        app.pause();
+        app.seek_to(100);
+        app.skip_input(SkipDirection::Forward);
+        app.set_speed(2.0);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(app.player_state(), PlayerState::IDLE);
+    }
+
+    #[test]
+    fn controls_answer_at_once_and_drop_does_not_wait() {
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        wait_until("playing", || {
+            app.player_state().state == PlaybackState::Playing
+        });
+        app.pause();
+        // A state callback right after the call, well before the 1 s idle tick.
+        wait_until("paused callback", || {
+            events.states.lock().unwrap().last().map(|s| s.state) == Some(PlaybackState::Paused)
+        });
+        let start = std::time::Instant::now();
+        drop(app);
+        assert!(start.elapsed() < Duration::from_millis(50), "drop blocked");
+    }
+
+    /// A sink that has no device.
+    struct NoDevice;
+    impl Sink for NoDevice {
+        fn open(
+            &mut self,
+            _: audio_engine::sink::SinkConfig,
+        ) -> Result<audio_engine::sink::SinkInfo, audio_engine::sink::SinkError> {
+            Err(audio_engine::sink::SinkError::NoDevice)
+        }
+        fn start(
+            &mut self,
+            _: Box<dyn audio_engine::sink::RenderFn>,
+        ) -> Result<(), audio_engine::sink::SinkError> {
+            unreachable!("never opened")
+        }
+        fn stop(&mut self) -> Result<(), audio_engine::sink::SinkError> {
+            Ok(())
+        }
+        fn presented_frames(&self) -> Option<(u64, std::time::Instant)> {
+            None
+        }
+        fn session_id(&self) -> Option<i32> {
+            None
+        }
+    }
+
+    #[test]
+    fn no_audio_output_is_a_playback_error() {
+        let events = Arc::new(Recorder::default());
+        let app = App::build(&config(), events.clone(), Box::new(|| Box::new(NoDevice))).unwrap();
+        app.play_file(fixture("tone_44k_stereo.flac"), 3, 0);
+        app.play();
+        wait_until("two errors", || events.errors.lock().unwrap().len() == 2);
+        let errors = events.errors.lock().unwrap();
+        assert_eq!(errors[0].0, Some(3));
+        assert_eq!(errors[1].0, None);
+        assert!(errors[0].1.starts_with("audio output: "), "{}", errors[0].1);
+        assert_eq!(app.player_state().state, PlaybackState::Idle);
+    }
+
+    /// A listener whose state callback panics (a Kotlin exception, through UniFFI).
+    #[derive(Default)]
+    struct Throwing {
+        errors: std::sync::Mutex<Vec<Option<u64>>>,
+    }
+
+    impl AppEvents for Throwing {
+        fn player_state(&self, _: PlayerState) {
+            panic!("listener bug");
+        }
+        fn playback_error(&self, item_id: Option<u64>, _: String) {
+            self.errors.lock().unwrap().push(item_id);
+        }
+    }
+
+    #[test]
+    fn a_throwing_listener_does_not_stop_the_player() {
+        let events = Arc::new(Throwing::default());
+        let app = App::build(&config(), events.clone(), Box::new(default_sink)).unwrap();
+        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        wait_until("playing", || {
+            app.player_state().state == PlaybackState::Playing
+        });
+        // Still taking commands after the panicking callbacks.
+        app.play_file("/nonexistent.mp3".into(), 2, 0);
+        wait_until("error delivered", || {
+            *events.errors.lock().unwrap() == [Some(2)]
+        });
+    }
+
+    #[test]
+    fn a_reload_under_the_same_id_takes_its_duration_once_heard() {
+        let app = app();
+        app.play_file(fixture("tone_44k_stereo.flac"), 1, 0);
+        wait_until("1 s file", || app.player_state().duration_ms == Some(1000));
+        app.play_file(fixture("tone_48k_mono.wav"), 1, 0);
+        wait_until("0.5 s file", || app.player_state().duration_ms == Some(500));
+    }
+
+    #[test]
+    fn bad_files_are_playback_errors() {
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        app.play_file("/nonexistent.mp3".into(), 1, 0);
+        let not_audio = std::env::temp_dir().join("podist-ffi-not-audio.txt");
+        std::fs::write(&not_audio, b"hello").unwrap();
+        app.play_file(not_audio.display().to_string(), 2, 0);
+        wait_until("two errors", || events.errors.lock().unwrap().len() == 2);
+        let errors = events.errors.lock().unwrap();
+        assert_eq!(errors[0].0, Some(1));
+        assert!(errors[0].1.contains("/nonexistent.mp3"), "{}", errors[0].1);
+        assert_eq!(errors[1].0, Some(2));
+        assert!(format!("{app:?}").contains("App"));
     }
 
     #[test]

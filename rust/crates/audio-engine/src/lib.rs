@@ -6,6 +6,7 @@
 pub mod clock;
 pub mod decode;
 pub mod engine;
+pub mod null;
 pub mod pipeline;
 pub mod render;
 pub mod resample;
