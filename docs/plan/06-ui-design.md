@@ -59,6 +59,7 @@ no rounded corners. Touch targets ≥48 dp.
    "count as played when this much is left", skip intro (off · 15 · 30 · 45 · 60 · 90 s · custom),
    snap to nearest pause (only when skip intro is on), smart single tap (default / on / off).
 3. Now playing: ghost title, full-bleed artwork, title, progress, speed, back/forward, play/pause.
+   `SpeedControl` steps 0.1x across 0.5–3.0x (02); the value is saved for the podcast (D39).
    When an intro was skipped, a small "from start" text button shows for the first 10 s
    (no accent color).
 4. Search: one text field, results list, "paste a feed URL".
