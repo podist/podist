@@ -49,7 +49,10 @@ Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
 - [ ] Notification overflow: speed (presets to decide) and mark played (needs the library, M3)
 - [x] Skip inputs from app, notification, headset and car routed to `skip_input` (all go
       through `SkipInputs`; emulator: app, notification, media keys; car in 08)
-- [ ] Audio focus, becoming-noisy, EQ broadcast
+- [x] Audio focus, becoming-noisy, EQ broadcast. Emulator: focus held as media/speech,
+      pauses on a ringing call and resumes after it (also when answered), play pressed
+      mid-call is refused, pause gives focus back; EQ session broadcast reaches MusicFX.
+      Unplugging (noisy) is checked on a device (08 A)
 - [ ] Spike S1: custom large-button notification on Android 13–17; go/no-go in 09 (O9)
 - [ ] Wake-lock test with screen off; decide O8
 Accept: 08 device checklist sections A and B pass on two devices, except reboot resume
