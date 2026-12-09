@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -29,27 +31,32 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.podist.app.core.App
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import io.github.podist.app.core.PlaybackState
-import io.github.podist.app.core.SkipDirection
+import io.github.podist.app.playback.PlaybackService
+import io.github.podist.app.playback.PlayerEvents
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.ExecutionException
 
 /** Speeds the debug screen cycles through. */
 private val SPEEDS = listOf(1.0f, 1.5f, 2.0f, 0.75f)
 
 /**
- * M2 debug player: plays local audio files straight through Rust, to check the engine and
- * AAudio on a device. Files live in the app's external files dir (`adb push` works there) or
- * are copied in with the system picker. Replaced by the real UI in M4.
+ * M2 debug player: plays local audio files through the playback service (Media3 controller
+ * → `RustPlayer` → Rust), to check the engine, AAudio and background playback on a device.
+ * Files live in the app's external files dir (`adb push` works there) or are copied in with
+ * the system picker. State comes straight from Rust. Replaced by the real UI in M4.
  */
 @Composable
 fun DebugPlayer(
-    core: App,
     events: PlayerEvents,
     style: TextStyle,
 ) {
@@ -61,12 +68,27 @@ fun DebugPlayer(
     val ids = remember { mutableMapOf<String, ULong>() }
     var current by remember { mutableStateOf<File?>(null) }
     val pickedName = stringResource(R.string.debug_picked_name)
+    val controller = rememberController(context)
 
     fun play(file: File) {
+        val c = controller ?: return
         lastError = null
         current = file
         val id = ids.getOrPut(file.absolutePath) { (ids.size + 1).toULong() }
-        core.playFile(file.absolutePath, id, 0uL)
+        c.setMediaItem(
+            MediaItem
+                .Builder()
+                .setMediaId(id.toString())
+                .setRequestMetadata(
+                    MediaItem.RequestMetadata
+                        .Builder()
+                        .setMediaUri(Uri.fromFile(file))
+                        .build(),
+                ).setMediaMetadata(MediaMetadata.Builder().setTitle(file.name).build())
+                .build(),
+        )
+        c.prepare()
+        c.play()
     }
     val state by events.playerState.collectAsState()
 
@@ -119,26 +141,22 @@ fun DebugPlayer(
 
         Spacer(Modifier.height(16.dp))
         // Controls only once a file was chosen: before that there is nothing to play.
-        current?.let { file ->
+        val c = controller
+        if (current != null && c != null) {
             Row {
                 val playing = s?.state == PlaybackState.PLAYING || s?.state == PlaybackState.BUFFERING
-                Control(stringResource(R.string.debug_back), button) { core.skipInput(SkipDirection.BACK) }
+                Control(stringResource(R.string.debug_back), button) { c.seekBack() }
                 Control(
                     stringResource(if (playing) R.string.debug_pause else R.string.debug_play),
                     button,
                 ) {
-                    when {
-                        playing -> core.pause()
-                        s?.state == PlaybackState.ENDED -> play(file) // again from the start
-                        else -> core.play()
-                    }
+                    // After the end, Media3 seeks to the start first.
+                    if (playing) c.pause() else c.play()
                 }
-                Control(stringResource(R.string.debug_forward), button) {
-                    core.skipInput(SkipDirection.FORWARD)
-                }
+                Control(stringResource(R.string.debug_forward), button) { c.seekForward() }
                 Control(stringResource(R.string.debug_speed), button) {
                     val i = SPEEDS.indexOfFirst { it == s?.speed }
-                    core.setSpeed(SPEEDS[(i + 1) % SPEEDS.size])
+                    c.setPlaybackSpeed(SPEEDS[(i + 1) % SPEEDS.size])
                 }
             }
         }
@@ -151,6 +169,32 @@ fun DebugPlayer(
         if (files.isEmpty()) BasicText(stringResource(R.string.debug_no_files), style = style)
         files.forEach { file -> Control(file.name, button) { play(file) } }
     }
+}
+
+/** A controller connected to [PlaybackService]; null until connected (or if it fails). */
+@Composable
+private fun rememberController(context: Context): MediaController? {
+    var controller by remember { mutableStateOf<MediaController?>(null) }
+    DisposableEffect(context) {
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        future.addListener(
+            {
+                controller =
+                    try {
+                        future.get()
+                    } catch (_: ExecutionException) {
+                        null
+                    }
+            },
+            context.mainExecutor,
+        )
+        onDispose {
+            controller = null
+            MediaController.releaseFuture(future)
+        }
+    }
+    return controller
 }
 
 @Composable

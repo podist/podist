@@ -41,8 +41,9 @@ Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
       checked on a device (08 A)
 - [x] Debug player on the skeleton screen: local files through `App` (URLs come with
       streaming in M5); files from `adb push` to the app's external files dir or the picker
-- [ ] `PlaybackService` as `MediaLibraryService` (Auto-ready; browse tree in M3); `RustPlayer`
-      playing a file chosen on the debug player
+- [x] `PlaybackService` as `MediaLibraryService` (Auto-ready; browse tree in M3); `RustPlayer`
+      playing a file chosen on the debug player. Emulator: plays in the foreground service
+      with the app in the background, after its task is removed, and with the screen off
 - [ ] Commands declared; notification slots: play/pause, back, forward collapsed;
       speed and mark played in overflow
 - [ ] Skip inputs from app, notification, headset and car routed to `skip_input`
