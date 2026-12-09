@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,8 +34,8 @@ private const val HTTPS_CHECK_URL = "https://api.podcastindex.org/"
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val core = (application as PodistApplication).core
-        setContent { SkeletonScreen(core) }
+        val app = application as PodistApplication
+        setContent { SkeletonScreen(app.core, app.events) }
     }
 }
 
@@ -49,9 +51,12 @@ private sealed interface HttpsCheck {
     ) : HttpsCheck
 }
 
-/** M0 skeleton: shows the Rust version and whether TLS works on this device. */
+/** Skeleton: the Rust version, whether TLS works on this device, and the M2 debug player. */
 @Composable
-private fun SkeletonScreen(core: App) {
+private fun SkeletonScreen(
+    core: App,
+    events: PlayerEvents,
+) {
     var check by remember { mutableStateOf<HttpsCheck>(HttpsCheck.Pending) }
     LaunchedEffect(Unit) {
         check =
@@ -67,7 +72,8 @@ private fun SkeletonScreen(core: App) {
             .fillMaxSize()
             .background(Color.Black)
             .safeDrawingPadding()
-            .padding(start = 20.dp, top = 20.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
     ) {
         BasicText(stringResource(R.string.version_label, version()), style = style)
         val line =
@@ -77,5 +83,6 @@ private fun SkeletonScreen(core: App) {
                 is HttpsCheck.Failed -> stringResource(R.string.https_check_failed, c.message)
             }
         BasicText(line, style = style)
+        DebugPlayer(core, events, style)
     }
 }

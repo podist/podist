@@ -621,6 +621,7 @@ fn decode_loop(
         offset: 0,
         events: Vec::new(),
         skipped: 0,
+        landing: None,
         ended: Vec::new(),
         dead_until: 0,
     };
@@ -651,6 +652,8 @@ struct DecodeThread<'a> {
     /// Frames the pipeline produced that never reached the ring (discarded by a flush). The
     /// pipeline counts them, the ring doesn't; segment and end positions are shifted back.
     skipped: u64,
+    /// The seek just carried out, published with its events (see `publish`).
+    landing: Option<Landing>,
     /// Items that decoded to their end on the current ring: (id, ring frame after their last).
     ended: Vec<(SourceId, u64)>,
     /// A discard while the ring's renderer is gone can't remove anything, but nothing written
@@ -714,8 +717,7 @@ impl DecodeThread<'_> {
                 self.pipeline.seek(id, ms, &mut self.events);
                 // The seek's own segment, if it made one, says where it landed.
                 let landed = first_segment(&self.events[before..]);
-                let mut p = lock(self.published);
-                p.seek = Some(Landing {
+                self.landing = Some(Landing {
                     generation,
                     ring_frame: landed.map_or(0, |seg| seg.ring_frame - self.skipped),
                     position: landed.map(|seg| Position {
@@ -818,6 +820,11 @@ impl DecodeThread<'_> {
         // previous item's state.
         if let Some(generation) = load_gen {
             p.load_gen = generation;
+        }
+        // Likewise a seek is published together with its events: seen handled before them,
+        // `update` could report Ended (the old end discarded, the new one not yet there).
+        if let Some(landing) = self.landing.take() {
+            p.seek = Some(landing);
         }
         for event in self.events.drain(..) {
             match event {
