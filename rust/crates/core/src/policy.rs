@@ -81,14 +81,7 @@ pub fn next_episode(
     if !auto_play_next {
         return None;
     }
-    let sorted = match order {
-        EpisodeOrder::OldestFirst => serial_order(episodes),
-        EpisodeOrder::NewestFirst => {
-            let mut sorted: Vec<&EpisodeInfo> = episodes.iter().collect();
-            sorted.sort_by_key(|e| std::cmp::Reverse((e.published_at, e.id)));
-            sorted
-        }
-    };
+    let sorted = in_order(episodes, order);
     let unplayed = |e: &&&EpisodeInfo| !e.played && e.id != current;
     let first_unplayed = || sorted.iter().find(unplayed);
     match sorted.iter().position(|e| e.id == current) {
@@ -105,6 +98,21 @@ pub fn next_episode(
         None => first_unplayed(),
     }
     .map(|e| e.id)
+}
+
+/// The episodes in `order`: oldest first as [`serial_order`]; newest first by publish date
+/// (undated ones count as oldest), ties by id (release order). The podcast screen lists
+/// them this way and [`next_episode`] walks it.
+#[must_use]
+pub fn in_order(episodes: &[EpisodeInfo], order: EpisodeOrder) -> Vec<&EpisodeInfo> {
+    match order {
+        EpisodeOrder::OldestFirst => serial_order(episodes),
+        EpisodeOrder::NewestFirst => {
+            let mut sorted: Vec<&EpisodeInfo> = episodes.iter().collect();
+            sorted.sort_by_key(|e| std::cmp::Reverse((e.published_at, e.id)));
+            sorted
+        }
+    }
 }
 
 /// Oldest-first order (D43): numbered episodes by (season, number, published, id); episodes

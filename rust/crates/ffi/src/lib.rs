@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use audio_engine::sink::Sink;
+use podist_core::db::Db;
+use podist_core::library::{Library, LibraryError};
 use podist_core::net::{Http, NetError};
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
@@ -38,6 +40,36 @@ pub fn next_speed_preset(current: f32) -> f32 {
 #[derive(Debug, uniffi::Record)]
 pub struct AppConfig {
     pub user_agent: String,
+    /// Where `userdata.db` and `cache.db` live (the app's private files dir).
+    pub data_dir: String,
+}
+
+/// A podcast in the library.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PodcastSummary {
+    pub id: i64,
+    /// Empty until its feed has been read.
+    pub title: String,
+    pub feed_url: String,
+}
+
+/// An episode of a podcast.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EpisodeSummary {
+    pub id: i64,
+    pub title: String,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
+/// What refreshing every podcast did.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RefreshReport {
+    pub updated: u32,
+    pub new_episodes: u32,
+    /// Podcasts that couldn't be refreshed.
+    pub failed: u32,
 }
 
 /// The one error type Kotlin sees (01). Flat: Kotlin gets one exception class per kind,
@@ -47,8 +79,21 @@ pub struct AppConfig {
 pub enum AppError {
     #[error("{0}")]
     Network(String),
+    /// The URL answered, but not with a podcast feed.
+    #[error("{0}")]
+    NotAFeed(String),
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+impl From<LibraryError> for AppError {
+    fn from(e: LibraryError) -> Self {
+        match e {
+            LibraryError::Net(e) => e.into(),
+            LibraryError::Feed(e) => Self::NotAFeed(e.to_string()),
+            LibraryError::Db(_) | LibraryError::NotFound => Self::Internal(e.to_string()),
+        }
+    }
 }
 
 impl From<NetError> for AppError {
@@ -67,6 +112,7 @@ pub struct App {
     /// Owned only so `Drop` can shut it down without blocking.
     runtime: Option<Runtime>,
     http: Http,
+    library: Arc<Library>,
     player: Player,
 }
 
@@ -142,6 +188,76 @@ impl App {
         self.player.state()
     }
 
+    /// Subscribes to the feed at `url` (or finds it already subscribed) and returns its id.
+    ///
+    /// # Errors
+    /// [`AppError::Network`] if it can't be fetched, [`AppError::NotAFeed`] if it isn't a
+    /// podcast feed.
+    pub async fn subscribe(&self, url: String) -> Result<i64, AppError> {
+        let library = Arc::clone(&self.library);
+        self.run(async move { Ok(library.subscribe(url.trim()).await?) })
+            .await
+    }
+
+    /// Refreshes every podcast (03: four at a time, conditional GET).
+    ///
+    /// # Errors
+    /// Only if the library can't be read; feeds that fail are counted in the report.
+    pub async fn refresh_all(&self) -> Result<RefreshReport, AppError> {
+        let library = Arc::clone(&self.library);
+        self.run(async move {
+            let r = library.refresh_all().await?;
+            let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+            Ok(RefreshReport {
+                updated: count(r.updated),
+                new_episodes: count(r.new_episodes),
+                failed: count(r.failed.len()),
+            })
+        })
+        .await
+    }
+
+    /// The podcasts, by title. Async so a refresh's database write never blocks the UI.
+    ///
+    /// # Errors
+    /// If the library can't be read.
+    pub async fn podcasts(&self) -> Result<Vec<PodcastSummary>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library
+                .podcasts()?
+                .into_iter()
+                .map(|p| PodcastSummary {
+                    id: p.id,
+                    title: p.title,
+                    feed_url: p.feed_url,
+                })
+                .collect())
+        })
+        .await
+    }
+
+    /// A podcast's episodes in its order (oldest or newest first, 03).
+    ///
+    /// # Errors
+    /// If the library can't be read.
+    pub async fn episodes(&self, podcast: i64) -> Result<Vec<EpisodeSummary>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library
+                .episodes(podcast)?
+                .into_iter()
+                .map(|e| EpisodeSummary {
+                    id: e.id,
+                    title: e.title,
+                    published_at: e.published_at,
+                    duration_ms: e.duration_ms,
+                })
+                .collect())
+        })
+        .await
+    }
+
     /// M0 check that TLS works on the device: GET `url` and return the HTTP status code.
     ///
     /// # Errors
@@ -158,21 +274,44 @@ impl App {
         events: Arc<dyn AppEvents>,
         make_sink: SinkFactory,
     ) -> Result<Arc<Self>, AppError> {
+        let http = Http::new(&config.user_agent)?;
+        let db = Db::open(std::path::Path::new(&config.data_dir))
+            .map_err(|e| AppError::Internal(e.to_string()))?;
+        let library = Arc::new(Library::new(db, http.clone()));
+        let player = Player::start(make_sink, events)
+            .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
+        // Last: a runtime dropped on an earlier failure would block (and panic in an async
+        // caller).
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("podist-core")
             .enable_all()
             .build()
             .map_err(|e| AppError::Internal(format!("can't start runtime: {e}")))?;
-        let http = Http::new(&config.user_agent)?;
-        let player = Player::start(make_sink, events)
-            .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
         Ok(Arc::new(Self {
             handle: runtime.handle().clone(),
             runtime: Some(runtime),
             http,
+            library,
             player,
         }))
+    }
+
+    /// Runs blocking `work` (database reads) on the runtime's blocking pool, so it never
+    /// holds up the async workers' network tasks.
+    async fn blocking<T, F>(&self, work: F) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    {
+        let handle = self.handle.clone();
+        self.run(async move {
+            handle
+                .spawn_blocking(work)
+                .await
+                .map_err(|e| AppError::Internal(format!("task failed: {e}")))?
+        })
+        .await
     }
 
     /// Runs `work` on the core runtime and waits for it. If Kotlin cancels the call
@@ -228,9 +367,16 @@ mod tests {
         }
     }
 
+    /// A fresh data dir per call (tests run in parallel).
     fn config() -> AppConfig {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("podist-ffi-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         AppConfig {
             user_agent: "podist-test".into(),
+            data_dir: dir.display().to_string(),
         }
     }
 
@@ -541,6 +687,94 @@ mod tests {
                 .unwrap();
         });
         assert_eq!(app().http_status(url).await.unwrap(), 200);
+    }
+
+    /// Serves each body once, in order, to one connection each.
+    async fn serve_bodies(bodies: Vec<&'static str>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/feed", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for body in bodies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await.unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        url
+    }
+
+    const FEED: &str = "<rss version=\"2.0\"><channel><title>Show</title>\
+        <item><guid>a</guid><title>A</title><pubDate>Tue, 02 Jan 2024 10:00:00 +0000</pubDate>\
+        <enclosure url=\"https://e/a.mp3\" type=\"audio/mpeg\"/></item></channel></rss>";
+
+    #[tokio::test]
+    async fn library_subscribe_list_and_refresh() {
+        let url = serve_bodies(vec![FEED, FEED, "not a feed"]).await;
+        let app = app();
+        let id = app.subscribe(format!("  {url} ")).await.unwrap();
+        assert_eq!(
+            app.podcasts().await.unwrap(),
+            [PodcastSummary {
+                id,
+                title: "Show".into(),
+                feed_url: url.clone()
+            }]
+        );
+        assert_eq!(
+            app.episodes(id).await.unwrap(),
+            [EpisodeSummary {
+                id: 1,
+                title: "A".into(),
+                published_at: Some(1_704_189_600),
+                duration_ms: None
+            }]
+        );
+        let report = app.refresh_all().await.unwrap();
+        assert_eq!(
+            report,
+            RefreshReport {
+                updated: 1,
+                new_episodes: 0,
+                failed: 0
+            }
+        );
+        let report = app.refresh_all().await.unwrap();
+        assert_eq!(report.failed, 1, "the server now answers with junk");
+    }
+
+    #[tokio::test]
+    async fn library_errors_map_to_app_errors() {
+        let url = serve_bodies(vec!["<html>hello</html>"]).await;
+        let app = app();
+        let err = app.subscribe(url).await.unwrap_err();
+        assert!(
+            matches!(&err, AppError::NotAFeed(m) if m.starts_with("not a podcast feed")),
+            "{err:?}"
+        );
+        let err = app
+            .subscribe("http://127.0.0.1:0/".into())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Network(_)), "{err:?}");
+        assert!(matches!(
+            AppError::from(LibraryError::NotFound),
+            AppError::Internal(_)
+        ));
+        let bad = AppConfig {
+            data_dir: "/nonexistent/podist".into(),
+            ..config()
+        };
+        let err =
+            App::build(&bad, Arc::new(Recorder::default()), Box::new(default_sink)).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Internal(m) if m.contains("database")),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

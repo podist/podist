@@ -3,6 +3,7 @@ package io.github.podist.app
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -36,7 +38,36 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as PodistApplication
-        setContent { SkeletonScreen(app.core, app.events) }
+        setContent { Root(app) }
+    }
+}
+
+/** The app's screens until the pivot UI (06, M7): library, a podcast, the debug player. */
+@Composable
+private fun Root(app: PodistApplication) {
+    val style = TextStyle(color = Color.White, fontSize = 19.sp)
+    val error = app.startupError
+    val model = if (error == null) app.library else null
+    model?.let { BackHandler(enabled = it.screen != Screen.Library) { it.screen = Screen.Library } }
+    val screen = model?.screen
+    // Each screen has its own scroll position.
+    key(screen) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .safeDrawingPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
+        ) {
+            when {
+                error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
+                model == null -> {}
+                screen is Screen.Podcast -> PodcastScreen(app.core, screen.podcast, style)
+                screen == Screen.Debug -> DebugScreen(app.core, app.events, style)
+                else -> LibraryScreen(model, style)
+            }
+        }
     }
 }
 
@@ -52,11 +83,12 @@ private sealed interface HttpsCheck {
     ) : HttpsCheck
 }
 
-/** Skeleton: the Rust version, whether TLS works on this device, and the M2 debug player. */
+/** The Rust version, whether TLS works on this device, and the M2 debug player. */
 @Composable
-private fun SkeletonScreen(
+private fun DebugScreen(
     core: App,
     events: PlayerEvents,
+    style: TextStyle,
 ) {
     var check by remember { mutableStateOf<HttpsCheck>(HttpsCheck.Pending) }
     LaunchedEffect(Unit) {
@@ -67,15 +99,7 @@ private fun SkeletonScreen(
                 HttpsCheck.Failed(e.message.orEmpty())
             }
     }
-    val style = TextStyle(color = Color.White, fontSize = 19.sp)
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
-    ) {
+    Column {
         BasicText(stringResource(R.string.version_label, version()), style = style)
         val line =
             when (val c = check) {
