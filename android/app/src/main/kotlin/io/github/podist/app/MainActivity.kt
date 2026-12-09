@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,7 +72,8 @@ private fun SkeletonScreen(
             .fillMaxSize()
             .background(Color.Black)
             .safeDrawingPadding()
-            .padding(start = 20.dp, top = 20.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
     ) {
         BasicText(stringResource(R.string.version_label, version()), style = style)
         val line =

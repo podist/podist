@@ -3,6 +3,7 @@ package io.github.podist.app
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -35,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 
 /** Speeds the debug screen cycles through. */
@@ -55,6 +57,17 @@ fun DebugPlayer(
     val scope = rememberCoroutineScope()
     val files = remember { mutableStateListOf<File>() }
     var lastError by remember { mutableStateOf<String?>(null) }
+    // Stable item ids per file (list positions change as files are added).
+    val ids = remember { mutableMapOf<String, ULong>() }
+    var current by remember { mutableStateOf<File?>(null) }
+    val pickedName = stringResource(R.string.debug_picked_name)
+
+    fun play(file: File) {
+        lastError = null
+        current = file
+        val id = ids.getOrPut(file.absolutePath) { (ids.size + 1).toULong() }
+        core.playFile(file.absolutePath, id, 0uL)
+    }
     val state by events.playerState.collectAsState()
 
     suspend fun refresh() {
@@ -69,7 +82,8 @@ fun DebugPlayer(
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
                 scope.launch {
-                    withContext(Dispatchers.IO) { copyIn(context, uri) }
+                    val failure = withContext(Dispatchers.IO) { copyIn(context, uri, pickedName) }
+                    if (failure != null) lastError = failure
                     refresh()
                 }
             }
@@ -104,31 +118,38 @@ fun DebugPlayer(
         lastError?.let { BasicText(stringResource(R.string.debug_error, it), style = style) }
 
         Spacer(Modifier.height(16.dp))
-        Row {
-            val playing = s?.state == PlaybackState.PLAYING || s?.state == PlaybackState.BUFFERING
-            Control(stringResource(R.string.debug_back), button) { core.skipInput(SkipDirection.BACK) }
-            Control(
-                stringResource(if (playing) R.string.debug_pause else R.string.debug_play),
-                button,
-            ) { if (playing) core.pause() else core.play() }
-            Control(stringResource(R.string.debug_forward), button) {
-                core.skipInput(SkipDirection.FORWARD)
-            }
-            Control(stringResource(R.string.debug_speed), button) {
-                val i = SPEEDS.indexOfFirst { it == s?.speed }
-                core.setSpeed(SPEEDS[(i + 1) % SPEEDS.size])
+        // Controls only once a file was chosen: before that there is nothing to play.
+        current?.let { file ->
+            Row {
+                val playing = s?.state == PlaybackState.PLAYING || s?.state == PlaybackState.BUFFERING
+                Control(stringResource(R.string.debug_back), button) { core.skipInput(SkipDirection.BACK) }
+                Control(
+                    stringResource(if (playing) R.string.debug_pause else R.string.debug_play),
+                    button,
+                ) {
+                    when {
+                        playing -> core.pause()
+                        s?.state == PlaybackState.ENDED -> play(file) // again from the start
+                        else -> core.play()
+                    }
+                }
+                Control(stringResource(R.string.debug_forward), button) {
+                    core.skipInput(SkipDirection.FORWARD)
+                }
+                Control(stringResource(R.string.debug_speed), button) {
+                    val i = SPEEDS.indexOfFirst { it == s?.speed }
+                    core.setSpeed(SPEEDS[(i + 1) % SPEEDS.size])
+                }
             }
         }
 
         Spacer(Modifier.height(16.dp))
-        Control(stringResource(R.string.debug_add_file), button) { picker.launch(arrayOf("audio/*")) }
-        if (files.isEmpty()) BasicText(stringResource(R.string.debug_no_files), style = style)
-        files.forEachIndexed { i, file ->
-            Control(file.name, button) {
-                lastError = null
-                core.playFile(file.absolutePath, (i + 1).toULong(), 0uL)
-            }
+        Row {
+            Control(stringResource(R.string.debug_add_file), button) { picker.launch(arrayOf("audio/*")) }
+            Control(stringResource(R.string.debug_refresh), button) { scope.launch { refresh() } }
         }
+        if (files.isEmpty()) BasicText(stringResource(R.string.debug_no_files), style = style)
+        files.forEach { file -> Control(file.name, button) { play(file) } }
     }
 }
 
@@ -149,20 +170,58 @@ private fun listAudio(context: Context): List<File> =
     context
         .getExternalFilesDir(null)
         ?.listFiles()
-        ?.filter { it.isFile }
+        ?.filter { it.isFile && !it.name.startsWith(".") }
         ?.sortedBy { it.name }
         .orEmpty()
 
-/** Copies a picked document into the external files dir, under its display name. */
+/**
+ * Copies a picked document into the external files dir under its display name (made unique,
+ * so a file being played is never overwritten). Returns an error message, or null.
+ */
 private fun copyIn(
     context: Context,
     uri: Uri,
-) {
-    val dir = context.getExternalFilesDir(null) ?: return
-    val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "picked"
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        File(dir, name).outputStream().use { input.copyTo(it) }
+    fallbackName: String,
+): String? {
+    val dir = context.getExternalFilesDir(null) ?: return null
+    val name =
+        displayName(context, uri)
+            ?.replace(Regex("[/:\\\\]"), "_")
+            ?.ifBlank { null } ?: fallbackName
+    val target = uniqueFile(dir, name)
+    val temp = File(dir, ".${target.name}.part")
+    return try {
+        val input = context.contentResolver.openInputStream(uri) ?: throw IOException(uri.toString())
+        input.use { inp -> temp.outputStream().use { inp.copyTo(it) } }
+        if (!temp.renameTo(target)) throw IOException(target.name)
+        null
+    } catch (e: IOException) {
+        temp.delete()
+        e.message ?: e.toString()
+    } catch (e: SecurityException) {
+        temp.delete()
+        e.message ?: e.toString()
     }
+}
+
+private fun displayName(
+    context: Context,
+    uri: Uri,
+): String? =
+    context.contentResolver
+        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+/** `name`, or `name (2)`, `name (3)`… before the extension, whichever doesn't exist yet. */
+private fun uniqueFile(
+    dir: File,
+    name: String,
+): File {
+    val base = name.substringBeforeLast('.')
+    val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+    return generateSequence(1) { it + 1 }
+        .map { n -> File(dir, if (n == 1) name else "$base ($n)$ext") }
+        .first { !it.exists() }
 }
 
 private fun formatMs(ms: ULong?): String? {

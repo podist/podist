@@ -22,5 +22,7 @@
     <string name="debug_forward">fwd</string>
     <string name="debug_speed">speed</string>
     <string name="debug_add_file">add file…</string>
+    <string name="debug_refresh">refresh</string>
+    <string name="debug_picked_name">picked file</string>
     <string name="debug_no_files">no files: adb push to Android/data/io.github.podist.app/files</string>
 </resources>
