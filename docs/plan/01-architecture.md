@@ -138,7 +138,8 @@ pub trait AppEvents: Send + Sync {
   `checkpoint_db` (non-blocking) and `cache_missing` (a restore: refresh rebuilds). The
   browse tree is `browse_children(BrowseNode) -> Option<Vec<BrowseItem>>` (async; `None`
   for a podcast that isn't there); Kotlin's `BrowseTree` maps nodes to media ids and names
-  the fixed folders.
+  the fixed folders. Artwork adds `podcast_artwork` and `episode_artwork(id, ArtworkSize)`
+  (file paths; fetched and derived on first use).
 - Each control call returns its command number; `PlayerState.last_command` is the last one
   handled, so a state that carries it already reflects the call. `RustPlayer` keeps Media3's
   expected state (e.g. the seek target) until then instead of showing a stale state.

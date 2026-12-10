@@ -24,6 +24,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.ArtworkSize
 import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PlayerState
 import io.github.podist.app.core.SkipDirection
@@ -32,6 +33,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 
 /** Fixed skip steps until smart skip (M8); Rust applies them, Media3 only displays them. */
 private const val BACK_MS = 15_000L
@@ -163,18 +167,38 @@ class RustPlayer(
                 } catch (e: AppException) {
                     return@launch
                 }
-            if (item !== placeholder) return@launch
-            item =
-                placeholder
-                    .buildUpon()
-                    .setMediaMetadata(
-                        MediaMetadata
-                            .Builder()
-                            .setTitle(titles.title)
-                            .setArtist(titles.podcastTitle)
-                            .build(),
-                    ).build()
-            invalidateState()
+            updateMetadata(placeholder.mediaId) { it.setTitle(titles.title).setArtist(titles.podcastTitle) }
+        }
+        loadArtwork(placeholder.mediaId)
+    }
+
+    /** Changes the current item's metadata, if it's still [mediaId]. */
+    private fun updateMetadata(
+        mediaId: String,
+        change: (MediaMetadata.Builder) -> MediaMetadata.Builder,
+    ) {
+        val current = item?.takeIf { it.mediaId == mediaId } ?: return
+        item = current.buildUpon().setMediaMetadata(change(current.mediaMetadata.buildUpon()).build()).build()
+        invalidateState()
+    }
+
+    /**
+     * An episode's 512 px artwork for the notification and lock screen (03, 05): as bytes,
+     * since the system UI can't read the app's files.
+     */
+    private fun loadArtwork(mediaId: String) {
+        val episode = episodeOf(mediaId) ?: return
+        scope.launch {
+            val bytes =
+                try {
+                    val path = core.episodeArtwork(episode, ArtworkSize.MEDIUM) ?: return@launch
+                    withContext(Dispatchers.IO) { File(path).readBytes() }
+                } catch (e: AppException) {
+                    return@launch
+                } catch (e: IOException) {
+                    return@launch
+                }
+            updateMetadata(mediaId) { it.setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER) }
         }
     }
 
@@ -313,6 +337,7 @@ class RustPlayer(
             return handled(core.pause())
         }
         item = next
+        loadArtwork(next.mediaId)
         itemId = itemIdOf(next.mediaId) ?: 0uL
         startMs = if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs
         startExplicit = startPositionMs != C.TIME_UNSET
