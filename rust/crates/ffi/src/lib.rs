@@ -652,7 +652,9 @@ impl App {
     ) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.set_episode_order(podcast, order.map(Into::into))?))
-            .await
+            .await?;
+        self.player.recheck_next();
+        Ok(())
     }
 
     /// Sets the podcast's skip at start and played tail, in seconds (0 = off).
@@ -700,7 +702,9 @@ impl App {
     pub async fn set_podcast_auto_play(&self, podcast: i64, on: bool) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.set_auto_play_next(podcast, on)?))
-            .await
+            .await?;
+        self.player.recheck_next();
+        Ok(())
     }
 
     /// The children of a browse node (05), or `None` for a podcast that isn't there.
@@ -738,7 +742,9 @@ impl App {
     pub async fn mark_played(&self, episode: i64, played: bool) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.mark_played(episode, played)?))
-            .await
+            .await?;
+        self.player.recheck_next();
+        Ok(())
     }
 
     /// Sets the podcast's speed (D39); if one of its episodes is playing, it changes now.
@@ -2148,10 +2154,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(downloaded, "episode 3 was opened");
-        // ...until auto-play is turned off: the next check drops it, and 2 just ends.
+        // ...until auto-play is turned off: checked again at once, it goes, and 2 just ends.
         app.set_podcast_auto_play(id, false).await.unwrap();
         assert!(!app.podcast_settings(id).await.unwrap().auto_play_next);
-        std::thread::sleep(Duration::from_millis(5_500));
+        std::thread::sleep(Duration::from_millis(500)); // checked again at once
         app.seek_to(39_000);
         wait_until("episode 2 ends", || {
             app.player_state().state == PlaybackState::Ended
@@ -2375,6 +2381,216 @@ mod tests {
         p.load_with(1, Some(0), Cancel::default(), true, first);
         p.play();
         p
+    }
+
+    #[test]
+    fn auto_play_off_late_stops_after_the_item_even_once_the_next_decodes() {
+        let events = Arc::new(Recorder::default());
+        let wanted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let still = Arc::clone(&wanted);
+        let next = player::NextProvider {
+            which: Arc::new(move |item| {
+                (item == 1 && still.load(std::sync::atomic::Ordering::SeqCst)).then_some(2)
+            }),
+            open: Arc::new(|_, _| wav_opened(8)),
+        };
+        let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
+        let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
+        p.load_with(
+            1,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| wav_opened(8)),
+        );
+        p.play();
+        // Item 2 is queued at once (8 s is under 30 s); the engine's ring runs 4 s ahead, so
+        // by 4 s it's decoding. Turned off then, the 5 s check finds it with 3 s to go.
+        wait_until("item 1 at 4 s", || {
+            p.state().position_ms.is_some_and(|ms| ms > 4_000)
+        });
+        wanted.store(false, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(4_500));
+        wait_until("item 1 ends", || p.state().state == PlaybackState::Ended);
+        assert_eq!(p.state().item_id, Some(1));
+        assert!(
+            events.advanced.lock().unwrap().is_empty(),
+            "item 2 never played"
+        );
+        assert_eq!(p.library_item(), Some(1));
+    }
+
+    #[test]
+    fn a_replaced_next_item_plays_instead() {
+        let events = Arc::new(Recorder::default());
+        let next_is = Arc::new(std::sync::Mutex::new(2_u64));
+        let which = Arc::clone(&next_is);
+        let next = player::NextProvider {
+            which: Arc::new(move |item| (item == 1).then(|| *which.lock().unwrap())),
+            open: Arc::new(|_, _| wav_opened(2)),
+        };
+        let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
+        let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
+        p.load_with(
+            1,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| wav_opened(6)),
+        );
+        p.play();
+        // Item 2 is queued (and decoding by 2 s); then item 3 is wanted instead.
+        wait_until("item 1 at 3 s", || {
+            p.state().position_ms.is_some_and(|ms| ms > 3_000)
+        });
+        *next_is.lock().unwrap() = 3;
+        p.recheck_next();
+        std::thread::sleep(Duration::from_millis(3_500));
+        wait_until("item 3 follows", || *events.advanced.lock().unwrap() == [3]);
+        assert_eq!(p.library_item(), Some(3));
+    }
+
+    #[test]
+    fn auto_play_off_and_on_again_near_the_end_plays_the_next_once() {
+        let events = Arc::new(Recorder::default());
+        let wanted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let still = Arc::clone(&wanted);
+        let next = player::NextProvider {
+            which: Arc::new(move |item| {
+                (item == 1 && still.load(std::sync::atomic::Ordering::SeqCst)).then_some(2)
+            }),
+            open: Arc::new(|_, _| wav_opened(2)),
+        };
+        let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
+        let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
+        p.load_with(
+            1,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| wav_opened(5)),
+        );
+        p.play();
+        wait_until("item 1 at 2 s", || {
+            p.state().position_ms.is_some_and(|ms| ms > 2_000)
+        });
+        // Off (item 2 is already decoding), then on again: one new instance of 2 follows.
+        let set = |on: bool| {
+            wanted.store(on, std::sync::atomic::Ordering::SeqCst);
+            p.recheck_next();
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        set(false);
+        set(true);
+        wait_until("item 2 follows", || *events.advanced.lock().unwrap() == [2]);
+        wait_until("and ends", || p.state().state == PlaybackState::Ended);
+        assert_eq!(*events.advanced.lock().unwrap(), [2], "once");
+        assert_eq!(p.state().item_id, Some(2));
+        assert!(events.errors.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_load_that_fails_to_open_leaves_nothing_to_follow() {
+        let events = Arc::new(Recorder::default());
+        let p = player_with(&events, Box::new(|| wav_opened(2)));
+        // Item 2 is queued behind item 1 at once; then a load fails.
+        std::thread::sleep(Duration::from_millis(500));
+        p.load_with(
+            9,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| Err("offline".into())),
+        );
+        wait_until("the load fails", || {
+            !events.errors.lock().unwrap().is_empty()
+        });
+        p.play();
+        // Item 1 plays out (1.5 s left) and playback ends there: item 2 (2 s) never plays.
+        std::thread::sleep(Duration::from_millis(2_500));
+        assert_eq!(p.state().state, PlaybackState::Ended);
+    }
+
+    /// A decoder that stalls after `chunks` chunks, like a stream short of data, until its
+    /// source is cancelled.
+    struct Stall {
+        inner: Box<dyn Decoder>,
+        chunks: usize,
+        cancel: Cancel,
+    }
+
+    impl Decoder for Stall {
+        fn format(&self) -> audio_engine::decode::Format {
+            self.inner.format()
+        }
+        fn duration_ms(&self) -> Option<u64> {
+            self.inner.duration_ms()
+        }
+        fn next_chunk(
+            &mut self,
+            out: &mut Vec<f32>,
+        ) -> Result<bool, audio_engine::decode::DecodeError> {
+            if self.chunks == 0 {
+                while !self.cancel.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                return Err(std::io::Error::other("cancelled").into());
+            }
+            self.chunks -= 1;
+            self.inner.next_chunk(out)
+        }
+        fn seek(&mut self, ms: u64) -> Result<u64, audio_engine::decode::DecodeError> {
+            self.inner.seek(ms)
+        }
+    }
+
+    #[test]
+    fn leaving_a_stalled_stream_reports_no_error() {
+        let events = Arc::new(Recorder::default());
+        // The source's cancel is its entry's: a load cancels it.
+        let cancel = Cancel::default();
+        let stalled = cancel.clone();
+        let next = player::NextProvider {
+            which: Arc::new(|_| None),
+            open: Arc::new(|_, _| wav_opened(2)),
+        };
+        let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
+        let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
+        p.load_with(
+            1,
+            Some(0),
+            cancel,
+            true,
+            Box::new(move || {
+                let mut opened = wav_opened(10)?;
+                opened.decoder = Box::new(Stall {
+                    inner: opened.decoder,
+                    chunks: 3,
+                    cancel: stalled,
+                });
+                Ok(opened)
+            }),
+        );
+        p.play();
+        wait_until("it stalls", || p.state().state == PlaybackState::Buffering);
+        std::thread::sleep(Duration::from_millis(300));
+        // The other one opens slowly: the stalled one's failure arrives meanwhile.
+        p.load_with(
+            3,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                wav_opened(2)
+            }),
+        );
+        wait_until("the other one plays", || {
+            let s = p.state();
+            s.item_id == Some(3) && s.state == PlaybackState::Playing
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(*events.errors.lock().unwrap(), []);
     }
 
     #[test]

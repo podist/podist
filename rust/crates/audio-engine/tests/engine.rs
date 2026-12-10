@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use audio_engine::decode::{DecodeError, Decoder, Format, SymphoniaDecoder};
-use audio_engine::engine::{Engine, EngineConfig, EngineError, EngineEvent, State};
+use audio_engine::engine::{Engine, EngineConfig, EngineError, EngineEvent, State, Status};
 
 const DEFAULT_IDLE: Duration = audio_engine::engine::DEFAULT_IDLE_STOP;
 use audio_engine::pipeline::Item;
@@ -151,7 +151,7 @@ fn plays_pauses_and_reports_position() {
     let (mut e, slot) = engine();
     assert_eq!(e.update().state, State::Idle);
     assert_eq!(e.sink_info().sample_rate, RATE);
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     assert_eq!(e.update().state, State::Paused);
     e.play();
@@ -179,7 +179,7 @@ fn plays_pauses_and_reports_position() {
 #[test]
 fn seek_lands_where_asked() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render(&slot, 100);
@@ -204,26 +204,69 @@ fn seek_lands_where_asked() {
 }
 
 #[test]
-fn a_cleared_next_item_does_not_play() {
+fn stopping_after_an_item_drops_the_next_even_once_it_decodes() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_48k_mono.wav")); // 0.5 s
-    e.queue_next(item(2, "tone_48k_mono.wav"));
-    e.clear_next();
+    e.set_current(item(1, "tone_48k_mono.wav")); // 0.5 s
+    e.set_next(1, Some(item(2, "tone_48k_mono.wav")));
     settle();
     e.play();
-    render_realtime(&slot, 1100);
+    // The ring holds both items by now: the second is already decoding.
+    let first = render_realtime(&slot, 200);
+    e.set_next(1, None);
+    settle();
+    let rest = render_realtime(&slot, 900);
     wait_for(&mut e, State::Ended);
     assert_eq!(
         e.take_events(),
         [EngineEvent::Started(1), EngineEvent::Ended(1)]
+    );
+    // Item 1 still plays to its end (about 0.3 s more), then silence.
+    let heard = |audio: &[f32]| audio.iter().filter(|s| s.abs() > 1e-3).count() / 2;
+    assert!(
+        heard(&first) + heard(&rest) > 20_000,
+        "item 1's rest was played"
+    );
+    assert!(heard(&rest[2 * 48_000 * 4 / 10..]) == 0, "nothing after it");
+}
+
+#[test]
+fn stopping_after_an_item_too_late_changes_nothing() {
+    let (mut e, slot) = engine();
+    e.set_current(item(1, "tone_48k_mono.wav"));
+    e.set_next(1, Some(item(2, "tone_48k_mono.wav")));
+    settle();
+    e.play();
+    render_realtime(&slot, 700); // into item 2
+    e.set_next(1, None);
+    settle();
+    let after = render_realtime(&slot, 500);
+    // Item 2 plays on untouched: no dropout in its remaining ~0.25 s.
+    let (frames, _) = after[..2 * 12_000].as_chunks::<2>();
+    let longest = frames
+        .iter()
+        .fold((0, 0), |(longest, run), f| {
+            let run = if f[0].abs() < 1e-3 { run + 1 } else { 0 };
+            (longest.max(run), run)
+        })
+        .0;
+    assert!(longest < 480, "a gap of {longest} frames");
+    wait_for(&mut e, State::Ended);
+    assert_eq!(
+        e.take_events(),
+        [
+            EngineEvent::Started(1),
+            EngineEvent::Ended(1),
+            EngineEvent::Started(2),
+            EngineEvent::Ended(2)
+        ]
     );
 }
 
 #[test]
 fn gapless_next_item_and_end_events() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_48k_mono.wav")); // 0.5 s
-    e.queue_next(item(2, "tone_48k_mono.wav"));
+    e.set_current(item(1, "tone_48k_mono.wav")); // 0.5 s
+    e.set_next(1, Some(item(2, "tone_48k_mono.wav")));
     settle();
     e.play();
     let audio = render_realtime(&slot, 1100);
@@ -254,7 +297,7 @@ fn gapless_next_item_and_end_events() {
 #[test]
 fn speed_change_applies_at_once() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render(&slot, 100);
@@ -293,7 +336,7 @@ impl Decoder for Failing {
 #[test]
 fn failures_are_reported() {
     let (mut e, _slot) = engine();
-    e.load(Item {
+    e.set_current(Item {
         id: 9,
         decoder: Box::new(Failing),
         start_ms: 0,
@@ -316,7 +359,7 @@ fn failures_are_reported() {
 fn buffering_while_waiting_for_audio() {
     let (mut e, slot) = engine();
     e.play();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     render(&slot, 10); // before the decode thread has pushed anything (usually)
     let s = e.update().state;
     assert!(matches!(s, State::Buffering | State::Playing), "{s:?}");
@@ -370,7 +413,7 @@ fn plays_through_with_a_ring_smaller_than_the_item() {
         ..EngineConfig::default()
     };
     let mut e = Engine::new(Box::new(sink), config).unwrap();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     let audio = render_realtime(&slot, 900);
@@ -384,7 +427,7 @@ fn plays_through_with_a_ring_smaller_than_the_item() {
 #[test]
 fn speed_set_before_playback_starts_at_the_beginning() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle(); // the ring fills at 1.0x
     e.set_speed(1.5);
     settle();
@@ -402,8 +445,8 @@ fn speed_set_before_playback_starts_at_the_beginning() {
 #[test]
 fn seek_back_near_the_end_reports_no_false_start() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_48k_mono.wav")); // 0.5 s; the next one decodes into the ring too
-    e.queue_next(item(2, "tone_48k_mono.wav"));
+    e.set_current(item(1, "tone_48k_mono.wav")); // 0.5 s; the next one decodes into the ring too
+    e.set_next(1, Some(item(2, "tone_48k_mono.wav")));
     settle();
     e.play();
     render_realtime(&slot, 300);
@@ -426,11 +469,11 @@ fn seek_back_near_the_end_reports_no_false_start() {
 #[test]
 fn an_end_heard_before_a_load_is_not_lost() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_48k_mono.wav"));
+    e.set_current(item(1, "tone_48k_mono.wav"));
     settle();
     e.play();
     render_realtime(&slot, 600); // past its end, no update yet
-    e.load(item(2, "tone_48k_mono.wav"));
+    e.set_current(item(2, "tone_48k_mono.wav"));
     settle();
     render_realtime(&slot, 50);
     e.update();
@@ -443,12 +486,15 @@ fn an_end_heard_before_a_load_is_not_lost() {
 #[test]
 fn failures_come_in_time_order() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_48k_mono.wav"));
-    e.queue_next(Item {
-        id: 2,
-        decoder: Box::new(Failing),
-        start_ms: 0,
-    });
+    e.set_current(item(1, "tone_48k_mono.wav"));
+    e.set_next(
+        1,
+        Some(Item {
+            id: 2,
+            decoder: Box::new(Failing),
+            start_ms: 0,
+        }),
+    );
     settle();
     e.play();
     render_realtime(&slot, 200);
@@ -561,7 +607,7 @@ fn render_as(slot: &Slot, ms: u64, rate: u32, channels: usize) {
 #[test]
 fn paused_long_enough_the_stream_stops_and_play_restarts_it() {
     let mut r = rig(Duration::from_millis(50));
-    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     r.engine.play();
     render_as(&r.slot, 200, RATE, 2);
@@ -589,7 +635,7 @@ fn paused_long_enough_the_stream_stops_and_play_restarts_it() {
 #[test]
 fn a_dead_stream_is_reopened_with_the_same_session() {
     let mut r = rig(DEFAULT_IDLE);
-    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     r.engine.play();
     render_as(&r.slot, 200, RATE, 2);
@@ -617,7 +663,7 @@ fn a_dead_stream_is_reopened_with_the_same_session() {
 #[test]
 fn a_new_device_format_rebuilds_and_continues_from_the_same_place() {
     let mut r = rig(DEFAULT_IDLE);
-    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     r.engine.play();
     render_as(&r.slot, 200, RATE, 2);
@@ -639,7 +685,7 @@ fn a_new_device_format_rebuilds_and_continues_from_the_same_place() {
 #[test]
 fn a_seek_while_idle_stopped_is_prompt_and_lands() {
     let mut r = rig(Duration::from_millis(50));
-    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     r.engine.play();
     render_as(&r.slot, 100, RATE, 2);
@@ -666,8 +712,8 @@ fn a_seek_while_idle_stopped_is_prompt_and_lands() {
 #[test]
 fn an_end_just_before_a_format_change_is_reported() {
     let mut r = rig(DEFAULT_IDLE);
-    r.engine.load(item(1, "tone_48k_mono.wav"));
-    r.engine.queue_next(item(2, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(1, "tone_48k_mono.wav"));
+    r.engine.set_next(1, Some(item(2, "tone_44k_stereo.flac")));
     settle();
     r.engine.play();
     render_as(&r.slot, 600, RATE, 2); // past item 1's end, no update yet
@@ -682,7 +728,7 @@ fn an_end_just_before_a_format_change_is_reported() {
 #[test]
 fn a_format_change_before_playing_starts_at_the_beginning() {
     let mut r = rig(DEFAULT_IDLE);
-    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(1, "tone_44k_stereo.flac"));
     settle(); // the ring fills, nothing heard
     *r.format.lock().unwrap() = (44_100, 2);
     r.dead.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -698,7 +744,7 @@ fn a_format_change_before_playing_starts_at_the_beginning() {
 #[test]
 fn position_survives_a_format_change_while_paused() {
     let mut r = rig(DEFAULT_IDLE);
-    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     r.engine.play();
     render_as(&r.slot, 200, RATE, 2);
@@ -715,7 +761,7 @@ fn position_survives_a_format_change_while_paused() {
 #[test]
 fn the_stream_idle_stops_after_playback_ends() {
     let mut r = rig(Duration::from_millis(50));
-    r.engine.load(item(1, "tone_48k_mono.wav"));
+    r.engine.set_current(item(1, "tone_48k_mono.wav"));
     settle();
     r.engine.play();
     render_as(&r.slot, 600, RATE, 2);
@@ -730,7 +776,7 @@ fn the_stream_idle_stops_after_playback_ends() {
 #[test]
 fn a_restart_after_the_end_replays_nothing() {
     let mut r = rig(DEFAULT_IDLE);
-    r.engine.load(item(1, "tone_48k_mono.wav"));
+    r.engine.set_current(item(1, "tone_48k_mono.wav"));
     settle();
     r.engine.play();
     render_as(&r.slot, 600, RATE, 2);
@@ -755,13 +801,13 @@ fn a_restart_after_the_end_replays_nothing() {
 #[test]
 fn an_item_loaded_before_an_idle_stop_starts_at_its_beginning() {
     let mut r = rig(Duration::from_millis(50));
-    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     r.engine.play();
     render_as(&r.slot, 200, RATE, 2);
     r.engine.pause();
     render_as(&r.slot, 30, RATE, 2);
-    r.engine.load(item(2, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(2, "tone_44k_stereo.flac"));
     settle(); // B fills the ring
     r.engine.update(); // a load counts as activity; the idle timer starts again here
     thread::sleep(Duration::from_millis(80));
@@ -781,7 +827,7 @@ fn an_item_loaded_before_an_idle_stop_starts_at_its_beginning() {
 #[test]
 fn a_seek_survives_a_later_restart() {
     let mut r = rig(Duration::from_millis(50));
-    r.engine.load(item(1, "tone_44k_stereo.flac"));
+    r.engine.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     r.engine.play();
     render_as(&r.slot, 100, RATE, 2);
@@ -805,14 +851,14 @@ fn a_seek_survives_a_later_restart() {
 #[test]
 fn a_seek_right_after_a_load_moves_the_new_item() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render(&slot, 200);
     e.pause();
     render(&slot, 30);
     e.update();
-    e.load(item(2, "tone_44k_stereo.flac"));
+    e.set_current(item(2, "tone_44k_stereo.flac"));
     e.seek(500);
     settle();
     e.play();
@@ -826,7 +872,7 @@ fn a_seek_right_after_a_load_moves_the_new_item() {
 #[test]
 fn a_seek_while_paused_reports_the_target() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render(&slot, 200);
@@ -846,7 +892,7 @@ fn a_seek_while_paused_reports_the_target() {
 #[test]
 fn a_seek_past_the_end_ends_the_item() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render_realtime(&slot, 100);
@@ -863,7 +909,7 @@ fn a_seek_past_the_end_ends_the_item() {
 #[test]
 fn a_seek_while_playing_reports_the_target_until_new_audio() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render_realtime(&slot, 100);
@@ -879,7 +925,7 @@ fn a_seek_while_playing_reports_the_target_until_new_audio() {
 #[test]
 fn a_seek_past_the_end_reports_the_end() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render_realtime(&slot, 100);
@@ -903,7 +949,7 @@ fn a_seek_past_the_end_reports_the_end() {
 #[test]
 fn a_start_past_the_end_ends() {
     let (mut e, slot) = engine();
-    e.load(Item {
+    e.set_current(Item {
         start_ms: 2_000_000,
         ..item(1, "tone_44k_stereo.flac")
     });
@@ -920,11 +966,11 @@ fn a_start_past_the_end_ends() {
 #[test]
 fn a_skip_after_a_load_counts_from_the_new_start() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render_realtime(&slot, 500);
-    e.load(item(2, "tone_44k_stereo.flac"));
+    e.set_current(item(2, "tone_44k_stereo.flac"));
     e.skip_by(200);
     let pos = e.update().position.unwrap();
     assert_eq!((pos.source, pos.ms), (2, 200));
@@ -934,7 +980,7 @@ fn a_skip_after_a_load_counts_from_the_new_start() {
 #[test]
 fn repeated_skips_after_a_load_add_up() {
     let (mut e, _slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     for _ in 0..3 {
         e.skip_by(200);
@@ -947,7 +993,7 @@ fn repeated_skips_after_a_load_add_up() {
 #[test]
 fn an_end_waits_for_the_device_latency() {
     let (mut e, slot) = engine_with_latency(Some(9_600)); // 200 ms
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render(&slot, 1_100); // the 1 s file has left the ring; ~900 ms heard
@@ -963,12 +1009,12 @@ fn an_end_waits_for_the_device_latency() {
 #[test]
 fn reloading_the_same_item_starts_it_again() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render_realtime(&slot, 100);
     e.take_events();
-    e.load(Item {
+    e.set_current(Item {
         start_ms: 500,
         ..item(1, "tone_44k_stereo.flac")
     });
@@ -989,7 +1035,7 @@ fn reloading_the_same_item_starts_it_again() {
 #[test]
 fn back_to_back_seeks_then_past_the_end_ends() {
     let (mut e, slot) = engine();
-    e.load(item(1, "tone_44k_stereo.flac"));
+    e.set_current(item(1, "tone_44k_stereo.flac"));
     settle();
     e.play();
     render_realtime(&slot, 100);
@@ -1001,4 +1047,69 @@ fn back_to_back_seeks_then_past_the_end_ends() {
         render(&slot, 10);
         assert!(start.elapsed() < Duration::from_secs(5), "never ended");
     }
+}
+
+/// The status once request `revision` is applied (as a caller of the engine waits for it),
+/// the device calling back meanwhile (silence while paused) like a real one.
+fn applied(e: &mut Engine, slot: &Slot, revision: u64) -> Status {
+    let start = std::time::Instant::now();
+    loop {
+        let s = e.update();
+        if s.revision >= revision {
+            return s;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "revision {revision} never applied"
+        );
+        render(slot, 10);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_status_reports_current_next_and_the_revision_applied() {
+    let (mut e, slot) = engine();
+    let r1 = e.set_current(item(1, "tone_48k_mono.wav"));
+    let s = applied(&mut e, &slot, r1);
+    assert_eq!((s.revision, s.current, s.next), (r1, Some(1), None));
+    let r2 = e.set_next(1, Some(item(2, "tone_48k_mono.wav")));
+    assert!(r2 > r1);
+    let s = applied(&mut e, &slot, r2);
+    assert_eq!((s.revision, s.current, s.next), (r2, Some(1), Some(2)));
+    // Replaced, then dropped: the status follows.
+    let r3 = e.set_next(1, Some(item(3, "tone_48k_mono.wav")));
+    assert_eq!(applied(&mut e, &slot, r3).next, Some(3));
+    let r4 = e.set_next(1, None);
+    let s = applied(&mut e, &slot, r4);
+    assert_eq!((s.revision, s.next), (r4, None));
+    // Requests that apply at once count too.
+    let r5 = e.pause();
+    assert_eq!(e.update().revision, r5);
+}
+
+#[test]
+fn a_next_entry_set_after_the_end_plays_at_once() {
+    let (mut e, slot) = engine();
+    e.set_current(item(1, "tone_48k_mono.wav")); // 0.5 s
+    settle();
+    e.play();
+    render_realtime(&slot, 700);
+    wait_for(&mut e, State::Ended);
+    let r = e.set_next(1, Some(item(2, "tone_48k_mono.wav")));
+    applied(&mut e, &slot, r);
+    render_realtime(&slot, 200);
+    let s = e.update();
+    assert_eq!((s.state, s.current), (State::Playing, Some(2)));
+    // Not after something else: an entry that isn't heard any more changes nothing.
+    let r = e.set_next(1, Some(item(3, "tone_48k_mono.wav")));
+    assert_eq!(applied(&mut e, &slot, r).next, None);
+    assert_eq!(
+        e.take_events(),
+        [
+            EngineEvent::Started(1),
+            EngineEvent::Ended(1),
+            EngineEvent::Started(2)
+        ]
+    );
 }

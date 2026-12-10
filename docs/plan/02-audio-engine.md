@@ -76,14 +76,19 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   AAC-LC gapless is not supported by symphonia; accepted.
 - If the next episode is not downloaded and not buffered enough, pause at the boundary with
   state `Buffering` rather than playing a partial start.
-  Implementation: the next episode is resolved again every 5 s until the end, so a changed
-  setting or played mark (or a failed open, retried) takes effect; under 15 s before the
-  end a queued episode stays (the 4 s ring may be decoding it at up to 3x). If it hasn't
-  opened by the end, the player shows `Buffering` there and it becomes the current item
-  once it opens; a pause before then drops it, and a failed open ends playback with the
-  error. An episode of unknown duration has its next one resolved at its end (and waited
-  for there). A next episode that opened but is short of data waits in `Buffering` like
-  any stream. A failed current episode is never followed (the engine drops what's queued).
+  Implementation (D52): the player asks the policy what follows the current entry 30 s
+  before its end, again every 5 s, and at once when auto-play, a played mark or the order
+  changes. When the answer changes it opens that episode and sets it as the engine's next
+  entry (`set_next(current, entry)`), or sets none; the engine reports what it holds. A
+  change takes effect up to the boundary (the engine discards a next entry's unheard
+  audio if needed); once the next entry is heard it's too late, and the status shows it as
+  current (its download may carry on; that's fine). A load also sets "nothing follows" for
+  the entry it replaces, so a load that fails to open leaves nothing to follow. If the next
+  entry hasn't opened by the end, the player shows `Buffering` there and it plays once it
+  opens (`set_next` on an ended entry); a pause before then gives it up, and a failed open
+  ends playback with the error. An episode of unknown duration has its next one asked for
+  at its end. A next entry that opened but is short of data buffers like any stream. A
+  failed current entry is never followed (the engine plays nothing after a failure).
 
 ## Skip at start (R15)
 - Applies only when an episode starts at position 0: play on an unplayed episode, auto-play
@@ -167,6 +172,32 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   or a changed `Content-Length`, means the file changed (dynamic ads): discard the partial
   file, restart, seek by time. Never splice (L1).
 
+## Engine interface and who owns what (D52)
+The engine is driven like a small REST resource, not by remote procedure calls: the caller
+sets what it wants and reads back what is, and every change is answered.
+- **Engine** (MIT, knows no podcasts) owns what is in the audio path: the current entry,
+  the entry after it, the transition between them, positions. It is the only truth for
+  what plays and what follows; it never decides what should.
+- **Player** (`ffi`) owns library meaning: which episode should follow (the policy),
+  opening sources, positions and played marks, retries. It never mirrors the engine's
+  queue or infers what a request did: it reads the engine's status.
+- **`RustPlayer`** (Kotlin) maps the player's state to Media3; no playback logic.
+
+Resources and requests:
+- An *entry* is a decoder, a start position and a *key* chosen by the caller, unique per
+  entry for the engine's lifetime (an episode played twice is two entries).
+- `set_current(entry)`: replaces everything, current and next.
+- `set_next(after, Some(entry) | None)`: what follows entry `after` (`None`: stop after it).
+  Conditional on `after`, like `If-Match`: while `after` decodes, the queue is replaced;
+  if decoding moved past it but `after` is still heard, the unheard audio is discarded and
+  `after`'s rest decoded again; if `after` has ended (or its tail is all that's left), the
+  entry plays right after it; once `after` isn't heard any more, the request does nothing.
+- `seek`, `skip_by`, `set_speed`, `play`, `pause` change the same state.
+- Every request returns a *revision*. `Engine::update` returns a consistent `Status`:
+  `revision` (every request up to it is applied, nothing later shows), `current` (the key
+  heard, or set and not yet heard), `next` (the key the engine holds after it), play state,
+  position, speed; events (started, ended, failed) carry keys.
+
 ## Pipeline and engine (`audio-engine::pipeline`, `audio-engine::engine`)
 - `Pipeline` (synchronous, testable offline): items (decoder + opaque id + start ms) → channel
   map → resample → stretch → device-format blocks, plus events keyed by ring frame: clock
@@ -180,8 +211,9 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   the front of the queue, rewound to their starts, ahead of anything queued with
   `queue_next`. A seek naming an unknown item does nothing.
 - `Engine`: opens the sink, runs the decode thread (pipeline → ring), and gives the caller
-  load / queue_next / play / pause / seek / set_speed plus `update()` (state, position, speed,
-  underruns) and events: `Started`, `Ended` (last frame heard), `Failed`. Events come from the
+  `set_current` / `set_next` / `play` / `pause` / `seek` / `skip_by` / `set_speed` (each
+  returning its revision, D52) plus `update()` (revision, state, position, current and next
+  entries, speed, underruns) and events: `Started`, `Ended` (last frame heard), `Failed`. Events come from the
   segment boundaries and item ends crossed since the last update, in time order, so nothing is
   missed between polls. States: Idle, Playing, Paused, Buffering, Ended.
 - Every discard (load, seek, speed) truncates what the decode thread had published at the

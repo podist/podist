@@ -166,9 +166,41 @@ impl Pipeline {
         }
     }
 
-    /// Drops the item queued by [`Self::queue_next`], if it hasn't started decoding.
-    pub fn clear_next(&mut self) {
+    /// Drops every item waiting after the current one: queued, or rewound by a seek.
+    pub fn drop_queued(&mut self) {
         self.next = None;
+        self.rewound.clear();
+    }
+
+    /// The item decoding now, if any.
+    #[must_use]
+    pub fn current_id(&self) -> Option<SourceId> {
+        self.current.as_ref().map(|a| a.id)
+    }
+
+    /// Whether item `id` is held: current, or ended and still returnable to.
+    #[must_use]
+    pub fn holds(&self, id: SourceId) -> bool {
+        self.current_id() == Some(id) || self.history.iter().any(|a| a.id == id)
+    }
+
+    /// The item that ended last (it may still be audible), if any.
+    #[must_use]
+    pub fn last_ended(&self) -> Option<SourceId> {
+        self.history.back().map(|a| a.id)
+    }
+
+    /// Every item held, in play order: recently ended ones (perhaps still audible), the
+    /// current one, then those waiting (rewound, queued).
+    #[must_use]
+    pub fn lineup(&self) -> Vec<SourceId> {
+        self.history
+            .iter()
+            .map(|a| a.id)
+            .chain(self.current.as_ref().map(|a| a.id))
+            .chain(self.rewound.iter().map(|i| i.id))
+            .chain(self.next.as_ref().map(|i| i.id))
+            .collect()
     }
 
     /// Whether an item is playing or queued.
@@ -225,6 +257,26 @@ impl Pipeline {
             }
             self.current = target;
         }
+        self.seek_current(ms, events);
+    }
+
+    /// Makes item `id` (the current one, or one that ended and is still audible) current at
+    /// `ms`, and drops everything after it, unseeked: playback ends after `id`. The caller
+    /// must discard output it hasn't played yet. An unknown `id` only drops the queue.
+    pub fn return_to(&mut self, id: SourceId, ms: u64, events: &mut Vec<Event>) {
+        self.failed = false;
+        self.drop_queued();
+        if self.current.as_ref().map(|a| a.id) != Some(id) {
+            let Some(at) = self.history.iter().position(|a| a.id == id) else {
+                return;
+            };
+            self.history.truncate(at + 1);
+            self.current = self.history.pop_back();
+        }
+        self.seek_current(ms, events);
+    }
+
+    fn seek_current(&mut self, ms: u64, events: &mut Vec<Event>) {
         let Some(active) = &mut self.current else {
             return;
         };

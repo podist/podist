@@ -2,8 +2,11 @@
 //! The engine: a sink, a decode thread driving the [`Pipeline`] into the ring, and a
 //! handle for control and status (02, 01 threads).
 //!
-//! Commands that change what is decoded (load, queue, seek, speed) go to the decode thread
-//! over a bounded channel. Play and pause act on the renderer directly. Status and events
+//! The interface is resource-like (02, D52): the caller sets the current entry and the one
+//! after it, and the play state; every request returns a revision, and [`Engine::update`]
+//! reports a consistent [`Status`] with the revision it reflects. Requests that change what
+//! is decoded (current, next, seek, speed) go to the decode thread over a bounded channel.
+//! Play and pause act on the renderer directly. Status and events
 //! are computed on demand from the [`Timeline`] (which ring frame is audible) and the
 //! [`Clock`] (where that frame is in its source). The control logic, stream housekeeping
 //! included (idle stop, reopen after a route change, D35), runs on the caller's thread in
@@ -67,9 +70,17 @@ pub enum State {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Status {
+    /// Every request up to this revision is applied, and nothing a later one changes in
+    /// what's decoded (current, next, position after a seek, speed) shows. Play and pause
+    /// apply at once: the play state is always the latest.
+    pub revision: u64,
     pub state: State,
     /// What is audible and where. `None` before anything has played.
     pub position: Option<Position>,
+    /// The current entry: the one heard, or one set and not yet heard.
+    pub current: Option<SourceId>,
+    /// The entry the engine holds after the current one: it follows without a gap.
+    pub next: Option<SourceId>,
     pub speed: f32,
     pub underruns: u64,
 }
@@ -84,11 +95,20 @@ pub enum EngineEvent {
     Failed { id: SourceId, error: String },
 }
 
+/// A request for the decode thread, with its revision.
+struct Request {
+    revision: u64,
+    command: Command,
+}
+
 enum Command {
     /// The item, and the load's generation (see `Published::load_gen`).
     Load(Item, u64),
-    QueueNext(Item),
-    ClearNext,
+    /// What follows entry `after` (see `Engine::set_next`).
+    SetNext {
+        after: SourceId,
+        item: Option<Item>,
+    },
     Seek {
         id: Option<SourceId>,
         ms: u64,
@@ -151,6 +171,10 @@ struct Published {
     /// The ring frames the last flush discarded: from the first unheard one to the end of
     /// what had been written.
     discarded: Option<(u64, u64)>,
+    /// The revision of the last request the decode thread carried out.
+    applied: u64,
+    /// The entries the pipeline holds, in play order (see `Pipeline::lineup`).
+    lineup: Vec<SourceId>,
 }
 
 fn lock(p: &Mutex<Published>) -> std::sync::MutexGuard<'_, Published> {
@@ -165,7 +189,7 @@ pub struct Engine {
     transport: Transport,
     timeline: Timeline,
     published: Arc<Mutex<Published>>,
-    commands: SyncSender<Command>,
+    commands: SyncSender<Request>,
     thread: Option<JoinHandle<()>>,
     speed: f32,
     /// Number of loads requested; see `Published::load_gen`.
@@ -188,6 +212,10 @@ pub struct Engine {
     last_loaded: Option<SourceId>,
     last_loaded_start: u64,
     seek_gen: u64,
+    /// The last revision given out, and the last one sent to the decode thread (the others
+    /// apply at once).
+    revision: u64,
+    decoder_revision: u64,
 }
 
 impl std::fmt::Debug for Engine {
@@ -249,6 +277,8 @@ impl Engine {
             seek: None,
             load_start: None,
             discarded: None,
+            applied: 0,
+            lineup: Vec::new(),
         }));
         let (commands, rx) = mpsc::sync_channel(16);
         // A route change between open and start: start stopped; the first play/load restarts
@@ -288,6 +318,8 @@ impl Engine {
             last_loaded: None,
             last_loaded_start: 0,
             seek_gen: 0,
+            revision: 0,
+            decoder_revision: 0,
         })
     }
 
@@ -297,43 +329,51 @@ impl Engine {
         self.info
     }
 
-    /// Replaces whatever is playing with `item` (playback state is unchanged: call
-    /// [`Engine::play`] to start).
-    pub fn load(&mut self, item: Item) {
+    /// Sets the current entry, replacing everything (what follows it too). Playback state
+    /// is unchanged: [`Engine::play`] starts it. Keys must be unique per entry.
+    pub fn set_current(&mut self, item: Item) -> u64 {
         self.wake();
         self.hint = None;
         self.load_unheard = true;
         self.last_loaded = Some(item.id);
         self.last_loaded_start = item.start_ms;
         self.load_gen += 1;
-        self.send(Command::Load(item, self.load_gen));
+        self.send(Command::Load(item, self.load_gen))
     }
 
-    /// Plays `item` right after the current item ends, with no gap (R2).
-    pub fn queue_next(&self, item: Item) {
-        self.send(Command::QueueNext(item));
+    /// Sets what follows entry `after`: `item` without a gap (R2), or `None` to stop after
+    /// it. Conditional on `after` (02, D52): while it decodes, the queue is replaced; if
+    /// decoding moved past it while it's still heard, the unheard audio is discarded and its
+    /// rest decoded again; if it has ended, `item` plays right after it. Too late, nothing
+    /// changes: once audio after `after` has gone to the device (up to the output latency
+    /// before it's audible), it can't be recalled. [`Status::next`] shows the outcome.
+    pub fn set_next(&mut self, after: SourceId, item: Option<Item>) -> u64 {
+        self.wake();
+        self.send(Command::SetNext { after, item })
     }
 
-    /// Drops the queued item, unless it has already started decoding (the ring holds up to
-    /// `buffer_ms` ahead of what plays).
-    pub fn clear_next(&self) {
-        self.send(Command::ClearNext);
-    }
-
-    pub fn play(&mut self) {
+    pub fn play(&mut self) -> u64 {
         self.wake();
         self.transport.play();
+        self.applied_now()
     }
 
-    pub fn pause(&mut self) {
+    pub fn pause(&mut self) -> u64 {
         self.idle_since.get_or_insert_with(Instant::now);
         self.transport.pause();
+        self.applied_now()
+    }
+
+    /// A request carried out on this thread, at once.
+    fn applied_now(&mut self) -> u64 {
+        self.revision += 1;
+        self.revision
     }
 
     /// Moves the audible item to `ms`, discarding buffered audio (click-free, 02). Near the
     /// end of an item the next one may already be decoding; the seek still applies to the
     /// one being heard.
-    pub fn seek(&mut self, ms: u64) {
+    pub fn seek(&mut self, ms: u64) -> u64 {
         self.wake();
         let heard = self.update().position.map(|p| p.source);
         // Right after a load, nothing of the new item has been heard: seek in it.
@@ -349,29 +389,30 @@ impl Engine {
             id,
             ms,
             generation: self.seek_gen,
-        });
+        })
     }
 
     /// Skips `delta_ms` from where playback is (back if negative). Right after a load, from
     /// the new item's start, not from what was heard before it.
-    pub fn skip_by(&mut self, delta_ms: i64) {
+    pub fn skip_by(&mut self, delta_ms: i64) -> u64 {
         let base = if self.load_unheard {
             // A seek since the load counts (repeated presses add up).
             Some(self.hint.map_or(self.last_loaded_start, |h| h.position.ms))
         } else {
             self.update().position.map(|p| p.ms)
         };
-        if let Some(ms) = base {
-            self.seek(ms.saturating_add_signed(delta_ms));
+        match base {
+            Some(ms) => self.seek(ms.saturating_add_signed(delta_ms)),
+            None => self.applied_now(),
         }
     }
 
     /// Changes speed (0.5–3.0x, pitch preserved). Takes effect at once: buffered audio is
     /// replaced from the current position at the new speed.
-    pub fn set_speed(&mut self, speed: f32) {
+    pub fn set_speed(&mut self, speed: f32) -> u64 {
         self.wake();
         self.speed = clamp_speed(speed);
-        self.send(Command::SetSpeed(speed));
+        self.send(Command::SetSpeed(speed))
     }
 
     /// Something is about to change what plays: make sure a stream is running.
@@ -553,25 +594,16 @@ impl Engine {
         }
         self.events.extend(timed.into_iter().map(|(_, e)| e));
 
-        // The decode thread has handled the last load and seek (until then, what it
-        // published describes playback before them).
-        let caught_up = published.load_gen == self.load_gen
-            && published.seek.map_or(0, |l| l.generation) == self.seek_gen;
-        let state = if self.load_gen == 0 {
-            State::Idle
-        } else if caught_up
-            && !published.active
-            && published.ends.is_empty()
-            && self.transport.is_starved()
-        {
-            State::Ended
-        } else if self.transport.is_starved() {
-            State::Buffering
-        } else if self.transport.is_playing() {
-            State::Playing
+        // The decode thread has carried out every request (until then, what it published
+        // describes playback before them).
+        let caught_up = published.applied == self.decoder_revision;
+        let revision = if caught_up {
+            self.revision
         } else {
-            State::Paused
+            published.applied
         };
+        let (current, next) = self.current_and_next(position, &published.lineup);
+        let state = self.state(caught_up && !published.active && published.ends.is_empty());
         drop(published);
         // Nothing playing (paused, ended, nothing loaded): run the idle-stop timer.
         if matches!(state, State::Paused | State::Ended | State::Idle) {
@@ -581,11 +613,51 @@ impl Engine {
         }
         self.housekeeping();
         Status {
+            revision,
             state,
             position,
+            current,
+            next,
             speed: self.speed,
             underruns: self.underruns_before + self.transport.underruns(),
         }
+    }
+
+    /// The play state. `all_done`: every request is carried out and everything decoded has
+    /// been heard to its end.
+    fn state(&self, all_done: bool) -> State {
+        if self.load_gen == 0 {
+            State::Idle
+        } else if all_done && self.transport.is_starved() {
+            State::Ended
+        } else if self.transport.is_starved() {
+            State::Buffering
+        } else if self.transport.is_playing() {
+            State::Playing
+        } else {
+            State::Paused
+        }
+    }
+
+    /// The current entry (one set and not yet heard, else the one heard) and the one the
+    /// pipeline holds after it.
+    fn current_and_next(
+        &self,
+        position: Option<Position>,
+        lineup: &[SourceId],
+    ) -> (Option<SourceId>, Option<SourceId>) {
+        let current = if self.load_unheard {
+            self.last_loaded
+        } else {
+            position.map(|p| p.source)
+        };
+        let next = current.and_then(|c| {
+            lineup
+                .iter()
+                .position(|&id| id == c)
+                .and_then(|at| lineup.get(at + 1).copied())
+        });
+        (current, next)
     }
 
     /// Events since the last call, in order. Call [`Engine::update`] first.
@@ -593,15 +665,25 @@ impl Engine {
         std::mem::take(&mut self.events)
     }
 
-    fn send(&self, command: Command) {
+    /// Sends a request to the decode thread; returns its revision.
+    fn send(&mut self, command: Command) -> u64 {
+        self.revision += 1;
+        self.decoder_revision = self.revision;
         // Only fails if the decode thread is gone, i.e. the engine is shutting down.
-        let _ = self.commands.send(command);
+        let _ = self.commands.send(Request {
+            revision: self.revision,
+            command,
+        });
+        self.revision
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.send(Command::Shutdown);
+        let _ = self.commands.send(Request {
+            revision: self.revision,
+            command: Command::Shutdown,
+        });
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -615,7 +697,7 @@ const IDLE_WAIT: Duration = Duration::from_millis(5);
 fn decode_loop(
     pipeline: Pipeline,
     feeder: Feeder,
-    rx: &Receiver<Command>,
+    rx: &Receiver<Request>,
     published: &Mutex<Published>,
     channels: usize,
 ) {
@@ -634,8 +716,8 @@ fn decode_loop(
     };
     loop {
         match thread.next_command(rx) {
-            Ok(command) => {
-                if !thread.handle(command) {
+            Ok(Request { revision, command }) => {
+                if !thread.handle(command, revision) {
                     return;
                 }
             }
@@ -674,7 +756,7 @@ impl DecodeThread<'_> {
     }
 
     /// The next command: waits when there is nothing to do, briefly when the ring is full.
-    fn next_command(&self, rx: &Receiver<Command>) -> Result<Command, TryRecvError> {
+    fn next_command(&self, rx: &Receiver<Request>) -> Result<Request, TryRecvError> {
         if !self.has_pending() && !self.pipeline.is_active() {
             rx.recv().map_err(|_| TryRecvError::Disconnected)
         } else if self.has_pending() && self.feeder.free_frames() == 0 {
@@ -696,12 +778,12 @@ impl DecodeThread<'_> {
             self.pipeline
                 .next_block(&mut self.pending, &mut self.events);
             self.offset = 0;
-            self.publish(None);
+            self.publish(None, None);
         }
     }
 
-    /// Carries out a command. `false` on shutdown.
-    fn handle(&mut self, command: Command) -> bool {
+    /// Carries out a request, published as `revision`. `false` on shutdown.
+    fn handle(&mut self, command: Command, revision: u64) -> bool {
         let discard = matches!(
             command,
             Command::Load(..) | Command::Seek { .. } | Command::SetSpeed(_)
@@ -718,8 +800,7 @@ impl DecodeThread<'_> {
                         Some((generation, seg.ring_frame - self.skipped));
                 }
             }
-            Command::QueueNext(item) => self.pipeline.queue_next(item),
-            Command::ClearNext => self.pipeline.clear_next(),
+            Command::SetNext { after, item } => self.set_next(after, item),
             Command::Seek { id, ms, generation } => {
                 let before = self.events.len();
                 self.pipeline.seek(id, ms, &mut self.events);
@@ -753,8 +834,51 @@ impl DecodeThread<'_> {
             } => self.reconfigure(feeder, rate, channels),
             Command::Shutdown => return false,
         }
-        self.publish(load_gen);
+        self.publish(load_gen, Some(revision));
         true
+    }
+
+    /// What follows entry `after` (02, D52), conditional on where `after` is.
+    fn set_next(&mut self, after: SourceId, item: Option<Item>) {
+        let queue = |pipeline: &mut Pipeline, item: Option<Item>| {
+            pipeline.drop_queued();
+            if let Some(item) = item {
+                pipeline.queue_next(item);
+            }
+        };
+        // Still decoding `after`: replace what waits behind it.
+        if self.pipeline.current_id() == Some(after) {
+            return queue(&mut self.pipeline, item);
+        }
+        let unheard = self.feeder.written_frames() - self.feeder.buffered_frames() as u64;
+        let heard = lock(self.published)
+            .clock
+            .position(unheard)
+            .map(|p| p.source);
+        // `after` decoded to its end and nothing follows (its tail may still be in the ring):
+        // the item continues right after it, or starts at once if it's all heard.
+        if !self.pipeline.is_active()
+            && self.pipeline.last_ended() == Some(after)
+            && heard.is_none_or(|h| h == after)
+        {
+            return queue(&mut self.pipeline, item);
+        }
+        // Decoding moved past `after`, still heard (and still held, so it can be returned to):
+        // discard what's unheard and decode its rest again, then what follows.
+        if heard == Some(after) && self.pipeline.holds(after) {
+            match self.discard() {
+                Some(pos) if pos.source == after => {
+                    self.pipeline.return_to(after, pos.ms, &mut self.events);
+                    queue(&mut self.pipeline, item);
+                }
+                // Hearing moved on meanwhile: that item plays on from there.
+                Some(pos) => self
+                    .pipeline
+                    .seek(Some(pos.source), pos.ms, &mut self.events),
+                None => {}
+            }
+        }
+        // Otherwise `after` isn't heard any more: too late, nothing changes.
     }
 
     /// Discards everything not yet heard. Nothing from the discard point on was heard: its
@@ -822,8 +946,13 @@ impl DecodeThread<'_> {
     }
 
     /// Hands pipeline events to the control side, in ring frames.
-    fn publish(&mut self, load_gen: Option<u64>) {
+    /// `applied`: the request just carried out, published with its results (so `update`
+    /// never sees it applied without them).
+    fn publish(&mut self, load_gen: Option<u64>, applied: Option<u64>) {
         let mut p = lock(self.published);
+        if let Some(revision) = applied {
+            p.applied = revision;
+        }
         // Under the same lock as `active`, so `update` never sees the new generation with the
         // previous item's state.
         if let Some(generation) = load_gen {
@@ -852,6 +981,7 @@ impl DecodeThread<'_> {
             }
         }
         p.active = self.pipeline.is_active();
+        p.lineup = self.pipeline.lineup();
     }
 }
 
