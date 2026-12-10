@@ -160,6 +160,11 @@ impl Pipeline {
         self.next = Some(item);
     }
 
+    /// Drops the item queued by [`Self::queue_next`], if it hasn't started decoding.
+    pub fn clear_next(&mut self) {
+        self.next = None;
+    }
+
     /// Whether an item is playing or queued.
     #[must_use]
     pub fn is_active(&self) -> bool {

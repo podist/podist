@@ -97,9 +97,10 @@ pub trait AppEvents: Send + Sync {
     /// Right after every control call, ~4 Hz while playing or buffering, and on any change
     /// otherwise.
     fn player_state(&self, state: PlayerState);
-    /// The player moved on to the next episode by itself (auto-play next, R5): Kotlin shows
-    /// it as the current item.
-    fn item_advanced(&self, item_id: u64);
+    /// The player moved on to the next episode by itself (auto-play next, R5), starting at
+    /// `start_ms`: Kotlin shows it as the current item, unless it has asked for another
+    /// since command `after_command` (the last one handled before the move).
+    fn item_advanced(&self, item_id: u64, start_ms: u64, after_command: u64);
     /// Playback failed: a file that can't be read or played, an item that stopped with an
     /// error (not an ending: 02), or no audio output. `item_id` is `None` when no item is
     /// to blame.
@@ -130,19 +131,24 @@ pub enum Report {
 
 pub type ReportListener = Box<dyn Fn(Report) + Send>;
 
-/// The next library item to play after one, opened and ready to queue (R5): from the
-/// library's next-episode policy. Runs on its own thread (it may wait for a stream).
-pub type NextProvider = Arc<dyn Fn(u64) -> Option<Next> + Send + Sync>;
-
-/// A next item, opened (or not, with the reason).
-pub struct Next {
-    pub item: u64,
-    pub cancel: Cancel,
-    pub opened: Result<Opened, String>,
+/// What plays after a library item (R5). Both run on threads of their own.
+#[derive(Clone)]
+pub struct NextProvider {
+    /// Which item follows `item` (the next-episode policy; a quick library read). `None`
+    /// to stop after it.
+    pub which: Arc<dyn Fn(u64) -> Option<u64> + Send + Sync>,
+    /// Opens that item, like any (it may wait for a stream until cancelled).
+    pub open: Arc<dyn Fn(u64, Cancel) -> Result<Opened, String> + Send + Sync>,
 }
 
 /// How long before the end of an item the next one is opened and queued (02).
 const QUEUE_BEFORE_END_MS: u64 = 30_000;
+/// How often, while an item nears its end, what follows it is checked again: settings and
+/// played marks may change, and a failed open is tried again.
+const NEXT_RECHECK: Duration = Duration::from_secs(5);
+/// Under this much before the end a queued item stays: it may be decoding already (the
+/// engine's 4 s ring, at up to 3x).
+const QUEUED_FIXED_MS: u64 = 15_000;
 
 /// How long after a skipped intro starts playing "from start" is offered (06).
 const FROM_START_FOR: Duration = Duration::from_secs(10);
@@ -189,10 +195,16 @@ enum Command {
     },
     /// `Player` was dropped. (Openers hold senders too, so the queue alone never closes.)
     Shutdown,
-    /// The next item after `after`, from the next provider (its thread).
-    Queued {
+    /// What follows `after`, per the next-episode policy (its thread).
+    NextIs {
         after: u64,
-        next: Option<Next>,
+        next: Option<u64>,
+    },
+    /// The next item opened, or not (its thread).
+    NextOpened {
+        after: u64,
+        item: u64,
+        result: Result<Opened, String>,
     },
     Play,
     Pause,
@@ -237,7 +249,8 @@ impl Player {
             finished: None,
             skipped_intro: None,
             next,
-            next_asked: None,
+            next_checked: None,
+            opening: None,
             queued: None,
             shared_item: Arc::clone(&library_item),
             engine: None,
@@ -371,6 +384,7 @@ struct QueuedNext {
     item: u64,
     cancel: Cancel,
     duration_ms: Option<u64>,
+    start_ms: u64,
     /// Where its skipped intro ends, if its start skipped one.
     skipped_intro: Option<u64>,
 }
@@ -415,8 +429,10 @@ struct Control {
     /// start" for the first 10 s).
     skipped_intro: Option<(u64, u64, Option<Instant>)>,
     next: NextProvider,
-    /// The item the next one was asked for (once per item).
-    next_asked: Option<u64>,
+    /// The item what follows was last checked for, and when.
+    next_checked: Option<(u64, Instant)>,
+    /// The next item opening: after which item, which one, and what stops its wait.
+    opening: Option<(u64, u64, Cancel)>,
     /// The next item, queued in the engine to follow without a gap (R2).
     queued: Option<QueuedNext>,
     shared_item: Arc<Mutex<Option<u64>>>,
@@ -538,11 +554,21 @@ impl Control {
                 self.load_with(item_id, start, start_set, open, cancel);
             }
             Command::Opened { token, result } => self.opened(token, result),
-            Command::Queued { after, next } => self.queued(after, next),
+            Command::NextIs { after, next } => self.next_is(after, next),
+            Command::NextOpened {
+                after,
+                item,
+                result,
+            } => self.next_opened(after, item, result),
             Command::Shutdown => {}
             // While an item opens, the controls are for it, not for the paused one before.
             Command::Play if self.pending.is_some() => self.with_pending(|p| p.play = true),
             Command::Pause if self.pending.is_some() => self.with_pending(|p| p.play = false),
+            // Paused at the boundary: what follows doesn't start by itself after all.
+            Command::Pause if self.waiting_at_end() => {
+                self.drop_next();
+                self.with_engine(Engine::pause);
+            }
             Command::SeekTo(ms) if self.pending.is_some() => self.with_pending(|p| {
                 p.start_ms = ms;
                 p.start_set = true;
@@ -635,10 +661,8 @@ impl Control {
             p.cancel.cancel();
         }
         // A load drops the engine's queued item; its source stops waiting too.
-        if let Some(q) = self.queued.take() {
-            q.cancel.cancel();
-        }
-        self.next_asked = None;
+        self.drop_next();
+        self.next_checked = None;
         // The item whose source is cancelled fails as expected; nothing older is muted.
         self.muted = self.current_cancel.take().map(|(id, c)| {
             c.cancel();
@@ -693,9 +717,9 @@ impl Control {
         }
     }
 
-    /// Asks for the next item once the library item nears its end (02: 30 s before), so it
-    /// opens in time to follow without a gap.
-    fn ask_for_next(&mut self, status: &Status) {
+    /// Checks what follows the library item once it nears its end (02: 30 s before), so
+    /// it opens in time to follow without a gap; and again every few seconds until the end.
+    fn check_next(&mut self, status: &Status) {
         let (Some(item), Some(p)) = (self.library_item, status.position) else {
             return;
         };
@@ -703,58 +727,139 @@ impl Control {
             .durations
             .get(&item)
             .is_some_and(|&d| d.saturating_sub(p.ms) < QUEUE_BEFORE_END_MS);
+        let due = self
+            .next_checked
+            .is_none_or(|(i, at)| i != item || at.elapsed() >= NEXT_RECHECK);
         if p.source != item
             || status.state != State::Playing
             || !near_end
-            || self.next_asked == Some(item)
+            || !due
             || self.pending.is_some()
         {
             return;
         }
-        self.next_asked = Some(item);
-        let next = Arc::clone(&self.next);
+        self.next_checked = Some((item, Instant::now()));
+        let which = Arc::clone(&self.next.which);
         let commands = self.commands.clone();
+        // Not spawned: checked again in a few seconds.
         let _ = thread::Builder::new()
             .name("podist-next".into())
             .spawn(move || {
-                let found = next(item);
-                let _ = commands.send((
-                    INTERNAL,
-                    Command::Queued {
-                        after: item,
-                        next: found,
-                    },
-                ));
+                let next = which(item);
+                let _ = commands.send((INTERNAL, Command::NextIs { after: item, next }));
             });
     }
 
-    /// The next item arrived: queued behind its item if that still plays, dropped otherwise.
-    fn queued(&mut self, after: u64, next: Option<Next>) {
-        let Some(next) = next else {
+    /// What follows `after` now: opened (once), replaced, or dropped to match.
+    fn next_is(&mut self, after: u64, next: Option<u64>) {
+        if self.library_item != Some(after)
+            || self.pending.is_some()
+            || self.finished == Some(after)
+        {
+            return;
+        }
+        let target = self
+            .queued
+            .as_ref()
+            .map(|q| q.item)
+            .or(self.opening.as_ref().map(|&(_, item, _)| item));
+        let fixed = self.queued.is_some()
+            && self.heard.is_some_and(|p| {
+                p.source == after
+                    && self
+                        .durations
+                        .get(&after)
+                        .is_some_and(|&d| d.saturating_sub(p.ms) < QUEUED_FIXED_MS)
+            });
+        if target == next || fixed {
+            return;
+        }
+        self.drop_next();
+        let Some(item) = next else {
             return;
         };
-        let still =
-            self.library_item == Some(after) && self.pending.is_none() && self.queued.is_none();
-        match next.opened {
-            Ok(opened) if still => {
-                let start = opened.start_ms.unwrap_or(0);
-                self.queued = Some(QueuedNext {
-                    item: next.item,
-                    cancel: next.cancel,
-                    duration_ms: opened.decoder.duration_ms(),
-                    skipped_intro: opened.skipped_intro.then_some(start),
-                });
-                self.with_engine(|e| {
-                    e.queue_next(Item {
-                        id: next.item,
-                        decoder: opened.decoder,
-                        start_ms: start,
-                    });
-                });
-            }
-            // Couldn't open it (or too late): this item just ends.
-            _ => next.cancel.cancel(),
+        let cancel = Cancel::default();
+        self.opening = Some((after, item, cancel.clone()));
+        let open = Arc::clone(&self.next.open);
+        let commands = self.commands.clone();
+        let spawned = thread::Builder::new()
+            .name("podist-next".into())
+            .spawn(move || {
+                let result = open(item, cancel);
+                let _ = commands.send((
+                    INTERNAL,
+                    Command::NextOpened {
+                        after,
+                        item,
+                        result,
+                    },
+                ));
+            });
+        if spawned.is_err() {
+            // Tried again at the next check.
+            self.opening = None;
         }
+    }
+
+    /// Drops the next item, opening or queued; its source stops waiting.
+    fn drop_next(&mut self) {
+        if let Some((_, _, cancel)) = self.opening.take() {
+            cancel.cancel();
+        }
+        if let Some(q) = self.queued.take() {
+            q.cancel.cancel();
+            self.with_engine(|e| e.clear_next());
+        }
+    }
+
+    /// The library item ended while what follows it is still opening (or loaded, not yet
+    /// heard): shown as buffering at the boundary until it plays (02).
+    fn waiting_at_end(&self) -> bool {
+        self.library_item.is_some_and(|item| {
+            self.finished == Some(item)
+                && (self.queued.is_some() || self.opening.as_ref().is_some_and(|o| o.0 == item))
+        })
+    }
+
+    /// The next item opened: queued behind its item, or played at once if that item has
+    /// ended meanwhile. A failure is tried again at the next check, or, at the end, stops.
+    fn next_opened(&mut self, after: u64, item: u64, result: Result<Opened, String>) {
+        let waiting = self.waiting_at_end();
+        let Some((_, _, cancel)) = self.opening.take_if(|o| o.0 == after && o.1 == item) else {
+            // Replaced or dropped meanwhile (its source was cancelled then).
+            return;
+        };
+        let opened = match result {
+            Ok(opened) => opened,
+            Err(message) => {
+                cancel.cancel();
+                if waiting {
+                    notify(|| self.events.playback_error(Some(after), message));
+                }
+                return;
+            }
+        };
+        let start = opened.start_ms.unwrap_or(0);
+        self.queued = Some(QueuedNext {
+            item,
+            cancel,
+            duration_ms: opened.decoder.duration_ms(),
+            start_ms: start,
+            skipped_intro: opened.skipped_intro.then_some(start),
+        });
+        let next = Item {
+            id: item,
+            decoder: opened.decoder,
+            start_ms: start,
+        };
+        self.with_engine(|e| {
+            if waiting {
+                e.load(next);
+                e.play();
+            } else {
+                e.queue_next(next);
+            }
+        });
     }
 
     /// The queued item is heard: it's the library item now (R5).
@@ -765,10 +870,11 @@ impl Control {
         }
         self.current_cancel = Some((q.item, q.cancel));
         self.skipped_intro = q.skipped_intro.map(|at| (q.item, at, None));
-        self.next_asked = None;
+        self.next_checked = None;
         self.set_library_item(Some(q.item));
         (self.report)(Report::Played { item: q.item });
-        notify(|| self.events.item_advanced(q.item));
+        let (command, start) = (self.last_command, q.start_ms);
+        notify(|| self.events.item_advanced(q.item, start, command));
     }
 
     /// An opener's result: loaded if it's still the load wanted, dropped otherwise.
@@ -838,8 +944,14 @@ impl Control {
 
     fn to_state(&self, status: Status, session: Option<i32>) -> PlayerState {
         let item_id = status.position.map(|p| p.source);
+        // Ended while what follows opens: buffering at the boundary (02).
+        let state = if status.state == State::Ended && self.waiting_at_end() {
+            PlaybackState::Buffering
+        } else {
+            status.state.into()
+        };
         PlayerState {
-            state: status.state.into(),
+            state,
             item_id,
             position_ms: status.position.map(|p| p.ms),
             duration_ms: item_id.and_then(|id| self.durations.get(&id).copied()),
@@ -887,6 +999,17 @@ impl Control {
                         }
                     }
                 }
+                // The next item failed as it started (after its item ended): that one just
+                // ends, and says why.
+                EngineEvent::Failed { id, error }
+                    if self.queued.as_ref().is_some_and(|q| q.item == id) =>
+                {
+                    if let Some(q) = self.queued.take() {
+                        q.cancel.cancel();
+                    }
+                    let after = self.library_item;
+                    notify(|| self.events.playback_error(after, error));
+                }
                 EngineEvent::Failed { id, error } => {
                     if self.muted.take_if(|&mut m| m == id).is_none() {
                         notify(|| self.events.playback_error(Some(id), error));
@@ -906,7 +1029,7 @@ impl Control {
         if let Some(p) = status.position {
             self.heard = Some(p);
         }
-        self.ask_for_next(&status);
+        self.check_next(&status);
         // "From start" is offered for the first 10 s after the skipped intro starts playing.
         if let Some((id, _, since)) = self.skipped_intro.as_mut() {
             let heard = status.position.is_some_and(|p| p.source == *id);

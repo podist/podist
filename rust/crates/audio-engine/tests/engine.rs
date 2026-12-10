@@ -204,6 +204,22 @@ fn seek_lands_where_asked() {
 }
 
 #[test]
+fn a_cleared_next_item_does_not_play() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_48k_mono.wav")); // 0.5 s
+    e.queue_next(item(2, "tone_48k_mono.wav"));
+    e.clear_next();
+    settle();
+    e.play();
+    render_realtime(&slot, 1100);
+    wait_for(&mut e, State::Ended);
+    assert_eq!(
+        e.take_events(),
+        [EngineEvent::Started(1), EngineEvent::Ended(1)]
+    );
+}
+
+#[test]
 fn gapless_next_item_and_end_events() {
     let (mut e, slot) = engine();
     e.load(item(1, "tone_48k_mono.wav")); // 0.5 s

@@ -76,6 +76,12 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   AAC-LC gapless is not supported by symphonia; accepted.
 - If the next episode is not downloaded and not buffered enough, pause at the boundary with
   state `Buffering` rather than playing a partial start.
+  Implementation: the next episode is resolved again every 5 s until the end, so a changed
+  setting or played mark (or a failed open, retried) takes effect; under 15 s before the
+  end a queued episode stays (the 4 s ring may be decoding it at up to 3x). If it hasn't
+  opened by the end, the player shows `Buffering` there; a pause drops it, and a failed
+  open ends playback with the error. A stream that opened but is short of data buffers
+  like any stream.
 
 ## Skip at start (R15)
 - Applies only when an episode starts at position 0: play on an unplayed episode, auto-play

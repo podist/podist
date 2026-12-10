@@ -88,6 +88,7 @@ enum Command {
     /// The item, and the load's generation (see `Published::load_gen`).
     Load(Item, u64),
     QueueNext(Item),
+    ClearNext,
     Seek {
         id: Option<SourceId>,
         ms: u64,
@@ -311,6 +312,12 @@ impl Engine {
     /// Plays `item` right after the current item ends, with no gap (R2).
     pub fn queue_next(&self, item: Item) {
         self.send(Command::QueueNext(item));
+    }
+
+    /// Drops the queued item, unless it has already started decoding (the ring holds up to
+    /// `buffer_ms` ahead of what plays).
+    pub fn clear_next(&self) {
+        self.send(Command::ClearNext);
     }
 
     pub fn play(&mut self) {
@@ -712,6 +719,7 @@ impl DecodeThread<'_> {
                 }
             }
             Command::QueueNext(item) => self.pipeline.queue_next(item),
+            Command::ClearNext => self.pipeline.clear_next(),
             Command::Seek { id, ms, generation } => {
                 let before = self.events.len();
                 self.pipeline.seek(id, ms, &mut self.events);
