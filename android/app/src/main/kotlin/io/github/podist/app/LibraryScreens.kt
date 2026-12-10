@@ -372,8 +372,16 @@ fun PodcastScreen(
     var settings by remember { mutableStateOf<PodcastSettings?>(null) }
     val scope = rememberCoroutineScope()
 
-    /** Runs a settings change, then reloads the settings (and with them the episode order). */
+    var changing by remember { mutableStateOf(false) }
+
+    /**
+     * Runs a settings change, then reloads the settings (and with them the episode order).
+     * One at a time: each change steps from the settings the last one left, so quick taps
+     * neither lose steps nor undo each other.
+     */
     fun change(action: suspend () -> Unit) {
+        if (changing) return
+        changing = true
         scope.launch {
             try {
                 action()
@@ -381,6 +389,7 @@ fun PodcastScreen(
             } catch (e: AppException) {
                 error = Notice.Failed(e.failure(), e.message.orEmpty())
             }
+            changing = false
         }
     }
     // Also when the player's speed changes: D39 saves it from the notification too.

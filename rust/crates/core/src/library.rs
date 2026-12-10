@@ -717,7 +717,8 @@ impl Library {
 
     /// Saves where listening of `episode` stopped (02: while playing, and on pause, seek,
     /// switch and shutdown). Listening state is keyed by `(subscription, guid)`, so it
-    /// survives a cache rebuild (03). An episode no longer in the library is skipped.
+    /// survives a cache rebuild (03). An episode no longer in the library is skipped, and so
+    /// is a played one: marked played while it plays, it still starts over (D50).
     ///
     /// # Errors
     /// If the database fails.
@@ -731,7 +732,8 @@ impl Library {
                  ON CONFLICT (subscription_id, guid) DO UPDATE SET
                    position_ms = excluded.position_ms,
                    last_listened_at = excluded.last_listened_at,
-                   state_updated_at = excluded.state_updated_at",
+                   state_updated_at = excluded.state_updated_at
+                 WHERE played = 0",
                 params![episode, i64::try_from(position_ms).unwrap_or(i64::MAX), at],
             )
         })?;
@@ -776,6 +778,24 @@ impl Library {
                    position_ms = CASE WHEN excluded.played THEN 0 ELSE position_ms END,
                    state_updated_at = excluded.state_updated_at",
                 params![episode, played, at],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// A played episode played again is in progress again (D50): it's marked unplayed, so
+    /// its position is saved as it plays. The end, or the tail, marks it played again.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn begin_listening(&self, episode: i64) -> Result<(), LibraryError> {
+        let at = now();
+        self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE episode_state SET played = 0, played_at = NULL, state_updated_at = ?2
+                 WHERE played = 1 AND (subscription_id, guid) =
+                   (SELECT subscription_id, guid FROM cache.episode WHERE id = ?1)",
+                params![episode, at],
             )
         })?;
         Ok(())
@@ -1932,6 +1952,7 @@ mod tests {
         let e = &lib.episodes(id).unwrap()[0];
         assert!(e.played);
         assert_eq!(e.position_ms, 0, "played starts over");
+        lib.mark_played(a, false).unwrap();
         lib.save_position(a, 5_000).unwrap();
         lib.mark_played(a, false).unwrap();
         let e = &lib.episodes(id).unwrap()[0];
@@ -1954,6 +1975,14 @@ mod tests {
         lib.mark_played(a, true).unwrap();
         let played: i64 = sql(&lib, "SELECT count(*) FROM episode_state WHERE played = 1");
         assert_eq!(played, 1);
+        // Played: positions aren't saved over the reset (it plays on after a mark)...
+        lib.save_position(a, 7_000).unwrap();
+        assert_eq!(lib.position(a).unwrap(), 0);
+        // ...until it's played again, which makes it unplayed.
+        lib.begin_listening(a).unwrap();
+        assert!(!lib.episodes(id).unwrap()[0].played);
+        lib.save_position(a, 7_000).unwrap();
+        assert_eq!(lib.position(a).unwrap(), 7_000);
     }
 
     #[tokio::test]

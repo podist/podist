@@ -119,7 +119,9 @@
   where it was just heard if it's the one being replaced, else from its saved position;
   skips pressed while it opens count from that point. An episode that plays to its end is
   saved at 0 (it starts over) until the played rule lands; its end position is never saved
-  over that. The episode played last is recorded once it has opened.
+  over that. The episode played last is recorded once it has opened. A played episode's
+  position isn't saved (marked played while it plays, it still starts over); playing it
+  again makes it unplayed (in progress) until its end or tail marks it played again.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update

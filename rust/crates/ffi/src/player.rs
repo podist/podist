@@ -127,8 +127,8 @@ pub enum Report {
 
 pub type ReportListener = Box<dyn Fn(Report) + Send>;
 
-/// How long after a skipped intro "from start" is offered (06).
-const FROM_START_FOR_MS: u64 = 10_000;
+/// How long after a skipped intro starts playing "from start" is offered (06).
+const FROM_START_FOR: Duration = Duration::from_secs(10);
 
 /// How often a playing item's position is saved (02).
 const SAVE_EVERY: Duration = Duration::from_secs(5);
@@ -376,8 +376,9 @@ struct Control {
     last_saved: Instant,
     /// An item that played to its end: its position stays saved at 0 (D50).
     finished: Option<u64>,
-    /// The item whose intro was skipped, and to where.
-    skipped_intro: Option<(u64, u64)>,
+    /// The item whose intro was skipped, to where, and since when it plays (06: "from
+    /// start" for the first 10 s).
+    skipped_intro: Option<(u64, u64, Option<Instant>)>,
     shared_item: Arc<Mutex<Option<u64>>>,
     engine: Option<Engine>,
     make_sink: SinkFactory,
@@ -478,7 +479,8 @@ impl Control {
                 cancel,
                 library,
             } => {
-                self.save_position(true);
+                // Reloading the item playing isn't a stop (the played rule's tail is for stops).
+                self.save_position(self.library_item != Some(item_id));
                 // Resuming the item being replaced: from where it was just heard, newer than
                 // anything saved.
                 let (start, start_set) = match start_ms {
@@ -517,12 +519,15 @@ impl Control {
             // The rest act only on an engine that exists: before the first playback there
             // is nothing to pause, seek or skip (a speed is kept for later).
             Command::Pause => self.with_engine(Engine::pause),
+            // A seek or skip moves on from the skipped intro: "from start" goes.
             Command::SeekTo(ms) => {
                 self.finished = None;
+                self.skipped_intro = None;
                 self.with_engine(|e| e.seek(ms));
             }
             Command::Skip(direction) => {
                 self.finished = None;
+                self.skipped_intro = None;
                 self.with_engine(|e| e.skip_by(skip_step(direction)));
             }
             Command::SetSpeed(speed) => {
@@ -660,7 +665,8 @@ impl Control {
                 skipped_intro,
             }) => {
                 let base = start_ms.filter(|_| !p.start_set).unwrap_or(p.start_ms);
-                self.skipped_intro = (skipped_intro && !p.start_set).then_some((p.item_id, base));
+                self.skipped_intro =
+                    (skipped_intro && !p.start_set).then_some((p.item_id, base, None));
                 let start = base.saturating_add_signed(p.skip_ms);
                 self.current_cancel = Some((p.item_id, p.cancel));
                 if let Some(speed) = speed.filter(|_| !p.speed_set) {
@@ -715,12 +721,9 @@ impl Control {
             duration_ms: item_id.and_then(|id| self.durations.get(&id).copied()),
             speed: status.speed,
             audio_session_id: session,
-            skipped_intro_ms: self.skipped_intro.and_then(|(id, at)| {
-                status
-                    .position
-                    .filter(|p| p.source == id && p.ms < at + FROM_START_FOR_MS)
-                    .map(|_| at)
-            }),
+            skipped_intro_ms: self
+                .skipped_intro
+                .and_then(|(id, at, _)| status.position.filter(|p| p.source == id).map(|_| at)),
             last_command: self.last_command,
         }
     }
@@ -775,6 +778,16 @@ impl Control {
         }
         if let Some(p) = status.position {
             self.heard = Some(p);
+        }
+        // "From start" is offered for the first 10 s after the skipped intro starts playing.
+        if let Some((id, _, since)) = self.skipped_intro.as_mut() {
+            let heard = status.position.is_some_and(|p| p.source == *id);
+            if heard && status.state == State::Playing && since.is_none() {
+                *since = Some(Instant::now());
+            }
+            if since.is_some_and(|t| t.elapsed() >= FROM_START_FOR) {
+                self.skipped_intro = None;
+            }
         }
         let playing = status.state == State::Playing;
         let state = self.to_state(status, session);

@@ -275,6 +275,7 @@ fn save(library: &Library, report: Report) {
         Report::Played { item } => {
             if let Some(e) = episode(item) {
                 let _ = library.set_last_played(e);
+                let _ = library.begin_listening(e);
             }
         }
     }
@@ -1710,7 +1711,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn skip_at_start_the_tail_rule_and_marking() {
-        let audio = silence_wav(5);
+        let audio = silence_wav(20);
         let base = serve_raw(move |base| {
             let mut file = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1726,10 +1727,11 @@ mod tests {
         let id = app.subscribe(format!("{base}/feed")).await.unwrap();
         let episode = app.episodes(id).await.unwrap()[0].id;
         let item = u64::try_from(episode).unwrap();
-        // Skip 2 s, count the last 4 s as played.
-        app.set_podcast_skip_and_tail(id, 2, 4).await.unwrap();
+        // Skip 2 s; count the last 19 s as played (so a pause right away is within it, far
+        // from the true end, which would mark it played another way).
+        app.set_podcast_skip_and_tail(id, 2, 19).await.unwrap();
         let s = app.podcast_settings(id).await.unwrap();
-        assert_eq!((s.skip_start_s, s.played_tail_s), (2, 4));
+        assert_eq!((s.skip_start_s, s.played_tail_s), (2, 19));
         app.download_now(episode).await.unwrap();
         app.load_episode(episode, None);
         app.play();
@@ -1739,7 +1741,8 @@ mod tests {
                 && s.position_ms.is_some_and(|ms| ms >= 2_000)
                 && s.skipped_intro_ms == Some(2_000)
         });
-        // Stopped with under 4 s left of a verified download: played.
+        // Stopped with under 19 s left of a verified download: played.
+        assert_eq!(app.player_state().state, PlaybackState::Playing);
         app.pause();
         poll(
             || async { app.episodes(id).await.unwrap()[0].played },
