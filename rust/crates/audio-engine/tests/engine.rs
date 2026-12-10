@@ -345,9 +345,10 @@ fn failures_are_reported() {
     loop {
         e.update();
         let events = e.take_events();
-        if let Some(EngineEvent::Failed { id, error }) = events.first() {
+        if let Some(EngineEvent::Failed { id, error, read }) = events.first() {
             assert_eq!(*id, 9);
             assert!(error.contains("connection reset"));
+            assert!(*read, "a read error: trying again may work");
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(5), "no failure event");

@@ -323,7 +323,7 @@ pub fn run(files: &[PathBuf], speed: f32) -> Result<(), String> {
         for event in engine.take_events() {
             let steps = match event {
                 EngineEvent::Started(id) => playlist.started(usize::try_from(id).unwrap_or(0)),
-                EngineEvent::Failed { id, error } => {
+                EngineEvent::Failed { id, error, .. } => {
                     let n = usize::try_from(id).unwrap_or(0);
                     print!(
                         "\r\n{}: {error}\r\n",

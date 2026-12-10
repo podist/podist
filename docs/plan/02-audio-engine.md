@@ -272,6 +272,16 @@ AAudio error callback (headphones out, Bluetooth switch) → signal the control 
 reopen on a normal thread with the same session ID → resume from the clock position.
 Never reopen from inside the callback.
 
+A read failure of the playing episode (a dropped network; `EngineEvent::Failed { read }`) is
+retried (D53): the player shows `Buffering` and reopens the episode where it was heard after
+2 s, 5 s and 15 s; once one has played 30 s (playing, not buffering or paused), a later
+failure starts the count afresh. A failed seek on a dropped stream counts as a read failure.
+Failing all three, playback stops with the error. A pause holds the retry; play, a seek or a
+skip tries at once (from the new position), replacing a reopen under way, and the position
+saved is where it will reopen. Nothing about what follows is checked meanwhile. Damaged
+audio isn't retried, nor a next episode failing as it starts (that one just ends, with its
+error), and nothing else ever plays after a failure.
+
 ## Sink trait (reused by future projects)
 ```rust
 pub trait Sink: Send {

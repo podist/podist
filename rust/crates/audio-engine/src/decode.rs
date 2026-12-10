@@ -362,7 +362,15 @@ impl Decoder for SymphoniaDecoder {
                 self.at_end = true;
                 return Ok(self.duration_ms.map_or(ms, |d| d.min(ms)));
             }
-            Err(e) => return Err(DecodeError::Seek(e.to_string())),
+            // A failed source read while seeking (the network) is a read error: trying again
+            // may work.
+            Err(SymError::IoError(e)) => return Err(DecodeError::Io(e)),
+            Err(e) => {
+                return Err(match take_error(&self.source_error) {
+                    Some(source) => DecodeError::Io(source),
+                    None => DecodeError::Seek(e.to_string()),
+                });
+            }
         };
         self.decoder.reset();
         // The reader may land before the target; next_chunk drops what comes before it.

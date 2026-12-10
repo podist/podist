@@ -949,9 +949,9 @@ impl App {
                     .ok()??;
                 u64::try_from(episode).ok()
             }),
-            open: Arc::new(move |item, cancel| {
+            open: Arc::new(move |item, start_ms, cancel| {
                 let episode = i64::try_from(item).map_err(|e| e.to_string())?;
-                open_episode(&open_library, &open_handle, episode, None, cancel)
+                open_episode(&open_library, &open_handle, episode, start_ms, cancel)
             }),
         };
         let player = match Player::start(
@@ -2258,7 +2258,7 @@ mod tests {
         let gate = std::sync::Mutex::new(gate);
         let next = player::NextProvider {
             which: Arc::new(|item| (item == 1).then_some(2)),
-            open: Arc::new(move |_, _| {
+            open: Arc::new(move |_, _, _| {
                 gate.lock().unwrap().recv().unwrap()?;
                 wav_opened(2)
             }),
@@ -2331,6 +2331,8 @@ mod tests {
         inner: Box<dyn Decoder>,
         duration: bool,
         fail_after: Option<usize>,
+        /// Fails reading the source (a network error), not on damaged audio.
+        read: bool,
     }
 
     impl Decoder for Odd {
@@ -2346,7 +2348,11 @@ mod tests {
         ) -> Result<bool, audio_engine::decode::DecodeError> {
             if let Some(n) = self.fail_after.as_mut() {
                 if *n == 0 {
-                    return Err(audio_engine::decode::DecodeError::Damaged("broken".into()));
+                    return Err(if self.read {
+                        std::io::Error::other("connection reset").into()
+                    } else {
+                        audio_engine::decode::DecodeError::Damaged("broken".into())
+                    });
                 }
                 *n -= 1;
             }
@@ -2367,14 +2373,144 @@ mod tests {
             inner: opened.decoder,
             duration,
             fail_after,
+            read: false,
         });
         Ok(opened)
+    }
+
+    /// A player whose item 1 (an episode, 5 s) fails reading its source after a few
+    /// chunks; reopening it answers with `reopen` and records where it was asked to start.
+    fn player_failing_once(
+        events: &Arc<Recorder>,
+        reopen: fn(u32) -> Result<Opened, String>,
+    ) -> (Player, Arc<std::sync::Mutex<Vec<Option<u64>>>>) {
+        player_failing_once_reporting(events, reopen, Box::new(|_| {}))
+    }
+
+    fn player_failing_once_reporting(
+        events: &Arc<Recorder>,
+        reopen: fn(u32) -> Result<Opened, String>,
+        report: player::ReportListener,
+    ) -> (Player, Arc<std::sync::Mutex<Vec<Option<u64>>>>) {
+        let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = Arc::clone(&starts);
+        let next = player::NextProvider {
+            which: Arc::new(|_| None),
+            open: Arc::new(move |_, start, _| {
+                asked.lock().unwrap().push(start);
+                reopen(5)
+            }),
+        };
+        let recorder: Arc<dyn AppEvents> = Arc::clone(events) as _;
+        let p = Player::start(Box::new(default_sink), recorder, report, next).unwrap();
+        let first: Opener = Box::new(|| {
+            let mut opened = wav_opened(5)?;
+            opened.decoder = Box::new(Odd {
+                inner: opened.decoder,
+                duration: true,
+                fail_after: Some(20),
+                read: true,
+            });
+            Ok(opened)
+        });
+        p.load_with(1, Some(0), Cancel::default(), true, first);
+        p.play();
+        (p, starts)
+    }
+
+    #[test]
+    fn a_read_failure_reopens_the_episode_where_it_was() {
+        let events = Arc::new(Recorder::default());
+        let (p, starts) = player_failing_once(&events, wav_opened);
+        wait_until("reopened", || !starts.lock().unwrap().is_empty());
+        wait_until("playing again", || {
+            let s = p.state();
+            s.state == PlaybackState::Playing && s.item_id == Some(1)
+        });
+        let start = starts.lock().unwrap()[0].unwrap();
+        assert!(start > 0, "where it was heard, not the start: {start}");
+        assert!(events.errors.lock().unwrap().is_empty());
+        assert!(
+            events.advanced.lock().unwrap().is_empty(),
+            "the same episode"
+        );
+    }
+
+    #[test]
+    fn a_read_failure_that_persists_ends_with_the_error() {
+        let events = Arc::new(Recorder::default());
+        let (p, starts) = player_failing_once(&events, |_| Err("offline".into()));
+        wait_until("given up", || !events.errors.lock().unwrap().is_empty());
+        assert_eq!(starts.lock().unwrap().len(), 3, "three attempts");
+        let errors = events.errors.lock().unwrap().clone();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, Some(1));
+        assert!(errors[0].1.contains("connection reset"), "{errors:?}");
+        assert_ne!(p.state().state, PlaybackState::Playing);
+    }
+
+    #[test]
+    fn a_seek_while_reopening_moves_where_it_reopens_and_is_saved() {
+        let events = Arc::new(Recorder::default());
+        let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saving = Arc::clone(&saved);
+        let (p, starts) = player_failing_once_reporting(
+            &events,
+            |_| Err("offline".into()),
+            Box::new(move |r| {
+                if let Report::Position { ms, .. } = r {
+                    saving.lock().unwrap().push(ms);
+                }
+            }),
+        );
+        wait_until("it failed", || {
+            let s = p.state();
+            s.state == PlaybackState::Buffering && s.position_ms > Some(500)
+        });
+        p.seek_to(4_000);
+        wait_until("reopened there", || {
+            starts.lock().unwrap().contains(&Some(4_000))
+        });
+        assert_eq!(p.state().position_ms, Some(4_000));
+        assert!(
+            saved.lock().unwrap().contains(&4_000),
+            "{:?}",
+            saved.lock().unwrap()
+        );
+        // A skip moves it on from there; a speed applies as usual.
+        p.skip_input(SkipDirection::Back);
+        wait_until("reopened after the skip", || {
+            starts.lock().unwrap().contains(&Some(0)) // 4 s back 15 s: the start
+        });
+        p.set_speed(1.5);
+        wait_until("speed", || (p.state().speed - 1.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_pause_holds_a_reopen_and_play_tries_at_once() {
+        let events = Arc::new(Recorder::default());
+        let (p, starts) = player_failing_once(&events, wav_opened);
+        // Buffering past the start: the failure, not the startup.
+        wait_until("it failed", || {
+            let s = p.state();
+            s.state == PlaybackState::Buffering && s.position_ms > Some(500)
+        });
+        p.pause();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(p.state().state, PlaybackState::Paused);
+        assert_eq!(p.state().item_id, Some(1));
+        assert!(starts.lock().unwrap().is_empty(), "no reopen while paused");
+        p.play();
+        wait_until("playing again", || {
+            p.state().state == PlaybackState::Playing
+        });
+        assert_eq!(starts.lock().unwrap().len(), 1);
     }
 
     fn player_with(events: &Arc<Recorder>, first: Opener) -> Player {
         let next = player::NextProvider {
             which: Arc::new(|item| (item == 1).then_some(2)),
-            open: Arc::new(|_, _| wav_opened(2)),
+            open: Arc::new(|_, _, _| wav_opened(2)),
         };
         let events: Arc<dyn AppEvents> = Arc::clone(events) as _;
         let p = Player::start(Box::new(default_sink), events, Box::new(|_| {}), next).unwrap();
@@ -2392,7 +2528,7 @@ mod tests {
             which: Arc::new(move |item| {
                 (item == 1 && still.load(std::sync::atomic::Ordering::SeqCst)).then_some(2)
             }),
-            open: Arc::new(|_, _| wav_opened(8)),
+            open: Arc::new(|_, _, _| wav_opened(8)),
         };
         let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
         let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
@@ -2427,7 +2563,7 @@ mod tests {
         let which = Arc::clone(&next_is);
         let next = player::NextProvider {
             which: Arc::new(move |item| (item == 1).then(|| *which.lock().unwrap())),
-            open: Arc::new(|_, _| wav_opened(2)),
+            open: Arc::new(|_, _, _| wav_opened(2)),
         };
         let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
         let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
@@ -2459,7 +2595,7 @@ mod tests {
             which: Arc::new(move |item| {
                 (item == 1 && still.load(std::sync::atomic::Ordering::SeqCst)).then_some(2)
             }),
-            open: Arc::new(|_, _| wav_opened(2)),
+            open: Arc::new(|_, _, _| wav_opened(2)),
         };
         let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
         let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
@@ -2552,7 +2688,7 @@ mod tests {
         let stalled = cancel.clone();
         let next = player::NextProvider {
             which: Arc::new(|_| None),
-            open: Arc::new(|_, _| wav_opened(2)),
+            open: Arc::new(|_, _, _| wav_opened(2)),
         };
         let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
         let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();

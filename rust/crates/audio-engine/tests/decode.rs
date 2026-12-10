@@ -306,6 +306,14 @@ fn read_error_while_decoding_is_an_io_error() {
     );
 }
 
+/// A read failure while seeking (a dropped stream) is a read error too.
+#[test]
+fn read_error_while_seeking_is_an_io_error() {
+    let mut d = SymphoniaDecoder::open(Box::new(failing("tone_44k_stereo.mp3", 8_000))).unwrap();
+    let err = d.seek(900).unwrap_err();
+    assert!(matches!(err, DecodeError::Io(_)), "{err:?}");
+}
+
 /// Damaged packets are skipped; decoding carries on.
 #[test]
 fn corrupt_packets_are_skipped() {
