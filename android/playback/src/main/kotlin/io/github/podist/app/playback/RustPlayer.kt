@@ -144,10 +144,10 @@ class RustPlayer(
     /**
      * Rust moved on to the next episode by itself (R5): it becomes Media3's item at once (so
      * the state matches), with its titles once they're read. Unless Media3 has loaded or
-     * cleared an item since: Rust has (or will have) that one.
+     * cleared an item since (Rust has, or will have, that one), or is stopped or failed.
      */
     private fun onAdvanced(advance: PlayerEvents.Advance) {
-        if (item == null || lastLoad > advance.afterCommand) return
+        if (item == null || !prepared || error != null || lastLoad > advance.afterCommand) return
         val id = advance.itemId
         val placeholder = MediaItem.Builder().setMediaId(EPISODE_PREFIX + id).build()
         item = placeholder

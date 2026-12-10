@@ -308,7 +308,7 @@ fn fake(chunks: u32) -> Fake {
 }
 
 #[test]
-fn a_failing_item_is_reported_and_the_next_one_plays() {
+fn a_failing_item_is_reported_and_nothing_queued_plays() {
     let mut p = Pipeline::new(RATE, CH).unwrap();
     let mut events = Vec::new();
     p.load(
@@ -337,11 +337,20 @@ fn a_failing_item_is_reported_and_the_next_one_plays() {
             .iter()
             .any(|e| matches!(e, Event::ItemEnded { id: 1, .. }))
     );
+    // A failure is never an end (02): the item queued after it doesn't play.
     assert!(
-        events
+        !events
             .iter()
-            .any(|e| matches!(e, Event::ItemEnded { id: 2, .. }))
+            .any(|e| matches!(e, Event::Segment(seg) if seg.source == 2))
     );
+    assert!(!p.is_active());
+    // Nor does one queued after it, until a load.
+    p.queue_next(Item {
+        id: 3,
+        decoder: Box::new(fake(3)),
+        start_ms: 0,
+    });
+    assert!(!p.is_active());
 }
 
 #[test]
@@ -554,22 +563,12 @@ fn failure_at_speed_starts_the_next_item_clean() {
         },
         &mut events,
     );
-    p.queue_next(item(2, "tone_48k_mono.wav"));
-    let mut out = Vec::new();
-    let mut block = Vec::new();
-    let mut second_start = None;
-    while p.next_block(&mut block, &mut events) {
-        if second_start.is_none()
-            && let Some(Event::Segment(s)) = events
-                .iter()
-                .find(|e| matches!(e, Event::Segment(s) if s.source == 2))
-        {
-            second_start = Some(s.ring_frame);
-        }
-        out.extend_from_slice(&block);
-    }
-    let start = usize::try_from(second_start.unwrap()).unwrap();
-    let second = &out[start * 2..];
+    drain(&mut p, &mut events);
+    // After the failure, the next item (loaded: nothing plays on after a failure).
+    let mut ev = Vec::new();
+    p.load(item(2, "tone_48k_mono.wav"), &mut ev);
+    let out = drain(&mut p, &mut ev);
+    let second = &out[..];
     // Exactly what the item gives when played on its own at 1.5x: nothing leaked in.
     let mut alone = Pipeline::new(RATE, CH).unwrap();
     alone.set_speed(1.5);

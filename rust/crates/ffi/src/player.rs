@@ -199,6 +199,7 @@ enum Command {
     NextIs {
         after: u64,
         next: Option<u64>,
+        check: u64,
     },
     /// The next item opened, or not (its thread).
     NextOpened {
@@ -250,6 +251,8 @@ impl Player {
             skipped_intro: None,
             next,
             next_checked: None,
+            next_check: 0,
+            end_check: None,
             opening: None,
             queued: None,
             shared_item: Arc::clone(&library_item),
@@ -431,6 +434,11 @@ struct Control {
     next: NextProvider,
     /// The item what follows was last checked for, and when.
     next_checked: Option<(u64, Instant)>,
+    /// Numbers the checks: only the latest one's answer counts.
+    next_check: u64,
+    /// An item of unknown duration that ended: what follows is checked then (and waited
+    /// for at the boundary).
+    end_check: Option<u64>,
     /// The next item opening: after which item, which one, and what stops its wait.
     opening: Option<(u64, u64, Cancel)>,
     /// The next item, queued in the engine to follow without a gap (R2).
@@ -554,7 +562,11 @@ impl Control {
                 self.load_with(item_id, start, start_set, open, cancel);
             }
             Command::Opened { token, result } => self.opened(token, result),
-            Command::NextIs { after, next } => self.next_is(after, next),
+            Command::NextIs { after, next, check } => {
+                if check == self.next_check {
+                    self.next_is(after, next);
+                }
+            }
             Command::NextOpened {
                 after,
                 item,
@@ -566,6 +578,7 @@ impl Control {
             Command::Pause if self.pending.is_some() => self.with_pending(|p| p.play = false),
             // Paused at the boundary: what follows doesn't start by itself after all.
             Command::Pause if self.waiting_at_end() => {
+                self.end_check = None;
                 self.drop_next();
                 self.with_engine(Engine::pause);
             }
@@ -663,6 +676,7 @@ impl Control {
         // A load drops the engine's queued item; its source stops waiting too.
         self.drop_next();
         self.next_checked = None;
+        self.end_check = None;
         // The item whose source is cancelled fails as expected; nothing older is muted.
         self.muted = self.current_cancel.take().map(|(id, c)| {
             c.cancel();
@@ -739,22 +753,37 @@ impl Control {
             return;
         }
         self.next_checked = Some((item, Instant::now()));
+        self.ask_which(item);
+    }
+
+    /// Asks the policy what follows `item`, on a thread; a newer ask makes this one's
+    /// answer moot. Not spawned: asked again at the next check.
+    fn ask_which(&mut self, item: u64) {
+        self.next_check += 1;
+        let check = self.next_check;
         let which = Arc::clone(&self.next.which);
         let commands = self.commands.clone();
-        // Not spawned: checked again in a few seconds.
         let _ = thread::Builder::new()
             .name("podist-next".into())
             .spawn(move || {
                 let next = which(item);
-                let _ = commands.send((INTERNAL, Command::NextIs { after: item, next }));
+                let _ = commands.send((
+                    INTERNAL,
+                    Command::NextIs {
+                        after: item,
+                        next,
+                        check,
+                    },
+                ));
             });
     }
 
     /// What follows `after` now: opened (once), replaced, or dropped to match.
     fn next_is(&mut self, after: u64, next: Option<u64>) {
+        let at_end = self.end_check.take_if(|&mut e| e == after).is_some();
         if self.library_item != Some(after)
             || self.pending.is_some()
-            || self.finished == Some(after)
+            || (self.finished == Some(after) && !at_end)
         {
             return;
         }
@@ -812,12 +841,13 @@ impl Control {
         }
     }
 
-    /// The library item ended while what follows it is still opening (or loaded, not yet
-    /// heard): shown as buffering at the boundary until it plays (02).
+    /// The library item ended while what follows it is still being found or opened:
+    /// shown as buffering at the boundary until it loads (02).
     fn waiting_at_end(&self) -> bool {
         self.library_item.is_some_and(|item| {
             self.finished == Some(item)
-                && (self.queued.is_some() || self.opening.as_ref().is_some_and(|o| o.0 == item))
+                && (self.end_check == Some(item)
+                    || self.opening.as_ref().is_some_and(|o| o.0 == item))
         })
     }
 
@@ -840,26 +870,31 @@ impl Control {
             }
         };
         let start = opened.start_ms.unwrap_or(0);
-        self.queued = Some(QueuedNext {
+        let duration_ms = opened.decoder.duration_ms();
+        let queued = QueuedNext {
             item,
             cancel,
-            duration_ms: opened.decoder.duration_ms(),
+            duration_ms,
             start_ms: start,
             skipped_intro: opened.skipped_intro.then_some(start),
-        });
+        };
         let next = Item {
             id: item,
             decoder: opened.decoder,
             start_ms: start,
         };
-        self.with_engine(|e| {
-            if waiting {
+        if waiting {
+            // Late: it's the item now, loaded and playing like one Kotlin asked for.
+            self.advanced(queued);
+            self.loaded = Some((item, duration_ms));
+            self.with_engine(|e| {
                 e.load(next);
                 e.play();
-            } else {
-                e.queue_next(next);
-            }
-        });
+            });
+        } else {
+            self.queued = Some(queued);
+            self.with_engine(|e| e.queue_next(next));
+        }
     }
 
     /// The queued item is heard: it's the library item now (R5).
@@ -984,6 +1019,7 @@ impl Control {
         };
         let status = e.update();
         let session = e.sink_info().session_id;
+        let mut ask_end = None;
         for event in e.take_events() {
             match event {
                 EngineEvent::Started(id) => {
@@ -1011,6 +1047,11 @@ impl Control {
                     notify(|| self.events.playback_error(after, error));
                 }
                 EngineEvent::Failed { id, error } => {
+                    // A failed stream is an error, never an end (02): nothing follows it.
+                    if self.library_item == Some(id) {
+                        self.drop_next();
+                        self.with_engine(Engine::pause);
+                    }
                     if self.muted.take_if(|&mut m| m == id).is_none() {
                         notify(|| self.events.playback_error(Some(id), error));
                     }
@@ -1022,12 +1063,23 @@ impl Control {
                     if self.library_item == Some(id) {
                         self.last_saved = Instant::now();
                         (self.report)(Report::Finished { item: id });
+                        // Unknown duration: what follows wasn't checked before the end.
+                        if !self.durations.contains_key(&id)
+                            && self.opening.is_none()
+                            && self.queued.is_none()
+                        {
+                            self.end_check = Some(id);
+                            ask_end = Some(id);
+                        }
                     }
                 }
             }
         }
         if let Some(p) = status.position {
             self.heard = Some(p);
+        }
+        if let Some(item) = ask_end {
+            self.ask_which(item);
         }
         self.check_next(&status);
         // "From start" is offered for the first 10 s after the skipped intro starts playing.

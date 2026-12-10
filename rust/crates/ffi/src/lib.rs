@@ -2019,6 +2019,86 @@ mod tests {
         assert!(events.advanced.lock().unwrap().is_empty());
     }
 
+    /// A decoder that hides its duration, or fails partway (after `fail_after` chunks).
+    struct Odd {
+        inner: Box<dyn Decoder>,
+        duration: bool,
+        fail_after: Option<usize>,
+    }
+
+    impl Decoder for Odd {
+        fn format(&self) -> audio_engine::decode::Format {
+            self.inner.format()
+        }
+        fn duration_ms(&self) -> Option<u64> {
+            self.inner.duration_ms().filter(|_| self.duration)
+        }
+        fn next_chunk(
+            &mut self,
+            out: &mut Vec<f32>,
+        ) -> Result<bool, audio_engine::decode::DecodeError> {
+            if let Some(n) = self.fail_after.as_mut() {
+                if *n == 0 {
+                    return Err(audio_engine::decode::DecodeError::Damaged("broken".into()));
+                }
+                *n -= 1;
+            }
+            self.inner.next_chunk(out)
+        }
+        fn seek(&mut self, ms: u64) -> Result<u64, audio_engine::decode::DecodeError> {
+            self.inner.seek(ms)
+        }
+    }
+
+    fn odd_opened(
+        seconds: u32,
+        duration: bool,
+        fail_after: Option<usize>,
+    ) -> Result<Opened, String> {
+        let mut opened = wav_opened(seconds)?;
+        opened.decoder = Box::new(Odd {
+            inner: opened.decoder,
+            duration,
+            fail_after,
+        });
+        Ok(opened)
+    }
+
+    fn player_with(events: &Arc<Recorder>, first: Opener) -> Player {
+        let next = player::NextProvider {
+            which: Arc::new(|item| (item == 1).then_some(2)),
+            open: Arc::new(|_, _| wav_opened(2)),
+        };
+        let events: Arc<dyn AppEvents> = Arc::clone(events) as _;
+        let p = Player::start(Box::new(default_sink), events, Box::new(|_| {}), next).unwrap();
+        p.load_with(1, Some(0), Cancel::default(), true, first);
+        p.play();
+        p
+    }
+
+    #[test]
+    fn an_item_of_unknown_duration_is_followed_at_its_end() {
+        let events = Arc::new(Recorder::default());
+        let p = player_with(&events, Box::new(|| odd_opened(1, false, None)));
+        wait_until("item 2 follows", || *events.advanced.lock().unwrap() == [2]);
+        wait_until("and plays", || {
+            let s = p.state();
+            s.item_id == Some(2) && s.state == PlaybackState::Playing
+        });
+    }
+
+    #[test]
+    fn nothing_follows_an_item_that_failed() {
+        let events = Arc::new(Recorder::default());
+        // Item 2 is queued at once (1 s is under 30 s from the end); 1 fails partway.
+        let p = player_with(&events, Box::new(|| odd_opened(1, true, Some(3))));
+        wait_until("item 1 fails", || !events.errors.lock().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(1_500));
+        assert!(events.advanced.lock().unwrap().is_empty());
+        assert_ne!(p.state().item_id, Some(2));
+        assert_eq!(events.errors.lock().unwrap()[0].0, Some(1));
+    }
+
     /// Polls `read` until `done` holds (5 s at most) and returns the value.
     async fn poll<T, F: std::future::Future<Output = T>>(
         read: impl Fn() -> F,
