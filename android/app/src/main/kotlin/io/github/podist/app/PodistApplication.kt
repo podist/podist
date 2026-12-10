@@ -11,6 +11,7 @@ import io.github.podist.app.core.version
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.PodistCore
 import io.github.podist.app.work.RefreshWorker
+import io.github.podist.app.work.UserDownloads
 import kotlinx.coroutines.MainScope
 import java.io.File
 
@@ -55,7 +56,7 @@ class PodistApplication :
                     ),
                     events,
                 )
-            library = LibraryModel(core, MainScope())
+            library = LibraryModel(core, MainScope()) { UserDownloads.start(this, it) }
             // Refresh and smart downloads in the background (04), every 6 h.
             RefreshWorker.schedule(this)
         } catch (e: AppException) {

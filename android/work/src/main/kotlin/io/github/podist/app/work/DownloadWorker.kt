@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app.work
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.StatFs
-import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -23,8 +18,6 @@ import io.github.podist.app.core.AppException
 import io.github.podist.app.playback.PodistCore
 
 private const val WORK_NAME = "downloads"
-private const val CHANNEL = "downloads"
-private const val NOTIFICATION_ID = 2
 
 /**
  * Automatic downloads (04), one episode per run so each run stays short and resumable
@@ -55,24 +48,7 @@ class DownloadWorker(
 
     override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo()
 
-    private fun foregroundInfo(): ForegroundInfo {
-        val manager = applicationContext.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, applicationContext.getString(R.string.downloads_channel), NotificationManager.IMPORTANCE_LOW),
-        )
-        val notification =
-            NotificationCompat
-                .Builder(applicationContext, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle(applicationContext.getString(R.string.downloads_running))
-                .setOngoing(true)
-                .build()
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            ForegroundInfo(NOTIFICATION_ID, notification)
-        }
-    }
+    private fun foregroundInfo(): ForegroundInfo = downloadForegroundInfo(applicationContext)
 
     companion object {
         private val constraints =

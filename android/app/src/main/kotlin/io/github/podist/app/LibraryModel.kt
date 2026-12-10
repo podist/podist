@@ -8,6 +8,7 @@ import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.PodcastSummary
 import io.github.podist.app.core.SearchResult
+import io.github.podist.app.work.UserDownloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -64,6 +65,8 @@ fun AppException.failure(): Failure =
 class LibraryModel(
     private val core: App,
     private val scope: CoroutineScope,
+    /** Starts a tapped download that outlives the app (04): [UserDownloads.start]. */
+    private val startDownload: (Long) -> Unit,
 ) {
     var screen by mutableStateOf<Screen>(Screen.Library)
 
@@ -162,6 +165,23 @@ class LibraryModel(
     var downloading by mutableStateOf(emptySet<Long>())
         private set
 
+    /** Which podcast each tapped download belongs to, for its failure notice. */
+    private val podcastOf = mutableMapOf<Long, Long>()
+
+    init {
+        scope.launch {
+            UserDownloads.running.collect { now ->
+                if ((downloading - now).isNotEmpty()) downloadsChanged++
+                downloading = now
+            }
+        }
+        scope.launch {
+            UserDownloads.failures.collect { (episode, e) ->
+                podcastOf.remove(episode)?.let { podcastFailure = it to Notice.Failed(e.failure(), e.message.orEmpty()) }
+            }
+        }
+    }
+
     /** Bumped when a download ends, so the podcast screen reloads its episodes. */
     var downloadsChanged by mutableStateOf(0)
         private set
@@ -175,23 +195,15 @@ class LibraryModel(
     var podcastFailure by mutableStateOf<Pair<Long, Notice.Failed>?>(null)
         private set
 
-    /** Downloads an episode of [podcast] in the background (it keeps going if the screen goes away). */
+    /** Downloads an episode of [podcast] in the background (it keeps going if the app closes). */
     fun download(
         podcast: Long,
         episode: Long,
     ) {
         if (episode in downloading) return
-        downloading = downloading + episode
         podcastFailure = null
-        scope.launch {
-            try {
-                core.downloadNow(episode)
-            } catch (e: AppException) {
-                podcastFailure = podcast to Notice.Failed(e.failure(), e.message.orEmpty())
-            }
-            downloading = downloading - episode
-            downloadsChanged++
-        }
+        podcastOf[episode] = podcast
+        startDownload(episode)
     }
 
     fun reload() {
