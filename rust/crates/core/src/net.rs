@@ -22,6 +22,9 @@ pub enum NetError {
     /// Bigger than any feed: likely an audio file or a stream, not a feed.
     #[error("too large for a feed")]
     TooLarge,
+    /// No bytes for [`READ_TIMEOUT`] while waiting for them.
+    #[error("the connection stalled")]
+    Stalled,
 }
 
 /// Validators from an earlier response, for a conditional GET (03).
@@ -51,7 +54,7 @@ const MAX_REDIRECTS: usize = 10;
 
 /// For every request: connecting, and the longest wait for the next bytes.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Per-feed limits (03): the whole fetch, and the body (large feeds run to ~20 MB).
 const FEED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -75,6 +78,9 @@ pub struct Http {
     client: reqwest::Client,
     /// Doesn't follow redirects: feed fetches follow them by hand to see permanent moves.
     manual: reqwest::Client,
+    /// For downloads: no read timeout of reqwest's, which counts from the last chunk even
+    /// while nobody reads (a paced download, D27); `download::fetch` times reads itself.
+    downloads: reqwest::Client,
 }
 
 impl Http {
@@ -94,7 +100,15 @@ impl Http {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(FEED_TIMEOUT)
             .build()?;
-        Ok(Self { client, manual })
+        let downloads = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .build()?;
+        Ok(Self {
+            client,
+            manual,
+            downloads,
+        })
     }
 
     /// Sends a GET to `url` and returns the HTTP status code.
@@ -117,13 +131,15 @@ impl Http {
         url: &str,
         resume: Option<(u64, &str)>,
     ) -> Result<reqwest::Response, NetError> {
-        let mut request = self.client.get(url);
+        let mut request = self.downloads.get(url);
         if let Some((offset, validator)) = resume {
             request = request
                 .header(reqwest::header::RANGE, format!("bytes={offset}-"))
                 .header(reqwest::header::IF_RANGE, validator);
         }
-        let response = request.send().await?;
+        let response = tokio::time::timeout(READ_TIMEOUT, request.send())
+            .await
+            .map_err(|_| NetError::Stalled)??;
         match response.status().as_u16() {
             200 | 206 => Ok(response),
             code => Err(NetError::Status(code)),

@@ -2,11 +2,15 @@
 package io.github.podist.app
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Environment
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppConfig
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.NativeInit
+import io.github.podist.app.core.NetworkInfo
 import io.github.podist.app.core.version
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.PodistCore
@@ -41,6 +45,28 @@ class PodistApplication :
     lateinit var library: LibraryModel
         private set
 
+    /** Tells Rust whether the network is metered: playback downloads are paced there (05, D27). */
+    private fun observeNetwork(core: App) {
+        getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
+            object : ConnectivityManager.NetworkCallback() {
+                // Kept through a loss: a dropout on mobile data isn't Wi-Fi.
+                private var metered = false
+
+                override fun onCapabilitiesChanged(
+                    network: Network,
+                    capabilities: NetworkCapabilities,
+                ) {
+                    metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    core.setNetwork(NetworkInfo(connected = true, metered = metered))
+                }
+
+                override fun onLost(network: Network) {
+                    core.setNetwork(NetworkInfo(connected = false, metered = metered))
+                }
+            },
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
         NativeInit.init(this)
@@ -59,6 +85,7 @@ class PodistApplication :
             library = LibraryModel(core, MainScope()) { UserDownloads.start(this, it) }
             // Refresh and smart downloads in the background (04), every 6 h.
             RefreshWorker.schedule(this)
+            observeNetwork(core)
         } catch (e: AppException) {
             // A crash here would loop on every launch with no message.
             startupError = e.message.orEmpty()

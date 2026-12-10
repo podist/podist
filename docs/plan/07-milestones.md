@@ -123,7 +123,9 @@ Accept: search works with the key removed; now-playing artwork is the original r
 - [x] Download progress: on the podcast screen's episode rows, and a downloads view (06's
       library pivot `downloads`; an interim link on the library, D49) listing what's
       waiting, downloading and downloaded, with progress (user, 2026-12-10; emulator)
-- [ ] Metered pacing for playback-started downloads (D27)
+- [x] Metered pacing for playback-started downloads (D27, D58; emulator on cellular: stopped
+      at 5.9 MB playing from 0:00, read on after a skip to 7:48 and stopped at 13.0 MB;
+      45 s idle then a skip: read on, no stall error)
 - [ ] Plan + cleanup pure functions with tests; reports in settings (functions, library and
       FFI calls done, cleanup runs on start and on an episode's end; reports in settings
       come with the settings screen)

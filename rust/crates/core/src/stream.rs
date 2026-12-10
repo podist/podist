@@ -30,6 +30,24 @@ pub struct FrontierState {
     pub written: u64,
     pub total: Option<u64>,
     pub end: Option<End>,
+    /// Each open reader's position (its next byte), for pacing the download (D27);
+    /// `None` until it first reads or seeks.
+    reads: std::collections::BTreeMap<u64, Option<u64>>,
+    next_reader: u64,
+}
+
+impl FrontierState {
+    /// Readers open on the download.
+    #[must_use]
+    pub fn readers(&self) -> usize {
+        self.reads.len()
+    }
+
+    /// The furthest position any reader has reached (`None` if none has read or sought).
+    #[must_use]
+    pub fn furthest_read(&self) -> Option<u64> {
+        self.reads.values().flatten().max().copied()
+    }
 }
 
 /// A download's progress, shared with readers.
@@ -71,6 +89,33 @@ impl Frontier {
     /// The total length, once known (a resume learns it from the stored response).
     pub fn set_total(&self, total: Option<u64>) {
         self.update(|s| s.total = total.or(s.total));
+    }
+
+    fn with_state<T>(&self, f: impl FnOnce(&mut FrontierState) -> T) -> T {
+        f(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// A reader opens; returns its id.
+    fn open_reader(&self) -> u64 {
+        self.with_state(|s| {
+            let id = s.next_reader;
+            s.next_reader += 1;
+            s.reads.insert(id, None);
+            id
+        })
+    }
+
+    /// Reader `id` is at `pos`. Not `update`: waiting readers needn't wake for it.
+    fn read_at(&self, id: u64, pos: u64) {
+        self.with_state(|s| {
+            if let Some(p) = s.reads.get_mut(&id) {
+                *p = Some(pos);
+            }
+        });
+    }
+
+    fn close_reader(&self, id: u64) {
+        self.with_state(|s| s.reads.remove(&id));
     }
 
     pub fn finish(&self, end: End) {
@@ -125,6 +170,8 @@ pub struct PartFileSource {
     generation: Option<u64>,
     pos: u64,
     cancel: Cancel,
+    /// Its id with the frontier, which tracks where each reader is (D27).
+    reader: u64,
 }
 
 impl std::fmt::Debug for PartFileSource {
@@ -139,6 +186,7 @@ impl std::fmt::Debug for PartFileSource {
 impl PartFileSource {
     #[must_use]
     pub fn new(part: PathBuf, complete: PathBuf, frontier: Arc<Frontier>, cancel: Cancel) -> Self {
+        let reader = frontier.open_reader();
         Self {
             part,
             complete,
@@ -147,6 +195,7 @@ impl PartFileSource {
             generation: None,
             pos: 0,
             cancel,
+            reader,
         }
     }
 
@@ -203,6 +252,7 @@ impl Read for PartFileSource {
                     ));
                 }
                 self.pos += n as u64;
+                self.frontier.read_at(self.reader, self.pos);
                 return Ok(n);
             }
             match state.end {
@@ -229,7 +279,14 @@ impl Seek for PartFileSource {
         let target =
             target.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad seek"))?;
         self.pos = target;
+        self.frontier.read_at(self.reader, target);
         Ok(target)
+    }
+}
+
+impl Drop for PartFileSource {
+    fn drop(&mut self) {
+        self.frontier.close_reader(self.reader);
     }
 }
 
@@ -265,6 +322,31 @@ mod tests {
             cancel.clone(),
         );
         (src, frontier, cancel)
+    }
+
+    #[test]
+    fn pacing_follows_the_furthest_reader() {
+        let d = dir("readers");
+        let (mut a, frontier, _) = source(&d);
+        std::fs::write(d.join("x.part"), b"abcd").unwrap();
+        frontier.progress(4);
+        assert_eq!(frontier.snapshot().furthest_read(), None, "not read yet");
+        let mut buf = [0; 3];
+        a.read_exact(&mut buf).unwrap();
+        // A second reader opens behind it: it doesn't pull the pacing back to 0.
+        let b = PartFileSource::new(
+            d.join("x.part"),
+            d.join("x.mp3"),
+            Arc::clone(&frontier),
+            Cancel::default(),
+        );
+        let state = frontier.snapshot();
+        assert_eq!((state.readers(), state.furthest_read()), (2, Some(3)));
+        drop(a);
+        let state = frontier.snapshot();
+        assert_eq!((state.readers(), state.furthest_read()), (1, None));
+        drop(b);
+        assert_eq!(frontier.snapshot().readers(), 0);
     }
 
     #[test]

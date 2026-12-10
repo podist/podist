@@ -3,6 +3,7 @@
 //! `userdata.db` is never touched by it (L2).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,7 +11,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::artwork::{ArtworkError, Stored, file_name, store};
 use crate::db::{Db, DbError};
-use crate::download::{self, DownloadError, PartInfo};
+use crate::download::{self, DownloadError, Pace, PartInfo};
 use crate::feed::{self, FeedError, ParsedFeed};
 use crate::net::{Fetched, Http, NetError, Validators};
 use crate::policy::{EpisodeInfo, EpisodeOrder, effective_order, in_order, next_episode};
@@ -78,6 +79,144 @@ const RETRY_BASE: std::time::Duration = if cfg!(test) {
 } else {
     std::time::Duration::from_secs(2)
 };
+
+/// A playback download on mobile data stops reading this far ahead of the reader, in
+/// seconds of audio, and reads again when the reader is this close (D27).
+const PACE_AHEAD_S: u64 = if cfg!(test) { 2 } else { 300 };
+const PACE_RESUME_S: u64 = if cfg!(test) { 1 } else { 240 };
+/// A waiting download with no reader for this long ends (the player moved on).
+const PACE_ALONE: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(100)
+} else {
+    std::time::Duration::from_secs(5)
+};
+
+/// Bytes per second of audio, to turn [`PACE_AHEAD_S`] into bytes: from the file's size
+/// and the feed's duration, within 64–320 kbit/s; 128 kbit/s without them.
+fn bytes_per_s(total: Option<u64>, duration_ms: Option<i64>) -> u64 {
+    match (total, duration_ms.and_then(|d| u64::try_from(d).ok())) {
+        (Some(t), Some(d)) if d >= 1000 => (t.saturating_mul(1000) / d).clamp(8_000, 40_000),
+        _ => 16_000,
+    }
+}
+
+/// Paces a playback download on mobile data (D27): it stays a few minutes ahead of the
+/// furthest reader, so a short listen doesn't fetch the whole episode. Waiting keeps the
+/// connection; asking the server again could bring a different file (D55).
+struct Pacer<'a> {
+    /// A playback download (others run at full speed).
+    playback: bool,
+    episode: i64,
+    library: &'a Library,
+    frontier: &'a Frontier,
+    duration_ms: Option<i64>,
+    waiting: bool,
+    alone_since: Option<std::time::Instant>,
+}
+
+impl<'a> Pacer<'a> {
+    fn new(
+        playback: bool,
+        episode: i64,
+        library: &'a Library,
+        frontier: &'a Frontier,
+        duration_ms: Option<i64>,
+    ) -> Self {
+        Self {
+            playback,
+            episode,
+            library,
+            frontier,
+            duration_ms,
+            waiting: false,
+            alone_since: None,
+        }
+    }
+
+    /// Paced now: a playback download, on mobile data, that nobody wants whole now.
+    fn paced(&self) -> bool {
+        self.playback
+            && self.library.metered.load(Ordering::Relaxed)
+            && !self
+                .library
+                .full_speed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&self.episode)
+    }
+
+    fn pace(&mut self, written: u64) -> Pace {
+        let s = self.frontier.snapshot();
+        // The rate from the file's size as the response gave it.
+        let rate = bytes_per_s(s.total, self.duration_ms);
+        let read = s.furthest_read().unwrap_or(0);
+        let reach = if self.waiting {
+            PACE_RESUME_S
+        } else {
+            PACE_AHEAD_S
+        };
+        if !self.paced() || written <= read + reach * rate {
+            self.waiting = false;
+            self.alone_since = None;
+            return Pace::Go;
+        }
+        self.waiting = true;
+        if s.readers() > 0 {
+            self.alone_since = None;
+            return Pace::Wait;
+        }
+        let since = *self.alone_since.get_or_insert_with(std::time::Instant::now);
+        if since.elapsed() >= PACE_ALONE {
+            Pace::Stop
+        } else {
+            Pace::Wait
+        }
+    }
+}
+
+/// Marks an episode as wanted whole now while it lives: pacing is off for it (a tapped or
+/// automatic download of an episode that's also playing).
+struct FullSpeed<'a> {
+    library: &'a Library,
+    episode: i64,
+}
+
+impl<'a> FullSpeed<'a> {
+    fn new(library: &'a Library, episode: i64) -> Self {
+        *library
+            .full_speed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(episode)
+            .or_default() += 1;
+        Self { library, episode }
+    }
+}
+
+impl Drop for FullSpeed<'_> {
+    fn drop(&mut self) {
+        let mut map = self
+            .library
+            .full_speed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = map.get_mut(&self.episode) {
+            *n -= 1;
+            if *n == 0 {
+                map.remove(&self.episode);
+            }
+        }
+    }
+}
+
+/// What a download needs from an episode's row.
+struct DownloadRow {
+    url: String,
+    state: String,
+    path: Option<String>,
+    known: PartInfo,
+    duration_ms: Option<i64>,
+}
 
 /// An episode in a [`Listing`], with its podcast's title.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +321,10 @@ pub struct Library {
     downloading: Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     /// Each download's progress, for streaming readers (D23).
     frontiers: Mutex<std::collections::HashMap<i64, Arc<Frontier>>>,
+    /// The network is metered (mobile data): playback downloads are paced (D27).
+    metered: AtomicBool,
+    /// Episodes a non-playback download wants whole now: not paced (count per episode).
+    full_speed: Mutex<std::collections::HashMap<i64, usize>>,
 }
 
 /// Artwork fetched and decoded at once.
@@ -225,7 +368,14 @@ impl Library {
             download_slots: tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY),
             downloading: Mutex::new(std::collections::HashMap::new()),
             frontiers: Mutex::new(std::collections::HashMap::new()),
+            metered: AtomicBool::new(false),
+            full_speed: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Whether the network is metered (from Android): playback downloads are paced (D27).
+    pub fn set_metered(&self, metered: bool) {
+        self.metered.store(metered, Ordering::Relaxed);
     }
 
     /// Downloads an episode (04): into `<id>.part`, resumed with `If-Range` across attempts
@@ -251,12 +401,69 @@ impl Library {
 
     async fn download_with(&self, episode: i64, priority: bool) -> Result<PathBuf, LibraryError> {
         let frontier = self.frontier(episode);
+        // Wanted whole: a playback download of it holding the writer stops pacing.
+        let _full = (!priority).then(|| FullSpeed::new(self, episode));
         let result = self.download_inner(episode, priority, &frontier).await;
         if let Err(e) = &result {
             // Every failure ends the stream, also the early ones (no file, no database).
             frontier.finish(End::Failed(e.to_string()));
         }
         result
+    }
+
+    /// Fetches into `part` (04): up to [`DOWNLOAD_ATTEMPTS`] tries with backoff, paced on
+    /// mobile data (D27). A final failure marks the episode `failed`. `known` follows the response that began the file.
+    async fn fetch_attempts(
+        &self,
+        episode: i64,
+        url: &str,
+        part: &Path,
+        known: &mut PartInfo,
+        frontier: &Frontier,
+        pacer: &mut Pacer<'_>,
+    ) -> Result<u64, LibraryError> {
+        let mut attempt = 0;
+        loop {
+            let mut started = None;
+            let result = download::fetch(
+                &self.http,
+                url,
+                part,
+                known,
+                |info| {
+                    // Stored before any byte is written, so a resume after a crash is checked
+                    // against the response that began the file; if it can't be, stop.
+                    self.set_download(episode, "partial", Some(part), info)
+                        .map_err(|e| DownloadError::Record(e.to_string()))?;
+                    frontier.restart(info.total);
+                    started = Some(info.clone());
+                    Ok(())
+                },
+                |written| frontier.progress(written),
+                |written| pacer.pace(written),
+            )
+            .await;
+            if let Some(info) = started {
+                *known = info;
+            }
+            match result {
+                Ok(bytes) => return Ok(bytes),
+                // Ended while waiting with no reader: not a failure, the `.part` stays.
+                Err(DownloadError::Paused) => return Err(DownloadError::Paused.into()),
+                // A web page won't turn into the episode: no point trying again.
+                Err(_)
+                    if attempt + 1 < DOWNLOAD_ATTEMPTS
+                        && !matches!(result, Err(DownloadError::NotAudio)) =>
+                {
+                    tokio::time::sleep(RETRY_BASE * 2_u32.pow(attempt)).await;
+                    attempt += 1;
+                }
+                Err(e) => {
+                    self.set_download(episode, "failed", Some(part), known)?;
+                    return Err(e.into());
+                }
+            }
+        }
     }
 
     async fn download_inner(
@@ -266,7 +473,8 @@ impl Library {
         frontier: &Frontier,
     ) -> Result<PathBuf, LibraryError> {
         let (_slot, _writer) = self.writer(episode, priority).await?;
-        let (url, state, path, mut known) = self.download_row(episode)?;
+        let row = self.download_row(episode)?;
+        let (url, state, path, mut known) = (row.url, row.state, row.path, row.known);
         if let (true, Some(p)) = (state == "complete", path.as_deref())
             && Path::new(p).exists()
         {
@@ -288,45 +496,10 @@ impl Library {
             armed: true,
         };
         let finish = |end: End| frontier.finish(end);
-        let mut attempt = 0;
-        let bytes = loop {
-            let mut started = None;
-            let result = download::fetch(
-                &self.http,
-                &url,
-                &part,
-                &known,
-                |info| {
-                    // Stored before any byte is written, so a resume after a crash is checked
-                    // against the response that began the file; if it can't be, stop.
-                    self.set_download(episode, "partial", Some(&part), info)
-                        .map_err(|e| DownloadError::Record(e.to_string()))?;
-                    frontier.restart(info.total);
-                    started = Some(info.clone());
-                    Ok(())
-                },
-                |written| frontier.progress(written),
-            )
-            .await;
-            if let Some(info) = started {
-                known = info;
-            }
-            match result {
-                Ok(bytes) => break bytes,
-                // A web page won't turn into the episode: no point trying again.
-                Err(_)
-                    if attempt + 1 < DOWNLOAD_ATTEMPTS
-                        && !matches!(result, Err(DownloadError::NotAudio)) =>
-                {
-                    tokio::time::sleep(RETRY_BASE * 2_u32.pow(attempt)).await;
-                    attempt += 1;
-                }
-                Err(e) => {
-                    self.set_download(episode, "failed", Some(&part), &known)?;
-                    return Err(e.into());
-                }
-            }
-        };
+        let mut pacer = Pacer::new(priority, episode, self, frontier, row.duration_ms);
+        let bytes = self
+            .fetch_attempts(episode, &url, &part, &mut known, frontier, &mut pacer)
+            .await?;
         // From here every path ends the frontier itself.
         stopped.armed = false;
         let file = self
@@ -527,28 +700,27 @@ impl Library {
     }
 
     /// An episode's enclosure URL, download state, file and resume info.
-    fn download_row(
-        &self,
-        episode: i64,
-    ) -> Result<(String, String, Option<String>, PartInfo), LibraryError> {
+    fn download_row(&self, episode: i64) -> Result<DownloadRow, LibraryError> {
         self.with_db(|db| {
             db.conn()
                 .query_row(
-                    "SELECT enclosure_url, download_state, file_path, file_etag, file_bytes
+                    "SELECT enclosure_url, download_state, file_path, file_etag, file_bytes,
+                            duration_ms
                          FROM cache.episode WHERE id = ?1",
                     [episode],
                     |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, Option<String>>(2)?,
-                            PartInfo {
+                        Ok(DownloadRow {
+                            url: r.get(0)?,
+                            state: r.get(1)?,
+                            path: r.get(2)?,
+                            known: PartInfo {
                                 validator: r.get(3)?,
                                 total: r
                                     .get::<_, Option<i64>>(4)?
                                     .and_then(|n| u64::try_from(n).ok()),
                             },
-                        ))
+                            duration_ms: r.get(5)?,
+                        })
                     },
                 )
                 .optional()
@@ -2030,12 +2202,16 @@ mod tests {
             lib.download_settings().unwrap(),
             DownloadSettings::default()
         );
+        assert!(
+            lib.download_settings().unwrap().mobile_allowed,
+            "on by default"
+        );
         lib.set_download_settings(DownloadSettings {
             cap_bytes: 1 << 30,
-            mobile_allowed: true,
+            mobile_allowed: false,
         })
         .unwrap();
-        assert!(lib.download_settings().unwrap().mobile_allowed);
+        assert!(!lib.download_settings().unwrap().mobile_allowed);
         let id = lib.subscribe(&url).await.unwrap();
         let a = lib.episodes(id).unwrap()[0].id;
         assert_eq!(lib.planned_downloads(10 << 30, false).unwrap(), 1);
@@ -2076,7 +2252,7 @@ mod tests {
                 )
                 .unwrap();
         });
-        let (_, _, path, _) = lib.download_row(a).unwrap();
+        let path = lib.download_row(a).unwrap().path;
         let path = std::path::PathBuf::from(path.unwrap());
         assert!(path.exists());
         assert_eq!(
@@ -2307,6 +2483,92 @@ mod tests {
         let again = lib.download(episode).await.unwrap();
         assert_eq!(std::fs::read(again).unwrap(), b"AGAIN");
         assert_eq!(server.await.unwrap().len(), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_metered_playback_download_stays_ahead_of_the_reader() {
+        // No duration in the feed: 16 kB/s, so 32 kB ahead and back at 16 kB (test pacing).
+        let audio: Vec<u8> = (0..400_000_u32).map(|i| (i % 251) as u8).collect();
+        let (url, heads) = crate::test_http::serve_audio(feed_with_audio, audio.clone()).await;
+        let lib = Arc::new(library());
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        lib.set_metered(true);
+        let frontier = lib.frontier(episode);
+        let settled = || async {
+            let mut last = u64::MAX;
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let now = frontier.snapshot().written;
+                if now == last {
+                    return now;
+                }
+                last = now;
+            }
+        };
+        let source = lib.source(episode, Cancel::default()).unwrap();
+        let downloader = Arc::clone(&lib);
+        let task = tokio::spawn(async move { downloader.download_for_playback(episode).await });
+        let paused = settled().await;
+        // Socket buffers may hold more than was read; the file is what was read.
+        assert!(
+            (32_000..400_000).contains(&paused),
+            "stopped ahead: {paused}"
+        );
+        // The reader moves on: the download reads on, on the same connection.
+        let reader = std::thread::spawn(move || {
+            let mut source = source;
+            let mut out = vec![0; 150_000];
+            std::io::Read::read_exact(&mut source, &mut out).unwrap();
+            (source, out)
+        });
+        let (source, read) = reader.join().unwrap();
+        assert_eq!(read, audio[..150_000]);
+        let again = settled().await;
+        // At least the resume distance past the reader (it may have stopped mid-read).
+        assert!(again >= 166_000, "read on: {again}");
+        let downloads = || {
+            heads
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|h| h.contains("/ep.mp3"))
+                .count()
+        };
+        assert_eq!(
+            downloads(),
+            1,
+            "never asked again: it could be another file"
+        );
+        // The player lets go: the waiting download ends, its partial file kept.
+        drop(source);
+        let stopped = task.await.unwrap();
+        assert!(matches!(
+            stopped,
+            Err(LibraryError::Download(DownloadError::Paused))
+        ));
+        assert_eq!(download_state(&lib).0, "partial");
+        // Playing again, paced; a tapped download of it lifts the pacing.
+        let source = lib.source(episode, Cancel::default()).unwrap();
+        let downloader = Arc::clone(&lib);
+        let playback = tokio::spawn(async move { downloader.download_for_playback(episode).await });
+        settled().await;
+        let file = tokio::time::timeout(std::time::Duration::from_secs(10), lib.download(episode))
+            .await
+            .expect("not held back by the playback download's pacing")
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), audio);
+        assert_eq!(playback.await.unwrap().unwrap(), file);
+        drop(source);
+    }
+
+    #[test]
+    fn pacing_rates_follow_the_file() {
+        assert_eq!(bytes_per_s(None, None), 16_000);
+        assert_eq!(bytes_per_s(Some(48_000_000), Some(3_000_000)), 16_000);
+        assert_eq!(bytes_per_s(Some(1), Some(3_000_000)), 8_000);
+        assert_eq!(bytes_per_s(Some(u64::MAX), Some(1_000)), 40_000);
+        assert_eq!(bytes_per_s(Some(48_000_000), Some(500)), 16_000);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
