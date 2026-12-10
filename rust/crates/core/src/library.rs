@@ -92,6 +92,7 @@ pub struct EpisodeSummary {
     pub download: DownloadState,
     /// Where listening stopped; 0 if never started.
     pub position_ms: u64,
+    pub played: bool,
 }
 
 /// The episode played last, for playback resumption (05).
@@ -716,7 +717,8 @@ impl Library {
 
     /// Saves where listening of `episode` stopped (02: while playing, and on pause, seek,
     /// switch and shutdown). Listening state is keyed by `(subscription, guid)`, so it
-    /// survives a cache rebuild (03). An episode no longer in the library is skipped.
+    /// survives a cache rebuild (03). An episode no longer in the library is skipped, and so
+    /// is a played one: marked played while it plays, it still starts over (D50).
     ///
     /// # Errors
     /// If the database fails.
@@ -730,7 +732,8 @@ impl Library {
                  ON CONFLICT (subscription_id, guid) DO UPDATE SET
                    position_ms = excluded.position_ms,
                    last_listened_at = excluded.last_listened_at,
-                   state_updated_at = excluded.state_updated_at",
+                   state_updated_at = excluded.state_updated_at
+                 WHERE played = 0",
                 params![episode, i64::try_from(position_ms).unwrap_or(i64::MAX), at],
             )
         })?;
@@ -754,6 +757,112 @@ impl Library {
                 .optional()
         })?;
         Ok(ms.and_then(|m| u64::try_from(m).ok()).unwrap_or(0))
+    }
+
+    /// Marks an episode played or unplayed (03: an explicit action, or the played rule).
+    /// Played also moves its position back to the start, so playing it again starts over.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn mark_played(&self, episode: i64, played: bool) -> Result<(), LibraryError> {
+        let at = now();
+        self.with_db(|db| {
+            db.conn().execute(
+                "INSERT INTO episode_state (subscription_id, guid, played, played_at, position_ms,
+                                            state_updated_at)
+                 SELECT subscription_id, guid, ?2, CASE WHEN ?2 THEN ?3 END, 0, ?3
+                 FROM cache.episode WHERE id = ?1
+                 ON CONFLICT (subscription_id, guid) DO UPDATE SET
+                   played = excluded.played,
+                   played_at = excluded.played_at,
+                   position_ms = CASE WHEN excluded.played THEN 0 ELSE position_ms END,
+                   state_updated_at = excluded.state_updated_at",
+                params![episode, played, at],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// A played episode played again is in progress again (D50): it's marked unplayed, so
+    /// its position is saved as it plays. The end, or the tail, marks it played again.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn begin_listening(&self, episode: i64) -> Result<(), LibraryError> {
+        let at = now();
+        self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE episode_state SET played = 0, played_at = NULL, state_updated_at = ?2
+                 WHERE played = 1 AND (subscription_id, guid) =
+                   (SELECT subscription_id, guid FROM cache.episode WHERE id = ?1)",
+                params![episode, at],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// What the played rule needs about an episode: its podcast's tail (`played_tail_s`)
+    /// and whether its file is a verified complete download (03, 04).
+    ///
+    /// # Errors
+    /// If the episode doesn't exist or the database fails.
+    pub fn played_rule_inputs(&self, episode: i64) -> Result<(u32, bool), LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT s.played_tail_s, e.download_state = 'complete'
+                     FROM cache.episode e JOIN subscription s ON s.id = e.subscription_id
+                     WHERE e.id = ?1",
+                    [episode],
+                    |r| Ok((u32::try_from(r.get::<_, i64>(0)?).unwrap_or(0), r.get(1)?)),
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
+    /// The podcast's skip at start and played tail, in seconds (03; 0 = off).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn skip_and_tail(&self, id: SubscriptionId) -> Result<(u32, u32), LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT skip_start_s, played_tail_s FROM subscription WHERE id = ?1",
+                    [id],
+                    |r| {
+                        Ok((
+                            u32::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
+                            u32::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                        ))
+                    },
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
+    /// Sets the podcast's skip at start and played tail, in seconds (0 = off).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn set_skip_and_tail(
+        &self,
+        id: SubscriptionId,
+        skip_start_s: u32,
+        played_tail_s: u32,
+    ) -> Result<(), LibraryError> {
+        let changed = self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE subscription SET skip_start_s = ?2, played_tail_s = ?3 WHERE id = ?1",
+                params![id, skip_start_s, played_tail_s],
+            )
+        })?;
+        if changed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        Ok(())
     }
 
     /// Remembers `episode` as the one played last (stored by subscription and guid).
@@ -907,7 +1016,8 @@ impl Library {
             let conn = db.conn();
             let mut stmt = conn.prepare(
                 "SELECT e.id, e.guid, e.title, e.published_at, e.duration_ms, e.enclosure_url,
-                        e.season, e.number, e.download_state, coalesce(s.position_ms, 0)
+                        e.season, e.number, e.download_state, coalesce(s.position_ms, 0),
+                        coalesce(s.played, 0)
                  FROM cache.episode e
                  LEFT JOIN episode_state s ON s.subscription_id = e.subscription_id AND s.guid = e.guid
                  WHERE e.subscription_id = ?1",
@@ -922,13 +1032,14 @@ impl Library {
                     enclosure_url: r.get(5)?,
                     download: DownloadState::from_stored(&r.get::<_, String>(8)?),
                     position_ms: u64::try_from(r.get::<_, i64>(9)?).unwrap_or(0),
+                    played: r.get(10)?,
                 };
                 let info = EpisodeInfo {
                     id: summary.id,
                     season: r.get(6)?,
                     number: r.get(7)?,
                     published_at: summary.published_at,
-                    played: false,
+                    played: summary.played,
                 };
                 Ok((summary, info))
             })?;
@@ -1828,6 +1939,50 @@ mod tests {
         lib.save_position(999, 5).unwrap();
         lib.set_last_played(999).unwrap();
         assert_eq!(lib.last_played().unwrap().map(|l| l.episode), Some(a));
+    }
+
+    #[tokio::test]
+    async fn marking_played_and_the_rule_inputs() {
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("a", "A")], ""))]).await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let a = lib.episodes(id).unwrap()[0].id;
+        lib.save_position(a, 90_000).unwrap();
+        lib.mark_played(a, true).unwrap();
+        let e = &lib.episodes(id).unwrap()[0];
+        assert!(e.played);
+        assert_eq!(e.position_ms, 0, "played starts over");
+        lib.mark_played(a, false).unwrap();
+        lib.save_position(a, 5_000).unwrap();
+        lib.mark_played(a, false).unwrap();
+        let e = &lib.episodes(id).unwrap()[0];
+        assert!(!e.played);
+        assert_eq!(e.position_ms, 5_000, "unplayed keeps the position");
+        assert_eq!(lib.played_rule_inputs(a).unwrap(), (30, false));
+        assert_eq!(lib.skip_and_tail(id).unwrap(), (0, 30));
+        lib.set_skip_and_tail(id, 45, 0).unwrap();
+        assert_eq!(lib.skip_and_tail(id).unwrap(), (45, 0));
+        assert!(matches!(
+            lib.played_rule_inputs(9),
+            Err(LibraryError::NotFound)
+        ));
+        assert!(matches!(lib.skip_and_tail(9), Err(LibraryError::NotFound)));
+        assert!(matches!(
+            lib.set_skip_and_tail(9, 0, 0),
+            Err(LibraryError::NotFound)
+        ));
+        // A fresh episode marked played gets its row.
+        lib.mark_played(a, true).unwrap();
+        let played: i64 = sql(&lib, "SELECT count(*) FROM episode_state WHERE played = 1");
+        assert_eq!(played, 1);
+        // Played: positions aren't saved over the reset (it plays on after a mark)...
+        lib.save_position(a, 7_000).unwrap();
+        assert_eq!(lib.position(a).unwrap(), 0);
+        // ...until it's played again, which makes it unplayed.
+        lib.begin_listening(a).unwrap();
+        assert!(!lib.episodes(id).unwrap()[0].played);
+        lib.save_position(a, 7_000).unwrap();
+        assert_eq!(lib.position(a).unwrap(), 7_000);
     }
 
     #[tokio::test]

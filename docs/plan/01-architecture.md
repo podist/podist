@@ -130,7 +130,9 @@ pub trait AppEvents: Send + Sync {
   `set_speed` while an episode plays saves it for its podcast (D39). Positions:
   `load_episode(episode, start_ms: Option<u64>)` resumes when `None`; the player reports
   speed and position to an in-order saver thread; `EpisodeSummary.position_ms`; async
-  `last_played()` for playback resumption.
+  `last_played()` for playback resumption. Played rule and skip at start add
+  `mark_played`, `set_podcast_skip_and_tail`, `EpisodeSummary.played`,
+  `PodcastSettings.{skip_start_s, played_tail_s}` and `PlayerState.skipped_intro_ms`.
 - Each control call returns its command number; `PlayerState.last_command` is the last one
   handled, so a state that carries it already reflects the call. `RustPlayer` keeps Media3's
   expected state (e.g. the seek target) until then instead of showing a stale state.

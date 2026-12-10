@@ -51,6 +51,14 @@
     <string name="settings_speed">speed %1$.1fx</string>
     <string name="settings_slower">−</string>
     <string name="settings_faster">+</string>
+    <string name="settings_skip_off">skip intro: off</string>
+    <string name="settings_skip">skip intro: %1$d s</string>
+    <string name="settings_tail_off">count as played: only at the very end</string>
+    <string name="settings_tail">count as played: %1$d s before the end (downloaded)</string>
+    <string name="episode_played">played</string>
+    <string name="episode_mark_played">mark played</string>
+    <string name="episode_mark_unplayed">mark unplayed</string>
+    <string name="player_from_start">from start</string>
     <string name="settings_unsubscribe">unsubscribe</string>
     <string name="settings_unsubscribe_confirm">tap again to unsubscribe (deletes its downloads)</string>
     <string name="episode_playing">playing · %1$s</string>

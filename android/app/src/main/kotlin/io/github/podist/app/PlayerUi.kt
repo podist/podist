@@ -169,6 +169,7 @@ fun NowPlayingScreen(
     now: NowPlaying?,
     controller: MediaController?,
     style: TextStyle,
+    skippedIntro: Boolean,
 ) {
     // No controller yet (connecting, e.g. after a rotation): nothing to say.
     if (controller == null) return
@@ -184,6 +185,14 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(8.dp))
             BasicText(now.title, style = style.copy(fontSize = 28.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
             now.error?.let { BasicText(it, style = style.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 16.dp)) }
+            // An intro was skipped: offer the very start for a moment (06, no accent).
+            if (skippedIntro) {
+                BasicText(
+                    stringResource(R.string.player_from_start),
+                    style = style.copy(color = Tokens.secondary, fontSize = 15.sp),
+                    modifier = Modifier.clickable { controller.seekTo(0) }.padding(top = 16.dp, bottom = 8.dp),
+                )
+            }
             // Artwork goes here (M4); the controls stay in the bottom third, in thumb reach.
         }
         SeekBar(now, controller)

@@ -72,11 +72,12 @@ tasks below.
       `Library::{episode_order, set_episode_order}`; shown on the podcast screen with the UI)
 - [ ] Next-episode policy + auto-play wired to engine preload (policy done:
       `policy::next_episode`)
-- [ ] Played rule with per-podcast tail (policy done: `policy::is_played`; needs the engine's
-      end-of-stream report and the library-backed player)
+- [x] Played rule with per-podcast tail: a true end marks played; stopping within the tail of
+      a verified download does too; mark played/unplayed on the podcast screen
 - [x] Speed remembered per podcast (D39): a speed change while an episode plays saves its
       podcast's `default_speed`; episodes start at it (also set on the podcast screen)
-- [ ] Skip at start (plain value) and "from start" (policy done: `policy::skip_start_ms`)
+- [x] Skip at start (plain value) and "from start": applied on a fresh start (nothing saved),
+      not on resume or an explicit start; now playing offers "from start" for 10 s
 - [ ] Podcast settings; basic UI: library list, podcast screen, play (library list with
       subscribe/refresh, search, the podcast screen with play, order, speed and unsubscribe
       done; the other settings come with their features)
