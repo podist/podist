@@ -170,7 +170,7 @@ fun MiniPlayer(
     }
 }
 
-/** 06 now playing (interim: no artwork until M4, no design pass until M7). */
+/** 06 now playing (interim: no design pass until M7). */
 @Composable
 fun NowPlayingScreen(
     now: NowPlaying?,

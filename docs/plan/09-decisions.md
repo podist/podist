@@ -172,6 +172,7 @@ this table if a later version is taken.
 | O11 | Automatic skipping | opt-in per podcast / never | after M8 |
 | O12 | Extra break sources: chapter edges, repeated-audio fingerprints, transcripts | add / skip | after M8 |
 | O16 | Release signing on F-Droid | F-Droid signs / reproducible build verified against our signature (needs our release builds on Linux x86_64, 01) | M9 |
+| O17 | Artwork in Compose: Coil as 03 says, or `BitmapFactory` on the precomputed sizes (no dependency; what M4 has now) | Coil / BitmapFactory | M4 merge (user) |
 | O15 | Smart-skip thresholds (start: 2 min double, 60 s single, 600 ms / −30 dB silence, 350 ms tap window, 150 ms landing offset) | tune from jump logs | end of M8 |
 
 ## Log

@@ -24,7 +24,7 @@ fun rememberArtwork(
     minPx: Int,
     path: suspend () -> String?,
 ): ImageBitmap? =
-    produceState<ImageBitmap?>(null, key) {
+    produceState<ImageBitmap?>(null, key, minPx) {
         value =
             withContext(Dispatchers.IO) {
                 val file =
@@ -49,11 +49,15 @@ private fun decode(
     BitmapFactory.decodeFile(path, bounds)
     val edge = maxOf(bounds.outWidth, bounds.outHeight)
     if (edge <= 0) return null
+    // Before layout a size can be 0: never sample below 1 px, and stop well short of overflow.
+    val floor = minPx.coerceAtLeast(1)
     var sample = 1
-    while (edge / (sample * 2) >= minPx) sample *= 2
+    while (sample < MAX_SAMPLE && edge / (sample * 2) >= floor) sample *= 2
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
     return BitmapFactory.decodeFile(path, options)?.asImageBitmap()
 }
+
+private const val MAX_SAMPLE = 64
 
 /** Square-cornered artwork (06); nothing while there's none. */
 @Composable

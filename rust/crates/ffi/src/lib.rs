@@ -2223,6 +2223,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn artwork_sizes_map_to_core() {
+        use podist_core::artwork::Size;
+        assert_eq!(Size::from(ArtworkSize::Original), Size::Original);
+        assert_eq!(Size::from(ArtworkSize::Large), Size::Large);
+        assert_eq!(Size::from(ArtworkSize::Medium), Size::Medium);
+        assert_eq!(Size::from(ArtworkSize::Small), Size::Small);
+    }
+
     fn wav_opened(seconds: u32) -> Result<Opened, String> {
         let decoder = SymphoniaDecoder::open(Box::new(std::io::Cursor::new(silence_wav(seconds))))
             .map_err(|e| e.to_string())?;
