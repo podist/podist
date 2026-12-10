@@ -274,6 +274,40 @@ private fun PodcastSettingsSection(
                 )
             }
         }
+        // Skip intro: off · 15 · 30 · 45 · 60 · 90 s (06); count as played near the end.
+        val skips = listOf(0u, 15u, 30u, 45u, 60u, 90u)
+        val tails = listOf(0u, 15u, 30u, 60u, 120u)
+
+        fun next(
+            options: List<UInt>,
+            current: UInt,
+        ) = options.firstOrNull { it > current } ?: options.first()
+        BasicText(
+            if (s.skipStartS == 0u) {
+                stringResource(R.string.settings_skip_off)
+            } else {
+                stringResource(R.string.settings_skip, s.skipStartS.toInt())
+            },
+            style = link,
+            modifier =
+                Modifier
+                    .clickable {
+                        change { core.setPodcastSkipAndTail(podcast, next(skips, s.skipStartS), s.playedTailS) }
+                    }.padding(vertical = 6.dp),
+        )
+        BasicText(
+            if (s.playedTailS == 0u) {
+                stringResource(R.string.settings_tail_off)
+            } else {
+                stringResource(R.string.settings_tail, s.playedTailS.toInt())
+            },
+            style = link,
+            modifier =
+                Modifier
+                    .clickable {
+                        change { core.setPodcastSkipAndTail(podcast, s.skipStartS, next(tails, s.playedTailS)) }
+                    }.padding(vertical = 6.dp),
+        )
         BasicText(
             stringResource(if (confirming) R.string.settings_unsubscribe_confirm else R.string.settings_unsubscribe),
             style = link,
@@ -407,6 +441,25 @@ fun PodcastScreen(
                 }
                 val details = listOfNotNull(formatDate(e.publishedAt), durationText(e.durationMs))
                 if (details.isNotEmpty()) BasicText(details.joinToString(separator), style = dim)
+                Row {
+                    if (e.played) BasicText(stringResource(R.string.episode_played), style = dim)
+                    BasicText(
+                        stringResource(if (e.played) R.string.episode_mark_unplayed else R.string.episode_mark_played),
+                        style = link,
+                        modifier =
+                            Modifier
+                                .clickable {
+                                    scope.launch {
+                                        try {
+                                            core.markPlayed(e.id, !e.played)
+                                            episodes = core.episodes(podcast.id)
+                                        } catch (x: AppException) {
+                                            error = Notice.Failed(x.failure(), x.message.orEmpty())
+                                        }
+                                    }
+                                }.padding(start = if (e.played) 16.dp else 0.dp, top = 2.dp, bottom = 2.dp),
+                    )
+                }
                 when {
                     e.id in model.downloading -> BasicText(stringResource(R.string.episode_downloading), style = dim)
                     e.download == DownloadState.COMPLETE ->

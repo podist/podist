@@ -63,6 +63,9 @@ pub struct PlayerState {
     /// The AAudio session, for the system EQ broadcast (R3, 05); `None` before the first
     /// playback and on the host.
     pub audio_session_id: Option<i32>,
+    /// Where an intro was skipped to, while the UI should offer "from start" (06: the first
+    /// 10 s after it); `None` otherwise.
+    pub skipped_intro_ms: Option<u64>,
     /// The number of the last control call handled (each returns its number): this state
     /// already reflects it. `RustPlayer` holds Media3's expected state until then.
     pub last_command: u64,
@@ -76,6 +79,7 @@ impl PlayerState {
         duration_ms: None,
         speed: 1.0,
         audio_session_id: None,
+        skipped_intro_ms: None,
         last_command: 0,
     };
 }
@@ -106,14 +110,25 @@ pub type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send>;
 pub enum Report {
     /// The speed changed while it was the item (D39).
     Speed { item: u64, speed: f32 },
-    /// Where listening stands (02: every 5 s while playing; on pause, seek, switch, end,
-    /// shutdown).
-    Position { item: u64, ms: u64 },
+    /// Where listening stands (02: every 5 s while playing; on pause, seek, switch,
+    /// shutdown). `stopped` when playback stopped there (pause, switch, shutdown): the
+    /// played rule's tail applies then (03).
+    Position {
+        item: u64,
+        ms: u64,
+        stopped: bool,
+        duration_ms: Option<u64>,
+    },
+    /// It played to its end (03: the played rule's first case).
+    Finished { item: u64 },
     /// It opened and is now the item: the one playback resumption restores (05).
     Played { item: u64 },
 }
 
 pub type ReportListener = Box<dyn Fn(Report) + Send>;
+
+/// How long after a skipped intro "from start" is offered (06).
+const FROM_START_FOR_MS: u64 = 10_000;
 
 /// How often a playing item's position is saved (02).
 const SAVE_EVERY: Duration = Duration::from_secs(5);
@@ -123,8 +138,10 @@ const SAVE_EVERY: Duration = Duration::from_secs(5);
 pub struct Opened {
     pub decoder: Box<dyn Decoder>,
     pub speed: Option<f32>,
-    /// Where it starts if the load didn't say (a saved position, to resume).
+    /// Where it starts if the load didn't say (a saved position, or skip at start).
     pub start_ms: Option<u64>,
+    /// That start skips the intro (R15): the UI offers "from start" for a while.
+    pub skipped_intro: bool,
 }
 
 /// Opens an item; may wait (a stream's first bytes), so it runs on its own thread.
@@ -195,6 +212,7 @@ impl Player {
             heard: None,
             last_saved: Instant::now(),
             finished: None,
+            skipped_intro: None,
             shared_item: Arc::clone(&library_item),
             engine: None,
             make_sink,
@@ -358,6 +376,8 @@ struct Control {
     last_saved: Instant,
     /// An item that played to its end: its position stays saved at 0 (D50).
     finished: Option<u64>,
+    /// The item whose intro was skipped, and to where.
+    skipped_intro: Option<(u64, u64)>,
     shared_item: Arc<Mutex<Option<u64>>>,
     engine: Option<Engine>,
     make_sink: SinkFactory,
@@ -382,15 +402,17 @@ impl Control {
             match rx.recv_timeout(wait) {
                 Ok((_, Command::Shutdown)) | Err(RecvTimeoutError::Disconnected) => {
                     // The engine stops here, off the caller's thread; waiting sources end.
-                    self.save_position();
+                    self.save_position(true);
                     self.replace_current();
                     return;
                 }
                 Ok((number, command)) => {
-                    let saves = matches!(
-                        command,
-                        Command::Pause | Command::SeekTo(_) | Command::Skip(_)
-                    );
+                    // Saved after these; a pause is where playback stopped.
+                    let saves = match command {
+                        Command::Pause => Some(true),
+                        Command::SeekTo(_) | Command::Skip(_) => Some(false),
+                        _ => None,
+                    };
                     self.handle(command);
                     if number != INTERNAL {
                         self.last_command = number;
@@ -398,8 +420,8 @@ impl Control {
                     // Every call gets an answer at once (e.g. Playing right after play), and
                     // the tick rate follows the new state.
                     let active = self.publish(true);
-                    if saves {
-                        self.save_position();
+                    if let Some(stopped) = saves {
+                        self.save_position(stopped);
                     }
                     next_tick = next_tick.min(Instant::now() + tick(active));
                 }
@@ -440,7 +462,7 @@ impl Control {
             } => {
                 // Replacing an item still opening keeps what was wanted for it (play).
                 let play = self.pending.as_ref().is_some_and(|p| p.play);
-                self.save_position();
+                self.save_position(true);
                 self.forget_heard();
                 self.set_library_item(None);
                 self.replace_current();
@@ -456,7 +478,7 @@ impl Control {
                 cancel,
                 library,
             } => {
-                self.save_position();
+                self.save_position(true);
                 // Resuming the item being replaced: from where it was just heard, newer than
                 // anything saved.
                 let (start, start_set) = match start_ms {
@@ -518,13 +540,18 @@ impl Control {
     }
 
     /// Reports where the library item stands, if it's the one heard (and not finished).
-    fn save_position(&mut self) {
+    fn save_position(&mut self, stopped: bool) {
         if let (Some(item), Some(p)) = (self.library_item, self.heard)
             && p.source == item
             && self.finished != Some(item)
         {
             self.last_saved = Instant::now();
-            (self.report)(Report::Position { item, ms: p.ms });
+            (self.report)(Report::Position {
+                item,
+                ms: p.ms,
+                stopped,
+                duration_ms: self.durations.get(&item).copied(),
+            });
         }
     }
 
@@ -532,6 +559,7 @@ impl Control {
     fn forget_heard(&mut self) {
         self.heard = None;
         self.finished = None;
+        self.skipped_intro = None;
     }
 
     fn set_library_item(&mut self, owner: Option<u64>) {
@@ -629,8 +657,10 @@ impl Control {
                 decoder,
                 speed,
                 start_ms,
+                skipped_intro,
             }) => {
                 let base = start_ms.filter(|_| !p.start_set).unwrap_or(p.start_ms);
+                self.skipped_intro = (skipped_intro && !p.start_set).then_some((p.item_id, base));
                 let start = base.saturating_add_signed(p.skip_ms);
                 self.current_cancel = Some((p.item_id, p.cancel));
                 if let Some(speed) = speed.filter(|_| !p.speed_set) {
@@ -685,6 +715,12 @@ impl Control {
             duration_ms: item_id.and_then(|id| self.durations.get(&id).copied()),
             speed: status.speed,
             audio_session_id: session,
+            skipped_intro_ms: self.skipped_intro.and_then(|(id, at)| {
+                status
+                    .position
+                    .filter(|p| p.source == id && p.ms < at + FROM_START_FOR_MS)
+                    .map(|_| at)
+            }),
             last_command: self.last_command,
         }
     }
@@ -732,7 +768,7 @@ impl Control {
                     self.finished = Some(id);
                     if self.library_item == Some(id) {
                         self.last_saved = Instant::now();
-                        (self.report)(Report::Position { item: id, ms: 0 });
+                        (self.report)(Report::Finished { item: id });
                     }
                 }
             }
@@ -743,7 +779,7 @@ impl Control {
         let playing = status.state == State::Playing;
         let state = self.to_state(status, session);
         if playing && self.last_saved.elapsed() >= SAVE_EVERY {
-            self.save_position();
+            self.save_position(false);
         }
         let active = matches!(
             state.state,

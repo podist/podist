@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -91,7 +92,8 @@ private fun Root(app: PodistApplication) {
                         .background(Color.Black)
                         .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
                 ) {
-                    NowPlayingScreen(now, controller, style)
+                    val rust by app.events.playerState.collectAsState()
+                    NowPlayingScreen(now, controller, style, skippedIntro = rust?.skippedIntroMs != null)
                 }
             }
         }

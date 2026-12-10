@@ -6,12 +6,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use audio_engine::decode::SymphoniaDecoder;
+use audio_engine::decode::{Decoder as _, SymphoniaDecoder};
 use audio_engine::pipeline::clamp_speed;
 use audio_engine::sink::Sink;
 use podist_core::db::Db;
 use podist_core::library::{self, Library, LibraryError};
 use podist_core::net::{Http, NetError};
+use podist_core::policy::{PlaybackEnd, StartKind, is_played, skip_start_ms};
 use podist_core::search::{Search, SearchError};
 use podist_core::stream::Cancel;
 use tokio::runtime::{Handle, Runtime};
@@ -72,6 +73,7 @@ pub struct EpisodeSummary {
     pub download: DownloadState,
     /// Where listening stopped; 0 if never started.
     pub position_ms: u64,
+    pub played: bool,
 }
 
 /// Whether an episode's file is here (04).
@@ -140,6 +142,11 @@ pub struct PodcastSettings {
     pub effective_order: EpisodeOrder,
     /// The last speed used for this podcast (D39).
     pub speed: f32,
+    /// Skip this much at the start of an episode (R15); 0 = off.
+    pub skip_start_s: u32,
+    /// Stopping within this much of the end of a downloaded episode counts as played (03);
+    /// 0 = only a true end.
+    pub played_tail_s: u32,
 }
 
 /// The episode played last (05: playback resumption).
@@ -236,9 +243,33 @@ fn save(library: &Library, report: Report) {
                 let _ = library.set_podcast_speed(podcast, speed);
             }
         }
-        Report::Position { item, ms } => {
+        Report::Position {
+            item,
+            ms,
+            stopped,
+            duration_ms,
+        } => {
             if let Some(e) = episode(item) {
                 let _ = library.save_position(e, ms);
+                // Stopped within the tail of a verified download: played (03).
+                if let (true, Some(duration_ms), Ok((tail, verified))) =
+                    (stopped, duration_ms, library.played_rule_inputs(e))
+                {
+                    let end = PlaybackEnd::Stopped {
+                        position_ms: ms,
+                        duration_ms,
+                    };
+                    if is_played(end, tail, verified) {
+                        let _ = library.mark_played(e, true);
+                    }
+                }
+            }
+        }
+        // Played to its end with the whole length consumed (02: a failed stream is an
+        // error, never an end): played, and it starts over next time.
+        Report::Finished { item } => {
+            if let Some(e) = episode(item) {
+                let _ = library.mark_played(e, true);
             }
         }
         Report::Played { item } => {
@@ -306,7 +337,7 @@ impl App {
             cancel,
             true,
             Box::new(move || {
-                let resume = start_ms
+                let saved = start_ms
                     .is_none()
                     .then(|| library.position(episode).unwrap_or(0));
                 // Starts the download, or joins the one running (one writer per episode).
@@ -321,10 +352,24 @@ impl App {
                     .and_then(|p| library.podcast_speed(p))
                     .unwrap_or(1.0);
                 let decoder = SymphoniaDecoder::open(source).map_err(|e| e.to_string())?;
+                // Resume where it stopped; a fresh start skips the intro if the podcast says
+                // (R15, D42).
+                let (start, skipped_intro) = match saved {
+                    Some(0) => {
+                        let skip_s = library
+                            .podcast_of(episode)
+                            .and_then(|p| library.skip_and_tail(p))
+                            .map_or(0, |(skip, _)| skip);
+                        let skip = skip_start_ms(StartKind::Fresh, skip_s, decoder.duration_ms());
+                        (Some(skip.unwrap_or(0)), skip.is_some())
+                    }
+                    other => (other, false),
+                };
                 Ok(Opened {
                     decoder: Box::new(decoder),
                     speed: Some(speed),
-                    start_ms: resume,
+                    start_ms: start,
+                    skipped_intro,
                 })
             }),
         )
@@ -385,10 +430,13 @@ impl App {
     pub async fn podcast_settings(&self, podcast: i64) -> Result<PodcastSettings, AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || {
+            let (skip_start_s, played_tail_s) = library.skip_and_tail(podcast)?;
             Ok(PodcastSettings {
                 order: library.chosen_order(podcast)?.map(Into::into),
                 effective_order: library.episode_order(podcast)?.into(),
                 speed: library.podcast_speed(podcast)?,
+                skip_start_s,
+                played_tail_s,
             })
         })
         .await
@@ -405,6 +453,33 @@ impl App {
     ) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.set_episode_order(podcast, order.map(Into::into))?))
+            .await
+    }
+
+    /// Sets the podcast's skip at start and played tail, in seconds (0 = off).
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn set_podcast_skip_and_tail(
+        &self,
+        podcast: i64,
+        skip_start_s: u32,
+        played_tail_s: u32,
+    ) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library.set_skip_and_tail(podcast, skip_start_s, played_tail_s)?)
+        })
+        .await
+    }
+
+    /// Marks an episode played (it starts over next time) or unplayed (03).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn mark_played(&self, episode: i64, played: bool) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.mark_played(episode, played)?))
             .await
     }
 
@@ -527,6 +602,7 @@ impl App {
                     duration_ms: e.duration_ms,
                     download: e.download.into(),
                     position_ms: e.position_ms,
+                    played: e.played,
                 })
                 .collect())
         })
@@ -1064,6 +1140,7 @@ mod tests {
                 duration_ms: None,
                 download: DownloadState::None,
                 position_ms: 0,
+                played: false,
             }]
         );
         let report = app.refresh_all().await.unwrap();
@@ -1320,6 +1397,7 @@ mod tests {
                 decoder,
                 speed: None,
                 start_ms: None,
+                skipped_intro: false,
             })
         })
     }
@@ -1391,6 +1469,7 @@ mod tests {
                     ),
                     speed: Some(1.5), // the podcast's, read before the user's change
                     start_ms: None,
+                    skipped_intro: false,
                 })
             }),
         );
@@ -1491,7 +1570,9 @@ mod tests {
             PodcastSettings {
                 order: None,
                 effective_order: EpisodeOrder::NewestFirst,
-                speed: 1.0
+                speed: 1.0,
+                skip_start_s: 0,
+                played_tail_s: 30,
             }
         );
         // The podcast's speed is where its episodes start (D39).
@@ -1588,10 +1669,10 @@ mod tests {
             let s = app.player_state();
             s.item_id == Some(item) && s.position_ms.is_some_and(|ms| ms + 50 >= saved)
         });
-        // Played to the end: next time it starts over.
+        // Played to the end: played, and next time it starts over.
         poll(
-            || async { app.episodes(id).await.unwrap()[0].position_ms },
-            |&ms| ms == 0,
+            || async { app.episodes(id).await.unwrap()[0].clone() },
+            |e| e.position_ms == 0 && e.played,
         )
         .await;
         // A pause and another load after the end don't save the end over that 0.
@@ -1605,6 +1686,82 @@ mod tests {
             Some(episode),
             "recorded once it opened"
         );
+    }
+
+    /// A WAV of `seconds` of silence (16-bit mono 8 kHz): longer than the fixtures, for skips.
+    fn silence_wav(seconds: u32) -> Vec<u8> {
+        let data = seconds * 8_000 * 2;
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&(36 + data).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes());
+        w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        w.extend_from_slice(&1u16.to_le_bytes()); // mono
+        w.extend_from_slice(&8_000u32.to_le_bytes());
+        w.extend_from_slice(&16_000u32.to_le_bytes());
+        w.extend_from_slice(&2u16.to_le_bytes());
+        w.extend_from_slice(&16u16.to_le_bytes());
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&data.to_le_bytes());
+        w.resize(w.len() + data as usize, 0);
+        w
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn skip_at_start_the_tail_rule_and_marking() {
+        let audio = silence_wav(5);
+        let base = serve_raw(move |base| {
+            let mut file = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                audio.len()
+            )
+            .into_bytes();
+            file.extend_from_slice(&audio);
+            vec![Some(feed_bytes(base)), Some(file)]
+        })
+        .await;
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        let item = u64::try_from(episode).unwrap();
+        // Skip 2 s, count the last 4 s as played.
+        app.set_podcast_skip_and_tail(id, 2, 4).await.unwrap();
+        let s = app.podcast_settings(id).await.unwrap();
+        assert_eq!((s.skip_start_s, s.played_tail_s), (2, 4));
+        app.download_now(episode).await.unwrap();
+        app.load_episode(episode, None);
+        app.play();
+        wait_until("started past the intro, offering from start", || {
+            let s = app.player_state();
+            s.item_id == Some(item)
+                && s.position_ms.is_some_and(|ms| ms >= 2_000)
+                && s.skipped_intro_ms == Some(2_000)
+        });
+        // Stopped with under 4 s left of a verified download: played.
+        app.pause();
+        poll(
+            || async { app.episodes(id).await.unwrap()[0].played },
+            |&p| p,
+        )
+        .await;
+        // Explicit marks.
+        app.mark_played(episode, false).await.unwrap();
+        assert!(!app.episodes(id).await.unwrap()[0].played);
+        app.mark_played(episode, true).await.unwrap();
+        let e = app.episodes(id).await.unwrap()[0].clone();
+        assert!(e.played && e.position_ms == 0);
+        // "From start" (an explicit 0) doesn't skip.
+        app.load_episode(episode, Some(0));
+        app.play();
+        wait_until("from the very start", || {
+            let s = app.player_state();
+            s.item_id == Some(item)
+                && s.position_ms.is_some_and(|ms| ms < 1_500)
+                && s.skipped_intro_ms.is_none()
+        });
+        assert!(app.set_podcast_skip_and_tail(999, 0, 0).await.is_err());
     }
 
     /// Polls `read` until `done` holds (5 s at most) and returns the value.
