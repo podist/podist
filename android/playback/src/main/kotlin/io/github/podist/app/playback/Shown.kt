@@ -53,6 +53,9 @@ internal fun itemIdOf(mediaId: String): ULong? = episodeOf(mediaId)?.toULong() ?
 /** Media ids of library episodes: `episode:<id>`; Rust resolves the file or the stream. */
 const val EPISODE_PREFIX = "episode:"
 
+/** Media metadata extra: an episode's saved position, shown while it opens to resume. */
+const val EXTRA_POSITION = "io.github.podist.app.POSITION"
+
 /** The library episode a media id names, if it names one. */
 fun episodeOf(mediaId: String): Long? =
     mediaId.removePrefix(EPISODE_PREFIX).takeIf { mediaId.startsWith(EPISODE_PREFIX) }?.toLongOrNull()?.takeIf {

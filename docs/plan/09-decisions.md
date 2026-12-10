@@ -115,6 +115,11 @@
   The player views already follow 06's control sizes, glyphs without backgrounds, and the
   accent only on progress and the active speed. M7 restyles everything to 06 and reviews the
   app as one design (07).
+- **D50 Resume and the end of an episode.** An episode loaded without a start resumes: from
+  where it was just heard if it's the one being replaced, else from its saved position;
+  skips pressed while it opens count from that point. An episode that plays to its end is
+  saved at 0 (it starts over) until the played rule lands; its end position is never saved
+  over that. The episode played last is recorded once it has opened.
 
 ## Crate versions (M0 baseline, 2026-12-08)
 Latest stable when M0 started. Each is added to its crate when code first uses it; update
@@ -169,6 +174,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-09 — D50 — resume rules and "finished starts over" — resuming a finished episode at its last second would end it at once; the played rule (03) will refine what ending means.
 - 2026-12-09 — D49 — interim screens, player view ahead of M7 — device testing needs a player now; the user asked that the design pass make the whole app cohesive afterwards.
 - 2026-12-09 — D48 — unsubscribe deletes everything of the podcast — matches 03's split (nothing in userdata outlives its subscription); keeping files nobody can reach would only take space. Confirmation by a timed second tap rather than a dialog (no dialogs in the design yet).
 - 2026-12-09 — D47 — keyless search early — the user wanted search and unsubscribe before testing on a device; the keyless endpoint needs no account.

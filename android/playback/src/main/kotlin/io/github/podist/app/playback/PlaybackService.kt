@@ -117,30 +117,35 @@ class PlaybackService : MediaLibraryService() {
             val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
             val podist = service.application as PodistCore
             if (!podist.ready) return Futures.immediateFailedFuture(UnsupportedOperationException())
-            service.scope.launch {
-                val last =
-                    try {
-                        podist.core.lastPlayed()
-                    } catch (e: AppException) {
-                        null
+            val job =
+                service.scope.launch {
+                    val last =
+                        try {
+                            podist.core.lastPlayed()
+                        } catch (e: AppException) {
+                            null
+                        }
+                    if (last == null) {
+                        result.setException(UnsupportedOperationException("nothing played yet"))
+                        return@launch
                     }
-                if (last == null) {
-                    result.setException(UnsupportedOperationException("nothing played yet"))
-                    return@launch
+                    val item =
+                        MediaItem
+                            .Builder()
+                            .setMediaId(EPISODE_PREFIX + last.episode)
+                            .setMediaMetadata(
+                                MediaMetadata
+                                    .Builder()
+                                    .setTitle(last.title)
+                                    .setArtist(last.podcastTitle)
+                                    .build(),
+                            ).build()
+                    // No start position: Rust resumes where listening stopped.
+                    result.set(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, C.TIME_UNSET))
                 }
-                val item =
-                    MediaItem
-                        .Builder()
-                        .setMediaId(EPISODE_PREFIX + last.episode)
-                        .setMediaMetadata(
-                            MediaMetadata
-                                .Builder()
-                                .setTitle(last.title)
-                                .setArtist(last.podcastTitle)
-                                .build(),
-                        ).build()
-                // No start position: Rust resumes where listening stopped.
-                result.set(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, C.TIME_UNSET))
+            // Media3 must get an answer: also if the service goes away first, or it failed.
+            job.invokeOnCompletion { cause ->
+                if (!result.isDone) result.setException(cause ?: UnsupportedOperationException("no answer"))
             }
             return result
         }

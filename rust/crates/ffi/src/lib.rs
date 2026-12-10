@@ -241,6 +241,11 @@ fn save(library: &Library, report: Report) {
                 let _ = library.save_position(e, ms);
             }
         }
+        Report::Played { item } => {
+            if let Some(e) = episode(item) {
+                let _ = library.set_last_played(e);
+            }
+        }
     }
 }
 
@@ -297,12 +302,10 @@ impl App {
         let item = u64::try_from(episode).unwrap_or_default();
         self.player.load_with(
             item,
-            start_ms.unwrap_or(0),
+            start_ms,
             cancel,
             true,
             Box::new(move || {
-                // Remembered for playback resumption (05), off the caller's thread.
-                let _ = library.set_last_played(episode);
                 let resume = start_ms
                     .is_none()
                     .then(|| library.position(episode).unwrap_or(0));
@@ -1250,7 +1253,7 @@ mod tests {
         let wav = fixture("tone_48k_mono.wav");
         app.player.load_with(
             2,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(move || {
@@ -1327,7 +1330,7 @@ mod tests {
         let app = app_with(Arc::clone(&events));
         app.player.load_with(
             5,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(|| Err("no such file".into())),
@@ -1345,7 +1348,7 @@ mod tests {
         let ok = (audio.len() / 2) as u64;
         app.player.load_with(
             6,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(move || {
@@ -1376,7 +1379,7 @@ mod tests {
         let wav = fixture("tone_48k_mono.wav");
         app.player.load_with(
             3,
-            0,
+            Some(0),
             Cancel::default(),
             true,
             Box::new(move || {
@@ -1406,7 +1409,7 @@ mod tests {
         let (_hold, wait) = std::sync::mpsc::channel::<()>();
         app.player.load_with(
             8,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(move || {
@@ -1418,7 +1421,7 @@ mod tests {
         let wav = fixture("tone_48k_mono.wav");
         app.player.load_with(
             9,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(move || {
@@ -1591,6 +1594,17 @@ mod tests {
             |&ms| ms == 0,
         )
         .await;
+        // A pause and another load after the end don't save the end over that 0.
+        app.pause();
+        let n = app.load_file(fixture("tone_48k_mono.wav"), 1 << 40, 0);
+        wait_until("both handled", || app.player_state().last_command >= n);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(app.episodes(id).await.unwrap()[0].position_ms, 0);
+        assert_eq!(
+            app.last_played().await.unwrap().map(|l| l.episode),
+            Some(episode),
+            "recorded once it opened"
+        );
     }
 
     /// Polls `read` until `done` holds (5 s at most) and returns the value.

@@ -271,6 +271,10 @@ class RustPlayer(
         itemId = itemIdOf(next.mediaId) ?: 0uL
         startMs = if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs
         startExplicit = startPositionMs != C.TIME_UNSET
+        if (!startExplicit) {
+            // Shown until Rust reports the item: where it will resume, if the caller knows.
+            startMs = next.mediaMetadata.extras?.getLong(EXTRA_POSITION) ?: 0L
+        }
         if (!prepared) return done()
         val loading = load()
         // Loading keeps Rust's transport as it was: make it match, with focus.

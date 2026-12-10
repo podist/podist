@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.os.Bundle
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PodcastSettings
 import io.github.podist.app.core.PodcastSummary
 import io.github.podist.app.playback.EPISODE_PREFIX
+import io.github.podist.app.playback.EXTRA_POSITION
 import io.github.podist.app.playback.PlayerEvents
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -322,6 +324,8 @@ fun PodcastScreen(
                         .Builder()
                         .setTitle(e.title)
                         .setArtist(podcast.title)
+                        // Shown while it opens, until Rust reports where it resumed.
+                        .setExtras(Bundle().apply { putLong(EXTRA_POSITION, e.positionMs.toLong()) })
                         .build(),
                 ).build(),
         )
@@ -356,6 +360,9 @@ fun PodcastScreen(
     // Also when playback pauses or stops: the "resume" positions change then.
     LaunchedEffect(podcast.id, model.downloadsChanged, settings?.effectiveOrder, player?.state) {
         try {
+            episodes = core.episodes(podcast.id)
+            // Positions are saved off the player's thread: read once more after that lands.
+            delay(700)
             episodes = core.episodes(podcast.id)
         } catch (e: AppException) {
             error = Notice.Failed(e.failure(), e.message.orEmpty())
