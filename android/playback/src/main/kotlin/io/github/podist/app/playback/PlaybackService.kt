@@ -3,6 +3,8 @@
 
 package io.github.podist.app.playback
 
+import android.app.PendingIntent
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.annotation.OptIn
@@ -37,6 +39,9 @@ import java.io.File
 /** The notification's speed button (05, D44). */
 private val SPEED = SessionCommand("io.github.podist.app.SPEED", Bundle.EMPTY)
 
+/** An activity intent extra: open the app on now playing (from the notification). */
+const val EXTRA_OPEN_PLAYER = "io.github.podist.app.OPEN_PLAYER"
+
 /**
  * Background playback (05): a Media3 library service around [RustPlayer]. Media3 runs the
  * notification and the foreground state from the player's state. A library service, so
@@ -61,6 +66,7 @@ class PlaybackService : MediaLibraryService() {
             MediaLibrarySession
                 .Builder(this, player, Callback(this))
                 .setMediaButtonPreferences(buttons())
+                .also { builder -> openPlayer()?.let(builder::setSessionActivity) }
                 .build()
         // Browsers (Android Auto) reload "in progress" and "new" when listening stops or the
         // episode changes: where positions and played marks change.
@@ -73,6 +79,18 @@ class PlaybackService : MediaLibraryService() {
                     session?.notifyChildrenChanged(NEW_ID, Int.MAX_VALUE, null)
                 }
         }
+    }
+
+    /**
+     * Tapping the notification (or the system's media controls) opens the app on now
+     * playing: its launch activity with [EXTRA_OPEN_PLAYER].
+     */
+    private fun openPlayer(): PendingIntent? {
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+        launch
+            .putExtra(EXTRA_OPEN_PLAYER, true)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        return PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     /**
