@@ -176,6 +176,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-10 — D51 — artwork in Compose with `BitmapFactory`, no Coil (O17) — chosen by the user: Rust already fetches, stores and sizes the artwork, so an image library would add a dependency for caching the current screens don't need; revisit in M7 if long artwork lists stutter.
 - 2026-12-09 — D50 — resume rules and "finished starts over" — resuming a finished episode at its last second would end it at once; the played rule (03) will refine what ending means.
 - 2026-12-09 — D49 — interim screens, player view ahead of M7 — device testing needs a player now; the user asked that the design pass make the whole app cohesive afterwards.
 - 2026-12-09 — D48 — unsubscribe deletes everything of the podcast — matches 03's split (nothing in userdata outlives its subscription); keeping files nobody can reach would only take space. Confirmation by a timed second tap rather than a dialog (no dialogs in the design yet).

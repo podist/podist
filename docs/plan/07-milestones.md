@@ -100,7 +100,8 @@ starting at its skip point. `am kill` and reboot resume the last episode; backup
 ## M4 — Search and artwork (R7, R9, L6)
 - [ ] Podcast Index search (read-only key) + keyless fallback (keyless search and the search
       screen done, ahead of M4 for device testing; the keyed API waits for a registered key)
-- [ ] Artwork pipeline (original, 1080, 512, 192); notification bytes
+- [x] Artwork pipeline (original, 1080, 512, 192); notification bytes (emulator: library rows,
+      podcast header, now playing at the original resolution, the media notification)
 - [ ] HTML page discovery and Apple link import via Podcast Index
 Accept: search works with the key removed; now-playing artwork is the original resolution.
 

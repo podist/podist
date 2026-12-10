@@ -4,12 +4,15 @@ package io.github.podist.app
 import android.os.Bundle
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -23,9 +26,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -38,6 +43,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.ArtworkSize
 import io.github.podist.app.core.DownloadState
 import io.github.podist.app.core.EpisodeOrder
 import io.github.podist.app.core.EpisodeSummary
@@ -66,6 +72,7 @@ private val LINK = Color(0xFF33B5E5)
 fun LibraryScreen(
     model: LibraryModel,
     style: TextStyle,
+    core: App,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(Unit) { model.reload() }
@@ -118,7 +125,15 @@ fun LibraryScreen(
             list.isEmpty() -> BasicText(stringResource(R.string.library_empty), style = style)
             else ->
                 list.forEach { p ->
-                    Action(p.title.ifBlank { p.feedUrl }, link) { model.screen = Screen.Podcast(p) }
+                    // Row artwork: 44 dp, square, no rounded corners (06).
+                    // Rows 14 dp apart (06).
+                    Row(Modifier.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val px = with(LocalDensity.current) { 44.dp.roundToPx() }
+                        val art = rememberArtwork(p.id, px) { core.podcastArtwork(p.id, ArtworkSize.SMALL) }
+                        Box(Modifier.size(44.dp)) { Artwork(art, Modifier.size(44.dp)) }
+                        Spacer(Modifier.width(14.dp))
+                        Action(p.title.ifBlank { p.feedUrl }, link) { model.screen = Screen.Podcast(p) }
+                    }
                 }
         }
         Spacer(Modifier.height(24.dp))
@@ -422,6 +437,9 @@ fun PodcastScreen(
     val dim = style.copy(color = Color.Gray, fontSize = 15.sp)
     val link = dim.copy(color = LINK)
     Column {
+        val px = with(LocalDensity.current) { 160.dp.roundToPx() }
+        val art = rememberArtwork(podcast.id, px) { core.podcastArtwork(podcast.id, ArtworkSize.MEDIUM) }
+        Artwork(art, Modifier.padding(bottom = 12.dp).size(160.dp))
         BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = style.copy(fontSize = 28.sp))
         settings?.let { s -> PodcastSettingsSection(s, dim, link, ::change, core, podcast.id, model) }
         Spacer(Modifier.height(16.dp))

@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -46,6 +48,9 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import io.github.podist.app.core.App
+import io.github.podist.app.core.ArtworkSize
+import io.github.podist.app.playback.episodeOf
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -62,6 +67,7 @@ object Tokens {
 
 /** What the player views show, read from the Media3 session (the notification's source). */
 data class NowPlaying(
+    val mediaId: String,
     val title: String,
     val podcast: String,
     val playing: Boolean,
@@ -84,6 +90,7 @@ fun rememberNowPlaying(controller: MediaController?): NowPlaying? {
         val item = c.currentMediaItem ?: return null
         val meta = item.mediaMetadata
         return NowPlaying(
+            mediaId = item.mediaId,
             title = meta.title?.toString().orEmpty(),
             podcast = meta.artist?.toString().orEmpty(),
             // Not after an error or the end: Media3 is idle or ended then, whatever was wanted.
@@ -163,13 +170,14 @@ fun MiniPlayer(
     }
 }
 
-/** 06 now playing (interim: no artwork until M4, no design pass until M7). */
+/** 06 now playing (interim: no design pass until M7). */
 @Composable
 fun NowPlayingScreen(
     now: NowPlaying?,
     controller: MediaController?,
     style: TextStyle,
     skippedIntro: Boolean,
+    core: App,
 ) {
     // No controller yet (connecting, e.g. after a rotation): nothing to say.
     if (controller == null) return
@@ -193,7 +201,19 @@ fun NowPlayingScreen(
                     modifier = Modifier.clickable { controller.seekTo(0) }.padding(top = 16.dp, bottom = 8.dp),
                 )
             }
-            // Artwork goes here (M4); the controls stay in the bottom third, in thumb reach.
+            // The original artwork, as large as the space allows (R9, M4); the controls
+            // below stay in the bottom third, in thumb reach.
+            val px = LocalWindowInfo.current.containerSize.width
+            val episode = episodeOf(now.mediaId)
+            val art =
+                rememberArtwork(episode, px) {
+                    episode?.let { core.episodeArtwork(it, ArtworkSize.ORIGINAL) }
+                }
+            Artwork(
+                art,
+                Modifier.weight(1f).fillMaxWidth().padding(top = 16.dp, bottom = 16.dp),
+                ContentScale.Fit,
+            )
         }
         SeekBar(now, controller)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
