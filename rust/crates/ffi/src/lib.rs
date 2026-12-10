@@ -180,6 +180,30 @@ pub enum BrowseItem {
 /// How many episodes "in progress" and "new" list.
 const LISTED: u32 = 50;
 
+/// Which artwork file (03): the original, or a size derived from it by its long edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ArtworkSize {
+    /// Untouched: now playing at full resolution (R9).
+    Original,
+    /// 1080 px.
+    Large,
+    /// 512 px: the notification and Android Auto.
+    Medium,
+    /// 192 px: lists.
+    Small,
+}
+
+impl From<ArtworkSize> for podist_core::artwork::Size {
+    fn from(size: ArtworkSize) -> Self {
+        match size {
+            ArtworkSize::Original => Self::Original,
+            ArtworkSize::Large => Self::Large,
+            ArtworkSize::Medium => Self::Medium,
+            ArtworkSize::Small => Self::Small,
+        }
+    }
+}
+
 /// What to show for an episode as now playing.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EpisodeTitles {
@@ -240,7 +264,9 @@ impl From<LibraryError> for AppError {
             ) => Self::Internal(e.to_string()),
             LibraryError::Download(e) => Self::Network(e.to_string()),
             LibraryError::Feed(e) => Self::NotAFeed(e.to_string()),
-            LibraryError::Db(_) | LibraryError::NotFound => Self::Internal(e.to_string()),
+            LibraryError::Db(_) | LibraryError::NotFound | LibraryError::Artwork(_) => {
+                Self::Internal(e.to_string())
+            }
         }
     }
 }
@@ -549,6 +575,42 @@ impl App {
             .await
     }
 
+    /// The path of a podcast's artwork file at `size`, fetched and stored the first time
+    /// (03, R9); `None` if its feed has none.
+    ///
+    /// # Errors
+    /// If it doesn't exist, or the image can't be fetched or read.
+    pub async fn podcast_artwork(
+        &self,
+        podcast: i64,
+        size: ArtworkSize,
+    ) -> Result<Option<String>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.run(async move {
+            let stored = library.podcast_artwork(podcast).await?;
+            Ok(stored.map(|s| s.path(size.into()).to_string_lossy().into_owned()))
+        })
+        .await
+    }
+
+    /// The path of an episode's artwork file at `size`, or its podcast's when it has none
+    /// of its own (03).
+    ///
+    /// # Errors
+    /// If it doesn't exist, or the image can't be fetched or read.
+    pub async fn episode_artwork(
+        &self,
+        episode: i64,
+        size: ArtworkSize,
+    ) -> Result<Option<String>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.run(async move {
+            let stored = library.episode_artwork(episode).await?;
+            Ok(stored.map(|s| s.path(size.into()).to_string_lossy().into_owned()))
+        })
+        .await
+    }
+
     /// Unsubscribes: the podcast, its listening state, cached episodes and downloads go.
     ///
     /// # Errors
@@ -842,6 +904,7 @@ impl App {
             db,
             http.clone(),
             std::path::PathBuf::from(&config.download_dir),
+            std::path::Path::new(&config.data_dir).join("artwork"),
         ));
         let search = Arc::new(Search::new(
             http.clone(),
@@ -2037,6 +2100,18 @@ mod tests {
         assert!(app.episode_titles(999).await.is_err());
         assert!(!app.cache_missing().await.unwrap());
         check_browse(&app, id).await;
+        assert_eq!(
+            app.podcast_artwork(id, ArtworkSize::Small).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            app.episode_artwork(one, ArtworkSize::Original)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(app.podcast_artwork(999, ArtworkSize::Large).await.is_err());
+        assert!(app.episode_artwork(999, ArtworkSize::Medium).await.is_err());
         app.checkpoint_db();
         let item = |e: i64| u64::try_from(e).unwrap();
         app.load_episode(one, Some(0));

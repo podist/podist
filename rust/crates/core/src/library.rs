@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{OptionalExtension, params};
 
+use crate::artwork::{ArtworkError, Stored, store};
 use crate::db::{Db, DbError};
 use crate::download::{self, DownloadError, PartInfo};
 use crate::feed::{self, FeedError, ParsedFeed};
@@ -29,6 +30,8 @@ pub enum LibraryError {
     Db(#[from] DbError),
     #[error(transparent)]
     Download(#[from] DownloadError),
+    #[error(transparent)]
+    Artwork(#[from] ArtworkError),
     #[error("no such podcast")]
     NotFound,
 }
@@ -152,6 +155,8 @@ pub struct Library {
     http: Http,
     /// Where episode files go (the app's downloads dir).
     downloads: PathBuf,
+    /// Where artwork goes (in the app's data dir; never backed up).
+    artwork: PathBuf,
     download_slots: tokio::sync::Semaphore,
     /// A lock per episode being downloaded (or done; they're small and few).
     downloading: Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
@@ -168,11 +173,12 @@ fn now() -> i64 {
 impl Library {
     /// A library on `db`, downloading into `downloads` (created when needed).
     #[must_use]
-    pub fn new(db: Db, http: Http, downloads: PathBuf) -> Self {
+    pub fn new(db: Db, http: Http, downloads: PathBuf, artwork: PathBuf) -> Self {
         Self {
             db: Mutex::new(db),
             http,
             downloads,
+            artwork,
             download_slots: tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY),
             downloading: Mutex::new(std::collections::HashMap::new()),
             frontiers: Mutex::new(std::collections::HashMap::new()),
@@ -1047,6 +1053,128 @@ impl Library {
         })
     }
 
+    /// A podcast's artwork, fetched and stored the first time (03, R9); `None` if its feed
+    /// has none.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist, or the image can't be fetched or read.
+    pub async fn podcast_artwork(
+        &self,
+        id: SubscriptionId,
+    ) -> Result<Option<Stored>, LibraryError> {
+        let url: Option<String> = self
+            .with_db(|db| {
+                db.conn()
+                    .query_row(
+                        "SELECT f.artwork_url FROM subscription s
+                         LEFT JOIN cache.feed f ON f.subscription_id = s.id WHERE s.id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+            })?
+            .ok_or(LibraryError::NotFound)?;
+        self.artwork_at(url).await
+    }
+
+    /// An episode's artwork, or its podcast's when it has none of its own (03).
+    ///
+    /// # Errors
+    /// If the episode doesn't exist, or the image can't be fetched or read.
+    pub async fn episode_artwork(&self, episode: i64) -> Result<Option<Stored>, LibraryError> {
+        let url: Option<String> = self
+            .with_db(|db| {
+                db.conn()
+                    .query_row(
+                        "SELECT coalesce(e.artwork_url, f.artwork_url) FROM cache.episode e
+                         LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
+                         WHERE e.id = ?1",
+                        [episode],
+                        |r| r.get(0),
+                    )
+                    .optional()
+            })?
+            .ok_or(LibraryError::NotFound)?;
+        self.artwork_at(url).await
+    }
+
+    async fn artwork_at(&self, url: Option<String>) -> Result<Option<Stored>, LibraryError> {
+        match url.filter(|u| !u.trim().is_empty()) {
+            Some(url) => Ok(Some(self.artwork(&url).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The artwork at `url`: stored, or fetched, stored and derived if it isn't (or its files
+    /// are gone). A changed URL is new artwork (03). Files are named by the row's id.
+    async fn artwork(&self, url: &str) -> Result<Stored, LibraryError> {
+        let (row, stored) = self.with_db(|db| -> Result<_, LibraryError> {
+            let conn = db.conn();
+            conn.execute(
+                "INSERT OR IGNORE INTO cache.artwork (url) VALUES (?1)",
+                [url],
+            )?;
+            Ok(conn.query_row(
+                "SELECT rowid, orig_path, large_path, medium_path, small_path, width, height
+                 FROM cache.artwork WHERE url = ?1",
+                [url],
+                |r| {
+                    let paths: [Option<String>; 4] = [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?];
+                    let stored = match (
+                        paths,
+                        r.get::<_, Option<u32>>(5)?,
+                        r.get::<_, Option<u32>>(6)?,
+                    ) {
+                        ([Some(o), Some(l), Some(m), Some(s)], Some(width), Some(height)) => {
+                            Some(Stored {
+                                original: o.into(),
+                                large: l.into(),
+                                medium: m.into(),
+                                small: s.into(),
+                                width,
+                                height,
+                            })
+                        }
+                        _ => None,
+                    };
+                    Ok((r.get::<_, i64>(0)?, stored))
+                },
+            )?)
+        })?;
+        if let Some(stored) = stored.filter(Stored::exists) {
+            return Ok(stored);
+        }
+        let Fetched::Body { body, .. } = self
+            .http
+            .get_conditional(url, &Validators::default())
+            .await?
+        else {
+            return Err(NetError::Status(304).into());
+        };
+        let dir = self.artwork.clone();
+        let stored = tokio::task::spawn_blocking(move || store(&body, &dir, &row.to_string()))
+            .await
+            .map_err(|e| ArtworkError::Io(std::io::Error::other(e.to_string())))??;
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE cache.artwork SET orig_path = ?2, large_path = ?3, medium_path = ?4,
+                   small_path = ?5, width = ?6, height = ?7, fetched_at = ?8 WHERE rowid = ?1",
+                params![
+                    row,
+                    text(&stored.original),
+                    text(&stored.large),
+                    text(&stored.medium),
+                    text(&stored.small),
+                    stored.width,
+                    stored.height,
+                    now()
+                ],
+            )
+        })?;
+        Ok(stored)
+    }
+
     /// The episode played last, if it's still in the library.
     ///
     /// # Errors
@@ -1422,10 +1550,12 @@ mod tests {
     }
 
     fn library() -> Library {
+        let dir = downloads_dir();
         Library::new(
             Db::open_in_memory().unwrap(),
             Http::new("t").unwrap(),
-            downloads_dir(),
+            dir.clone(),
+            dir.join("artwork"),
         )
     }
 
@@ -2204,6 +2334,73 @@ mod tests {
         assert!(matches!(
             lib.set_auto_play_next(999, true),
             Err(LibraryError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn artwork_is_fetched_once_and_episodes_fall_back_to_the_podcast() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(1500, 1500))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let (url, server) = serve_with(|base| {
+            let mut art = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                png.len()
+            )
+            .into_bytes();
+            art.extend_from_slice(&png);
+            vec![
+                ok(&feed_xml(
+                    &[("a", "A")],
+                    &format!("<itunes:image href=\"{base}/art.png\"/>"),
+                ))
+                .into_bytes(),
+                art,
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&format!("{url}/feed")).await.unwrap();
+        let stored = lib.podcast_artwork(id).await.unwrap().unwrap();
+        assert_eq!((stored.width, stored.height), (1500, 1500));
+        assert!(stored.exists());
+        // The episode has none of its own: the podcast's, from the store (no new request).
+        let a = lib.episodes(id).unwrap()[0].id;
+        assert_eq!(lib.episode_artwork(a).await.unwrap(), Some(stored.clone()));
+        assert_eq!(server.await.unwrap().len(), 2);
+        assert!(matches!(
+            lib.podcast_artwork(999).await,
+            Err(LibraryError::NotFound)
+        ));
+        assert!(matches!(
+            lib.episode_artwork(999).await,
+            Err(LibraryError::NotFound)
+        ));
+        std::fs::remove_dir_all(stored.original.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_artwork_is_none_and_a_bad_image_is_an_error() {
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_xml(&[("a", "A")], "")),
+                ok(&feed_xml(
+                    &[("b", "B")],
+                    &format!("<itunes:image href=\"{base}/art.png\"/>"),
+                )),
+                ok("not an image"),
+            ]
+        })
+        .await;
+        let lib = library();
+        let plain = lib.subscribe(&format!("{url}/plain")).await.unwrap();
+        assert_eq!(lib.podcast_artwork(plain).await.unwrap(), None);
+        let broken = lib.subscribe(&format!("{url}/broken")).await.unwrap();
+        assert!(matches!(
+            lib.podcast_artwork(broken).await,
+            Err(LibraryError::Artwork(_))
         ));
     }
 

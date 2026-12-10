@@ -353,7 +353,7 @@ mod tests {
     async fn an_early_end_keeps_what_arrived() {
         // Claims 11 bytes, sends 5 and closes.
         let (url, _s) = serve_seq(vec![
-            "HTTP/1.1 200 OK\r\nETag: \"e1\"\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello".into(),
+            "HTTP/1.1 200 OK\r\nETag: \"e1\"\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello".to_owned(),
         ])
         .await;
         let part = part_path("short.part");

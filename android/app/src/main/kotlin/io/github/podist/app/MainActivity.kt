@@ -89,7 +89,7 @@ private fun Root(app: PodistApplication) {
                             PodcastScreen(app.core, model, app.events, controller, base.podcast, style)
                         base == Screen.Debug -> DebugScreen(app.core, app.events, style)
                         base == Screen.Search -> SearchScreen(model, style)
-                        else -> LibraryScreen(model, style)
+                        else -> LibraryScreen(model, style, app.core)
                     }
                 }
             }
@@ -101,7 +101,7 @@ private fun Root(app: PodistApplication) {
                         .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
                 ) {
                     val rust by app.events.playerState.collectAsState()
-                    NowPlayingScreen(now, controller, style, skippedIntro = rust?.skippedIntroMs != null)
+                    NowPlayingScreen(now, controller, style, skippedIntro = rust?.skippedIntroMs != null, core = app.core)
                 }
             }
         }
