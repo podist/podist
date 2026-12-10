@@ -18,6 +18,8 @@ Covers R11, R12, L1, L4.
   after a crash is checked against the right response. Seen on a real DAI host (Serial via
   podtrac/simplecast): no ETag and a `Last-Modified` of "now", so resumes restart; the file
   stays one intact response.
+- A web page (`text/html`, XHTML) is never an episode: the download fails (`NotAudio`) at
+  once, without writing anything or trying again, rather than recording a page as the file.
 - Max 2 concurrent downloads. Exponential backoff, 3 attempts, then `failed`.
 - Downloads started by playback (streaming) on a metered network run at full speed until
   5 min of audio past the playback position, then stay 5 min ahead (D27). Unmetered: full speed.

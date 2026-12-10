@@ -6,13 +6,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -436,19 +440,28 @@ fun PodcastScreen(
     }
     val dim = style.copy(color = Color.Gray, fontSize = 15.sp)
     val link = dim.copy(color = LINK)
-    Column {
-        val px = with(LocalDensity.current) { 160.dp.roundToPx() }
-        val art = rememberArtwork(podcast.id, px) { core.podcastArtwork(podcast.id, ArtworkSize.MEDIUM) }
-        Artwork(art, Modifier.padding(bottom = 12.dp).size(160.dp))
-        BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = style.copy(fontSize = 28.sp))
-        settings?.let { s -> PodcastSettingsSection(s, dim, link, ::change, core, podcast.id, model) }
-        Spacer(Modifier.height(16.dp))
-        val podcastFailure = model.podcastFailure?.takeIf { it.first == podcast.id }?.second
-        (error ?: podcastFailure)?.let { BasicText(failureText(it.failure, it.detail), style = style) }
-        val list = episodes
-        if (list != null && list.isEmpty()) BasicText(stringResource(R.string.podcast_no_episodes), style = style)
-        val separator = stringResource(R.string.list_separator)
-        list?.forEach { e ->
+    val list = episodes
+    val separator = stringResource(R.string.list_separator)
+    // Lazy: only the rows on screen are laid out (a podcast can have hundreds of episodes),
+    // and only they follow the player's state while it plays.
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 20.dp, top = 20.dp, bottom = 20.dp),
+    ) {
+        item(key = "header") {
+            Column {
+                val px = with(LocalDensity.current) { 160.dp.roundToPx() }
+                val art = rememberArtwork(podcast.id, px) { core.podcastArtwork(podcast.id, ArtworkSize.MEDIUM) }
+                Artwork(art, Modifier.padding(bottom = 12.dp).size(160.dp))
+                BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = style.copy(fontSize = 28.sp))
+                settings?.let { s -> PodcastSettingsSection(s, dim, link, ::change, core, podcast.id, model) }
+                Spacer(Modifier.height(16.dp))
+                val podcastFailure = model.podcastFailure?.takeIf { it.first == podcast.id }?.second
+                (error ?: podcastFailure)?.let { BasicText(failureText(it.failure, it.detail), style = style) }
+                if (list != null && list.isEmpty()) BasicText(stringResource(R.string.podcast_no_episodes), style = style)
+            }
+        }
+        items(list.orEmpty(), key = { it.id }) { e ->
             Column(Modifier.padding(bottom = 12.dp, end = 20.dp)) {
                 BasicText(
                     e.title.ifBlank { stringResource(R.string.podcast_untitled) },

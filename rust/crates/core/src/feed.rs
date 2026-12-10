@@ -95,7 +95,16 @@ pub fn parse(xml: &[u8]) -> Result<ParsedFeed, FeedError> {
 }
 
 fn episode(entry: &Entry, extra: Option<&ItemTags>) -> Option<ParsedEpisode> {
-    let enclosure = enclosure(entry)?;
+    // The item's RSS `<enclosure>` first (the podcast standard): feed-rs 3.1 replaces a
+    // `media:content` URL with a nested `media:player`'s (a web page), so its media objects
+    // can point at HTML. They're the fallback (Atom, feeds without an enclosure).
+    // Unless feed-rs found something more playable (an audio file beside a video one).
+    let media = enclosure(entry);
+    let rss = extra.and_then(|x| x.enclosure.clone()).filter(|e| {
+        let best = media.as_ref().and_then(rank).unwrap_or(u8::MAX);
+        rank(e).is_some_and(|r| r <= best)
+    });
+    let enclosure = rss.or(media)?;
     let url = enclosure.url.clone();
     let media = || entry.media.iter();
     let extra = extra.cloned().unwrap_or_default();
@@ -150,6 +159,7 @@ fn episode(entry: &Entry, extra: Option<&ItemTags>) -> Option<ParsedEpisode> {
 }
 
 /// An item's playable file.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Enclosure {
     url: String,
     content_type: Option<String>,
@@ -181,25 +191,49 @@ fn enclosure(entry: &Entry) -> Option<Enclosure> {
             duration: None,
         });
     let all: Vec<Enclosure> = media.chain(links).collect();
-    let rank = |e: &Enclosure| {
-        let kind = e.content_type.as_deref().map(|t| {
-            t.split('/')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase()
-        });
-        match kind.as_deref() {
-            Some("audio") => Some(0),
-            Some("video") => Some(1),
-            Some("image" | "text") => None,
-            _ => Some(2),
-        }
-    };
     all.into_iter()
         .filter_map(|e| rank(&e).map(|r| (r, e)))
         .min_by_key(|(r, _)| *r)
         .map(|(_, e)| e)
+}
+
+/// An RSS `<enclosure>` element's file, if it has a URL.
+fn rss_enclosure(e: &quick_xml::events::BytesStart) -> Option<Enclosure> {
+    let attr = |name: &str| {
+        e.try_get_attribute(name)
+            .ok()
+            .flatten()
+            .and_then(|a| {
+                a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    .ok()
+                    .map(std::borrow::Cow::into_owned)
+            })
+            .filter(|v| !v.trim().is_empty())
+    };
+    Some(Enclosure {
+        url: attr("url")?.trim().to_owned(),
+        content_type: attr("type"),
+        length: attr("length").and_then(|l| l.trim().parse().ok()),
+        duration: None,
+    })
+}
+
+/// How playable an enclosure is by its type: audio, then video, then untyped or other;
+/// `None` for an image or text.
+fn rank(e: &Enclosure) -> Option<u8> {
+    let kind = e.content_type.as_deref().map(|t| {
+        t.split('/')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    });
+    match kind.as_deref() {
+        Some("audio") => Some(0),
+        Some("video") => Some(1),
+        Some("image" | "text") => None,
+        _ => Some(2),
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -215,6 +249,8 @@ struct ItemTags {
     season: Option<i64>,
     episode: Option<i64>,
     image: Option<String>,
+    /// The item's first RSS `<enclosure>` with a URL.
+    enclosure: Option<Enclosure>,
 }
 
 #[derive(Debug, Default)]
@@ -247,6 +283,16 @@ fn scan(xml: &[u8]) -> Scan {
                         .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                         .ok()
                         .map(std::borrow::Cow::into_owned);
+                }
+            }
+            // An RSS `<enclosure>` (no namespace) in an item: the first with a URL.
+            Ok((ResolveResult::Unbound, Event::Start(e) | Event::Empty(e)))
+                if in_item && e.local_name().as_ref() == "enclosure" =>
+            {
+                if let Some(item) = out.items.last_mut()
+                    && item.enclosure.is_none()
+                {
+                    item.enclosure = rss_enclosure(&e);
                 }
             }
             Ok((_, Event::Start(e))) if itunes => {
@@ -412,6 +458,37 @@ mod tests {
   </item>
 </channel>
 </rss>"#;
+
+    /// feed-rs replaces a `media:content` URL with a nested `media:player`'s web page: the
+    /// RSS enclosure wins (seen in Omny/iHeart feeds).
+    #[test]
+    fn the_rss_enclosure_wins_over_a_media_player_page() {
+        let xml = r#"<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>
+          <title>S</title>
+          <item><guid>a</guid><title>A</title>
+            <media:content url="https://e/a.mp3?x=1&amp;y=2" type="audio/mpeg">
+              <media:player url="https://e/a/embed?media=Audio" />
+            </media:content>
+            <media:content url="https://e/a.jpg" type="image/jpeg" />
+            <enclosure url="https://e/a.mp3?x=1&amp;y=2" length="70626165" type="audio/mpeg" />
+          </item>
+          <item><guid>b</guid><title>B</title>
+            <enclosure url="https://e/b.jpg" type="image/jpeg" />
+            <media:content url="https://e/b.mp3" type="audio/mpeg" />
+          </item>
+          <item><guid>c</guid><title>C</title>
+            <enclosure url="https://e/c.mp4" type="video/mp4" />
+            <media:content url="https://e/c.mp3" type="audio/mpeg" />
+          </item>
+        </channel></rss>"#;
+        let f = parse(xml.as_bytes()).unwrap();
+        assert_eq!(f.episodes[0].enclosure_url, "https://e/a.mp3?x=1&y=2");
+        assert_eq!(f.episodes[0].enclosure_length, Some(70_626_165));
+        // An image enclosure isn't playable, nor better than audio a video one: the media
+        // content is used instead.
+        assert_eq!(f.episodes[1].enclosure_url, "https://e/b.mp3");
+        assert_eq!(f.episodes[2].enclosure_url, "https://e/c.mp3");
+    }
 
     #[test]
     fn parses_a_podcast_feed() {

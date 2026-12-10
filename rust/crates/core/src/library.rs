@@ -291,7 +291,11 @@ impl Library {
             }
             match result {
                 Ok(bytes) => break bytes,
-                Err(_) if attempt + 1 < DOWNLOAD_ATTEMPTS => {
+                // A web page won't turn into the episode: no point trying again.
+                Err(_)
+                    if attempt + 1 < DOWNLOAD_ATTEMPTS
+                        && !matches!(result, Err(DownloadError::NotAudio)) =>
+                {
                     tokio::time::sleep(RETRY_BASE * 2_u32.pow(attempt)).await;
                     attempt += 1;
                 }
