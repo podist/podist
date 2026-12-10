@@ -274,6 +274,14 @@ private fun PodcastSettingsSection(
                 )
             }
         }
+        BasicText(
+            stringResource(if (s.autoPlayNext) R.string.settings_auto_play_on else R.string.settings_auto_play_off),
+            style = link,
+            modifier =
+                Modifier
+                    .clickable { change { core.setPodcastAutoPlay(podcast, !s.autoPlayNext) } }
+                    .padding(vertical = 6.dp),
+        )
         // Skip intro: off · 15 · 30 · 45 · 60 · 90 s (06); count as played near the end.
         val skips = listOf(0u, 15u, 30u, 45u, 60u, 90u)
         val tails = listOf(0u, 15u, 30u, 60u, 120u)

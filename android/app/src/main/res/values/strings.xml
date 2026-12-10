@@ -51,6 +51,8 @@
     <string name="settings_speed">speed %1$.1fx</string>
     <string name="settings_slower">−</string>
     <string name="settings_faster">+</string>
+    <string name="settings_auto_play_on">auto-play next: on</string>
+    <string name="settings_auto_play_off">auto-play next: off</string>
     <string name="settings_skip_off">skip intro: off</string>
     <string name="settings_skip">skip intro: %1$d s</string>
     <string name="settings_tail_off">count as played: only at the very end</string>

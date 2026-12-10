@@ -147,6 +147,15 @@ pub struct PodcastSettings {
     /// Stopping within this much of the end of a downloaded episode counts as played (03);
     /// 0 = only a true end.
     pub played_tail_s: u32,
+    /// Play the next episode when one ends (R5).
+    pub auto_play_next: bool,
+}
+
+/// What to show for an episode as now playing.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EpisodeTitles {
+    pub title: String,
+    pub podcast_title: String,
 }
 
 /// The episode played last (05: playback resumption).
@@ -232,6 +241,50 @@ impl std::fmt::Debug for App {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("App").finish_non_exhaustive()
     }
+}
+
+/// Opens a library episode to play: starts its download for playback (or joins the one
+/// running), and decodes from its file or its `.part` stream (D23, D46). With `start_ms`
+/// `None` it resumes where listening stopped, and a fresh start skips the podcast's intro
+/// (R15, D42). Carries the podcast's speed (D39). Runs on an opener's thread: it may wait for
+/// the first bytes.
+fn open_episode(
+    library: &Arc<Library>,
+    handle: &Handle,
+    episode: i64,
+    start_ms: Option<u64>,
+    cancel: Cancel,
+) -> Result<Opened, String> {
+    let saved = start_ms
+        .is_none()
+        .then(|| library.position(episode).unwrap_or(0));
+    // Starts the download, or joins the one running (one writer per episode).
+    let downloader = Arc::clone(library);
+    handle.spawn(async move { downloader.download_for_playback(episode).await });
+    let source = library.source(episode, cancel).map_err(|e| e.to_string())?;
+    // The podcast's speed (D39); 1.0x if it can't be read.
+    let speed = library
+        .podcast_of(episode)
+        .and_then(|p| library.podcast_speed(p))
+        .unwrap_or(1.0);
+    let decoder = SymphoniaDecoder::open(source).map_err(|e| e.to_string())?;
+    let (start, skipped_intro) = match saved {
+        Some(0) => {
+            let skip_s = library
+                .podcast_of(episode)
+                .and_then(|p| library.skip_and_tail(p))
+                .map_or(0, |(skip, _)| skip);
+            let skip = skip_start_ms(StartKind::Fresh, skip_s, decoder.duration_ms());
+            (Some(skip.unwrap_or(0)), skip.is_some())
+        }
+        other => (other, false),
+    };
+    Ok(Opened {
+        decoder: Box::new(decoder),
+        speed: Some(speed),
+        start_ms: start,
+        skipped_intro,
+    })
 }
 
 /// Saves one of the player's reports (on the saver thread).
@@ -337,42 +390,7 @@ impl App {
             start_ms,
             cancel,
             true,
-            Box::new(move || {
-                let saved = start_ms
-                    .is_none()
-                    .then(|| library.position(episode).unwrap_or(0));
-                // Starts the download, or joins the one running (one writer per episode).
-                let downloader = Arc::clone(&library);
-                handle.spawn(async move { downloader.download_for_playback(episode).await });
-                let source = library
-                    .source(episode, source_cancel)
-                    .map_err(|e| e.to_string())?;
-                // The podcast's speed (D39); 1.0x if it can't be read.
-                let speed = library
-                    .podcast_of(episode)
-                    .and_then(|p| library.podcast_speed(p))
-                    .unwrap_or(1.0);
-                let decoder = SymphoniaDecoder::open(source).map_err(|e| e.to_string())?;
-                // Resume where it stopped; a fresh start skips the intro if the podcast says
-                // (R15, D42).
-                let (start, skipped_intro) = match saved {
-                    Some(0) => {
-                        let skip_s = library
-                            .podcast_of(episode)
-                            .and_then(|p| library.skip_and_tail(p))
-                            .map_or(0, |(skip, _)| skip);
-                        let skip = skip_start_ms(StartKind::Fresh, skip_s, decoder.duration_ms());
-                        (Some(skip.unwrap_or(0)), skip.is_some())
-                    }
-                    other => (other, false),
-                };
-                Ok(Opened {
-                    decoder: Box::new(decoder),
-                    speed: Some(speed),
-                    start_ms: start,
-                    skipped_intro,
-                })
-            }),
+            Box::new(move || open_episode(&library, &handle, episode, start_ms, source_cancel)),
         )
     }
 
@@ -438,6 +456,7 @@ impl App {
                 speed: library.podcast_speed(podcast)?,
                 skip_start_s,
                 played_tail_s,
+                auto_play_next: library.auto_play_next(podcast)?,
             })
         })
         .await
@@ -470,6 +489,32 @@ impl App {
         let library = Arc::clone(&self.library);
         self.blocking(move || {
             Ok(library.set_skip_and_tail(podcast, skip_start_s, played_tail_s)?)
+        })
+        .await
+    }
+
+    /// Turns auto-play next on or off for the podcast (R5).
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn set_podcast_auto_play(&self, podcast: i64, on: bool) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.set_auto_play_next(podcast, on)?))
+            .await
+    }
+
+    /// An episode's title and podcast, e.g. after the player moved on to it by itself.
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn episode_titles(&self, episode: i64) -> Result<EpisodeTitles, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let (title, podcast_title) = library.titles(episode)?;
+            Ok(EpisodeTitles {
+                title,
+                podcast_title,
+            })
         })
         .await
     }
@@ -667,22 +712,41 @@ impl App {
                 }
             })
             .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
-        let player = Player::start(
-            make_sink,
-            events,
-            Box::new(move |report| {
-                let _ = reports.send(report);
-            }),
-        )
-        .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
-        // Last: a runtime dropped on an earlier failure would block (and panic in an async
-        // caller).
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("podist-core")
             .enable_all()
             .build()
             .map_err(|e| AppError::Internal(format!("can't start runtime: {e}")))?;
+        // The next episode, opened like any other, to follow without a gap (R2, R5).
+        let next_library = Arc::clone(&library);
+        let next_handle = runtime.handle().clone();
+        let next: player::NextProvider = Arc::new(move |item| {
+            let current = i64::try_from(item).ok()?;
+            let episode = next_library.next_episode(current).ok()??;
+            let cancel = Cancel::default();
+            let opened = open_episode(&next_library, &next_handle, episode, None, cancel.clone());
+            Some(player::Next {
+                item: u64::try_from(episode).ok()?,
+                cancel,
+                opened,
+            })
+        });
+        let player = match Player::start(
+            make_sink,
+            events,
+            Box::new(move |report| {
+                let _ = reports.send(report);
+            }),
+            next,
+        ) {
+            Ok(player) => player,
+            Err(e) => {
+                // Dropping a runtime blocks (and panics in an async caller): let it go.
+                runtime.shutdown_background();
+                return Err(AppError::Internal(format!("can't start player: {e}")));
+            }
+        };
         Ok(Arc::new(Self {
             handle: runtime.handle().clone(),
             runtime: Some(runtime),
@@ -754,11 +818,15 @@ mod tests {
     struct Recorder {
         states: std::sync::Mutex<Vec<PlayerState>>,
         errors: std::sync::Mutex<Vec<(Option<u64>, String)>>,
+        advanced: std::sync::Mutex<Vec<u64>>,
     }
 
     impl AppEvents for Recorder {
         fn player_state(&self, state: PlayerState) {
             self.states.lock().unwrap().push(state);
+        }
+        fn item_advanced(&self, item_id: u64) {
+            self.advanced.lock().unwrap().push(item_id);
         }
         fn playback_error(&self, item_id: Option<u64>, message: String) {
             self.errors.lock().unwrap().push((item_id, message));
@@ -1016,6 +1084,7 @@ mod tests {
         fn player_state(&self, _: PlayerState) {
             panic!("listener bug");
         }
+        fn item_advanced(&self, _: u64) {}
         fn playback_error(&self, item_id: Option<u64>, _: String) {
             self.errors.lock().unwrap().push(item_id);
         }
@@ -1574,6 +1643,7 @@ mod tests {
                 speed: 1.0,
                 skip_start_s: 0,
                 played_tail_s: 30,
+                auto_play_next: true,
             }
         );
         // The podcast's speed is where its episodes start (D39).
@@ -1765,6 +1835,74 @@ mod tests {
                 && s.skipped_intro_ms.is_none()
         });
         assert!(app.set_podcast_skip_and_tail(999, 0, 0).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_next_episode_follows_without_a_gap() {
+        let audio = silence_wav(20);
+        let base = serve_raw(move |base| {
+            let feed = format!(
+                "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
+                 <channel><title>S</title><itunes:type>serial</itunes:type>\
+                 <item><guid>e2</guid><title>Two</title><itunes:episode>2</itunes:episode>\
+                 <enclosure url=\"{base}/2.wav\" type=\"audio/wav\"/></item>\
+                 <item><guid>e1</guid><title>One</title><itunes:episode>1</itunes:episode>\
+                 <enclosure url=\"{base}/1.wav\" type=\"audio/wav\"/></item></channel></rss>"
+            );
+            let file = |audio: &[u8]| {
+                let mut f = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    audio.len()
+                )
+                .into_bytes();
+                f.extend_from_slice(audio);
+                Some(f)
+            };
+            vec![
+                Some(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{feed}",
+                        feed.len()
+                    )
+                    .into_bytes(),
+                ),
+                file(&audio),
+                file(&audio),
+            ]
+        })
+        .await;
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let eps = app.episodes(id).await.unwrap();
+        let (one, two) = (eps[0].id, eps[1].id);
+        assert_eq!(app.episode_titles(two).await.unwrap().title, "Two");
+        app.load_episode(one, Some(0));
+        app.play();
+        let item = |e: i64| u64::try_from(e).unwrap();
+        wait_until("episode 1 plays", || {
+            let s = app.player_state();
+            s.item_id == Some(item(one)) && s.position_ms.is_some_and(|ms| ms > 100)
+        });
+        // Under 30 s from its end already: episode 2 is opened and queued. Jump to the end.
+        std::thread::sleep(Duration::from_millis(500));
+        app.seek_to(19_000);
+        wait_until("episode 2 follows by itself", || {
+            *events.advanced.lock().unwrap() == [item(two)]
+        });
+        wait_until("and plays", || {
+            app.player_state().item_id == Some(item(two))
+        });
+        let eps = app.episodes(id).await.unwrap();
+        assert!(eps[0].played, "episode 1 played to its end");
+        assert_eq!(
+            app.last_played().await.unwrap().map(|l| l.episode),
+            Some(two)
+        );
+        // Auto-play off: nothing follows.
+        app.set_podcast_auto_play(id, false).await.unwrap();
+        assert!(!app.podcast_settings(id).await.unwrap().auto_play_next);
+        assert!(app.episode_titles(999).await.is_err());
     }
 
     /// Polls `read` until `done` holds (5 s at most) and returns the value.

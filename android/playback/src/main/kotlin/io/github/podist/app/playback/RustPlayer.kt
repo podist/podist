@@ -13,6 +13,7 @@ import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -22,6 +23,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.github.podist.app.core.App
+import io.github.podist.app.core.AppException
 import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PlayerState
 import io.github.podist.app.core.SkipDirection
@@ -121,6 +123,7 @@ class RustPlayer(
         context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         scope.launch { events.playerState.collect { it?.let(::onRustState) } }
         scope.launch { events.playbackErrors.collect(::onRustError) }
+        scope.launch { events.itemAdvanced.collect(::onAdvanced) }
     }
 
     private fun onRustState(state: PlayerState) {
@@ -133,6 +136,40 @@ class RustPlayer(
             waiting.removeFirst().second.set(Unit)
         }
         invalidateState()
+    }
+
+    /**
+     * Rust moved on to the next episode by itself (R5): it becomes Media3's item at once (so
+     * the state matches), with its titles once they're read.
+     */
+    private fun onAdvanced(id: ULong) {
+        val placeholder = MediaItem.Builder().setMediaId(EPISODE_PREFIX + id).build()
+        item = placeholder
+        itemId = id
+        startMs = 0L
+        startExplicit = false
+        loaded = true
+        invalidateState()
+        scope.launch {
+            val titles =
+                try {
+                    core.episodeTitles(id.toLong())
+                } catch (e: AppException) {
+                    return@launch
+                }
+            if (item !== placeholder) return@launch
+            item =
+                placeholder
+                    .buildUpon()
+                    .setMediaMetadata(
+                        MediaMetadata
+                            .Builder()
+                            .setTitle(titles.title)
+                            .setArtist(titles.podcastTitle)
+                            .build(),
+                    ).build()
+            invalidateState()
+        }
     }
 
     private fun onRustError(e: PlaybackError) {
