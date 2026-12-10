@@ -76,20 +76,19 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   AAC-LC gapless is not supported by symphonia; accepted.
 - If the next episode is not downloaded and not buffered enough, pause at the boundary with
   state `Buffering` rather than playing a partial start.
-  Implementation: the next episode is resolved again every 5 s until the end, and at once
-  when auto-play, a played mark or the order changes; a failed open is retried at the next
-  check. A changed answer takes effect up to the boundary: `Engine::stop_after` drops the
-  queued episode, and if the 4 s ring already holds its start (while the current episode
-  is still what's heard), discards that unheard audio and decodes the current one's rest
-  again, without touching the later item. The new next episode, if any, then queues as
-  usual. Once the old next episode is heard it's too late: it plays on untouched and
-  becomes the current one (its download may carry on; that's fine). A load clears the
-  engine's queue, so a load that fails to open leaves nothing to follow. If it hasn't
-  opened by the end, the player shows `Buffering` there and it becomes the current item
-  once it opens; a pause before then drops it, and a failed open ends playback with the
-  error. An episode of unknown duration has its next one resolved at its end (and waited
-  for there). A next episode that opened but is short of data waits in `Buffering` like
-  any stream. A failed current episode is never followed (the engine drops what's queued).
+  Implementation (D52): the player asks the policy what follows the current entry 30 s
+  before its end, again every 5 s, and at once when auto-play, a played mark or the order
+  changes. When the answer changes it opens that episode and sets it as the engine's next
+  entry (`set_next(current, entry)`), or sets none; the engine reports what it holds. A
+  change takes effect up to the boundary (the engine discards a next entry's unheard
+  audio if needed); once the next entry is heard it's too late, and the status shows it as
+  current (its download may carry on; that's fine). A load also sets "nothing follows" for
+  the entry it replaces, so a load that fails to open leaves nothing to follow. If the next
+  entry hasn't opened by the end, the player shows `Buffering` there and it plays once it
+  opens (`set_next` on an ended entry); a pause before then gives it up, and a failed open
+  ends playback with the error. An episode of unknown duration has its next one asked for
+  at its end. A next entry that opened but is short of data buffers like any stream. A
+  failed current entry is never followed (the engine plays nothing after a failure).
 
 ## Skip at start (R15)
 - Applies only when an episode starts at position 0: play on an unplayed episode, auto-play

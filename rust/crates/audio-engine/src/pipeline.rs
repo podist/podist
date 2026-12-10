@@ -178,6 +178,25 @@ impl Pipeline {
         self.current.as_ref().map(|a| a.id)
     }
 
+    /// The item that ended last (it may still be audible), if any.
+    #[must_use]
+    pub fn last_ended(&self) -> Option<SourceId> {
+        self.history.back().map(|a| a.id)
+    }
+
+    /// Every item held, in play order: recently ended ones (perhaps still audible), the
+    /// current one, then those waiting (rewound, queued).
+    #[must_use]
+    pub fn lineup(&self) -> Vec<SourceId> {
+        self.history
+            .iter()
+            .map(|a| a.id)
+            .chain(self.current.as_ref().map(|a| a.id))
+            .chain(self.rewound.iter().map(|i| i.id))
+            .chain(self.next.as_ref().map(|i| i.id))
+            .collect()
+    }
+
     /// Whether an item is playing or queued.
     #[must_use]
     pub fn is_active(&self) -> bool {

@@ -2451,6 +2451,67 @@ mod tests {
     }
 
     #[test]
+    fn auto_play_off_and_on_again_near_the_end_plays_the_next_once() {
+        let events = Arc::new(Recorder::default());
+        let wanted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let still = Arc::clone(&wanted);
+        let next = player::NextProvider {
+            which: Arc::new(move |item| {
+                (item == 1 && still.load(std::sync::atomic::Ordering::SeqCst)).then_some(2)
+            }),
+            open: Arc::new(|_, _| wav_opened(2)),
+        };
+        let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
+        let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
+        p.load_with(
+            1,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| wav_opened(5)),
+        );
+        p.play();
+        wait_until("item 1 at 2 s", || {
+            p.state().position_ms.is_some_and(|ms| ms > 2_000)
+        });
+        // Off (item 2 is already decoding), then on again: one new instance of 2 follows.
+        let set = |on: bool| {
+            wanted.store(on, std::sync::atomic::Ordering::SeqCst);
+            p.recheck_next();
+            std::thread::sleep(Duration::from_millis(300));
+        };
+        set(false);
+        set(true);
+        wait_until("item 2 follows", || *events.advanced.lock().unwrap() == [2]);
+        wait_until("and ends", || p.state().state == PlaybackState::Ended);
+        assert_eq!(*events.advanced.lock().unwrap(), [2], "once");
+        assert_eq!(p.state().item_id, Some(2));
+        assert!(events.errors.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_load_that_fails_to_open_leaves_nothing_to_follow() {
+        let events = Arc::new(Recorder::default());
+        let p = player_with(&events, Box::new(|| wav_opened(2)));
+        // Item 2 is queued behind item 1 at once; then a load fails.
+        std::thread::sleep(Duration::from_millis(500));
+        p.load_with(
+            9,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| Err("offline".into())),
+        );
+        wait_until("the load fails", || {
+            !events.errors.lock().unwrap().is_empty()
+        });
+        p.play();
+        // Item 1 plays out (1.5 s left) and playback ends there: item 2 (2 s) never plays.
+        std::thread::sleep(Duration::from_millis(2_500));
+        assert_eq!(p.state().state, PlaybackState::Ended);
+    }
+
+    #[test]
     fn an_item_of_unknown_duration_is_followed_at_its_end() {
         let events = Arc::new(Recorder::default());
         let p = player_with(&events, Box::new(|| odd_opened(1, false, None)));
