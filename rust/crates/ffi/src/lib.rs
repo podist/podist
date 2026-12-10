@@ -2480,10 +2480,7 @@ mod tests {
         // A skip moves it on from there; a speed applies as usual.
         p.skip_input(SkipDirection::Back);
         wait_until("reopened after the skip", || {
-            starts
-                .lock()
-                .unwrap()
-                .contains(&Some(4_000 - 15_000_u64.min(4_000)))
+            starts.lock().unwrap().contains(&Some(0)) // 4 s back 15 s: the start
         });
         p.set_speed(1.5);
         wait_until("speed", || (p.state().speed - 1.5).abs() < 0.01);
