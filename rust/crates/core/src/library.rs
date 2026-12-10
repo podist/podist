@@ -12,7 +12,7 @@ use crate::db::{Db, DbError};
 use crate::download::{self, DownloadError, PartInfo};
 use crate::feed::{self, FeedError, ParsedFeed};
 use crate::net::{Fetched, Http, NetError, Validators};
-use crate::policy::{EpisodeInfo, EpisodeOrder, effective_order, in_order};
+use crate::policy::{EpisodeInfo, EpisodeOrder, effective_order, in_order, next_episode};
 use crate::stream::{Cancel, End, Frontier, PartFileSource};
 
 /// `subscription.id`.
@@ -821,6 +821,73 @@ impl Library {
         .ok_or(LibraryError::NotFound)
     }
 
+    /// The episode to play after `episode` in its podcast (R5, 03): by the podcast's order
+    /// and played marks, if auto-play next is on; `None` to stop.
+    ///
+    /// # Errors
+    /// If the episode doesn't exist or the database fails.
+    pub fn next_episode(&self, episode: i64) -> Result<Option<i64>, LibraryError> {
+        let podcast = self.podcast_of(episode)?;
+        if !self.auto_play_next(podcast)? {
+            return Ok(None);
+        }
+        let order = self.episode_order(podcast)?;
+        let infos: Vec<EpisodeInfo> = self.with_db(|db| {
+            let conn = db.conn();
+            let mut stmt = conn.prepare(
+                "SELECT e.id, e.season, e.number, e.published_at, coalesce(s.played, 0)
+                 FROM cache.episode e
+                 LEFT JOIN episode_state s ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                 WHERE e.subscription_id = ?1",
+            )?;
+            let rows = stmt.query_map([podcast], |r| {
+                Ok(EpisodeInfo {
+                    id: r.get(0)?,
+                    season: r.get(1)?,
+                    number: r.get(2)?,
+                    published_at: r.get(3)?,
+                    played: r.get(4)?,
+                })
+            })?;
+            Ok::<_, LibraryError>(rows.collect::<Result<_, _>>()?)
+        })?;
+        Ok(next_episode(episode, &infos, order, true))
+    }
+
+    /// Whether the podcast plays its next episode when one ends (03; default on).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn auto_play_next(&self, id: SubscriptionId) -> Result<bool, LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT auto_play_next FROM subscription WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
+    /// Turns auto-play next on or off for the podcast.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn set_auto_play_next(&self, id: SubscriptionId, on: bool) -> Result<(), LibraryError> {
+        let changed = self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE subscription SET auto_play_next = ?2 WHERE id = ?1",
+                params![id, on],
+            )
+        })?;
+        if changed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        Ok(())
+    }
+
     /// The podcast's skip at start and played tail, in seconds (03; 0 = off).
     ///
     /// # Errors
@@ -880,6 +947,25 @@ impl Library {
             )
         })?;
         Ok(())
+    }
+
+    /// An episode's title and its podcast's (for showing it as now playing).
+    ///
+    /// # Errors
+    /// If the episode doesn't exist or the database fails.
+    pub fn titles(&self, episode: i64) -> Result<(String, String), LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT e.title, coalesce(f.title, '') FROM cache.episode e
+                     LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
+                     WHERE e.id = ?1",
+                    [episode],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
     }
 
     /// The episode played last, if it's still in the library.
@@ -1983,6 +2069,42 @@ mod tests {
         assert!(!lib.episodes(id).unwrap()[0].played);
         lib.save_position(a, 7_000).unwrap();
         assert_eq!(lib.position(a).unwrap(), 7_000);
+    }
+
+    #[tokio::test]
+    async fn the_next_episode_follows_order_played_and_the_setting() {
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(
+            &[("c", "C"), ("b", "B"), ("a", "A")],
+            "<itunes:type>serial</itunes:type>",
+        ))])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let eps = lib.episodes(id).unwrap();
+        let by = |g: &str| eps.iter().find(|e| e.guid == g).unwrap().id;
+        let (a, b, c) = (by("a"), by("b"), by("c"));
+        assert_eq!(
+            lib.next_episode(a).unwrap(),
+            Some(b),
+            "serial: oldest first"
+        );
+        lib.mark_played(b, true).unwrap();
+        assert_eq!(
+            lib.next_episode(a).unwrap(),
+            Some(c),
+            "played ones are passed over"
+        );
+        assert_eq!(lib.next_episode(c).unwrap(), None, "a serial ends");
+        assert!(lib.auto_play_next(id).unwrap());
+        lib.set_auto_play_next(id, false).unwrap();
+        assert_eq!(lib.next_episode(a).unwrap(), None, "auto-play off");
+        assert!(matches!(lib.next_episode(999), Err(LibraryError::NotFound)));
+        assert_eq!(lib.titles(a).unwrap(), ("A".into(), "Show".into()));
+        assert!(matches!(lib.titles(999), Err(LibraryError::NotFound)));
+        assert!(matches!(
+            lib.set_auto_play_next(999, true),
+            Err(LibraryError::NotFound)
+        ));
     }
 
     #[tokio::test]

@@ -88,6 +88,8 @@ pub struct Pipeline {
     next: Option<Item>,
     /// Items rewound by a seek into an earlier item; they play before `next`.
     rewound: VecDeque<Item>,
+    /// The current item failed: nothing is queued after it until a load or a seek.
+    failed: bool,
     /// Items that ended recently, oldest first. Their audio may still be in the ring (the
     /// engine decodes ahead), so a seek can still target them.
     history: VecDeque<Active>,
@@ -123,6 +125,7 @@ impl Pipeline {
             current: None,
             next: None,
             rewound: VecDeque::new(),
+            failed: false,
             history: VecDeque::new(),
             stretch,
             produced: 0,
@@ -146,6 +149,7 @@ impl Pipeline {
 
     /// Replaces whatever is playing (and anything queued) with `item`.
     pub fn load(&mut self, item: Item, events: &mut Vec<Event>) {
+        self.failed = false;
         self.current = None;
         self.next = None;
         self.rewound.clear();
@@ -155,9 +159,16 @@ impl Pipeline {
     }
 
     /// Plays `item` after the current one (and any items rewound by a seek), gaplessly.
-    /// Replaces an item queued earlier.
+    /// Replaces an item queued earlier. Ignored after a failure, until a load or a seek.
     pub fn queue_next(&mut self, item: Item) {
-        self.next = Some(item);
+        if !self.failed {
+            self.next = Some(item);
+        }
+    }
+
+    /// Drops the item queued by [`Self::queue_next`], if it hasn't started decoding.
+    pub fn clear_next(&mut self) {
+        self.next = None;
     }
 
     /// Whether an item is playing or queued.
@@ -199,6 +210,7 @@ impl Pipeline {
     /// the front of the queue, rewound to their starts. An `id` that matches nothing does
     /// nothing.
     pub fn seek(&mut self, id: Option<SourceId>, ms: u64, events: &mut Vec<Event>) {
+        self.failed = false;
         if let Some(id) = id
             && self.current.as_ref().map(|a| a.id) != Some(id)
         {
@@ -379,6 +391,10 @@ impl Pipeline {
             self.resampled.clear();
             self.remember(active);
         }
+        // A failure is an error, never an end (02): nothing queued plays after it.
+        self.next = None;
+        self.rewound.clear();
+        self.failed = true;
     }
 
     /// Decodes one chunk of the current item into `out` (possibly nothing yet, while the

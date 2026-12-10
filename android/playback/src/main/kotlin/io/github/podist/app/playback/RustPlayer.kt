@@ -13,6 +13,7 @@ import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -22,6 +23,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.github.podist.app.core.App
+import io.github.podist.app.core.AppException
 import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PlayerState
 import io.github.podist.app.core.SkipDirection
@@ -81,6 +83,9 @@ class RustPlayer(
     private val errorText = context.getString(R.string.playback_error)
     private val waiting = ArrayDeque<Pair<ULong, SettableFuture<Unit>>>()
 
+    /** The command number of the last load sent to Rust. */
+    private var lastLoad = 0uL
+
     private var item: MediaItem? = null
     private var itemId: ULong = 0uL
 
@@ -121,6 +126,7 @@ class RustPlayer(
         context.registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         scope.launch { events.playerState.collect { it?.let(::onRustState) } }
         scope.launch { events.playbackErrors.collect(::onRustError) }
+        scope.launch { events.itemAdvanced.collect(::onAdvanced) }
     }
 
     private fun onRustState(state: PlayerState) {
@@ -133,6 +139,43 @@ class RustPlayer(
             waiting.removeFirst().second.set(Unit)
         }
         invalidateState()
+    }
+
+    /**
+     * Rust moved on to the next episode by itself (R5): it becomes Media3's item at once (so
+     * the state matches), with its titles once they're read. Unless Media3 has loaded or
+     * cleared an item since (Rust has, or will have, that one), or is stopped or failed.
+     */
+    private fun onAdvanced(advance: PlayerEvents.Advance) {
+        if (item == null || !prepared || error != null || lastLoad > advance.afterCommand) return
+        val id = advance.itemId
+        val placeholder = MediaItem.Builder().setMediaId(EPISODE_PREFIX + id).build()
+        item = placeholder
+        itemId = id
+        startMs = advance.startMs.toLong()
+        startExplicit = false
+        loaded = true
+        invalidateState()
+        scope.launch {
+            val titles =
+                try {
+                    core.episodeTitles(id.toLong())
+                } catch (e: AppException) {
+                    return@launch
+                }
+            if (item !== placeholder) return@launch
+            item =
+                placeholder
+                    .buildUpon()
+                    .setMediaMetadata(
+                        MediaMetadata
+                            .Builder()
+                            .setTitle(titles.title)
+                            .setArtist(titles.podcastTitle)
+                            .build(),
+                    ).build()
+            invalidateState()
+        }
     }
 
     private fun onRustError(e: PlaybackError) {
@@ -261,6 +304,8 @@ class RustPlayer(
         val next = mediaItems.getOrNull(if (startIndex == C.INDEX_UNSET) 0 else startIndex)
         error = null
         loaded = false
+        // Until its load is sent, any advance Rust makes is out of date.
+        lastLoad = ULong.MAX_VALUE
         if (next == null) {
             item = null
             suppressed = false
@@ -288,7 +333,7 @@ class RustPlayer(
         episodeOf(mediaId)?.let { episode ->
             loaded = true
             // No start asked for: Rust resumes where listening stopped (02).
-            return handled(core.loadEpisode(episode, startMs.toULong().takeIf { startExplicit }))
+            return loading(core.loadEpisode(episode, startMs.toULong().takeIf { startExplicit }))
         }
         val path = item?.localConfiguration?.uri?.path
         if (path == null || itemIdOf(mediaId) == null) {
@@ -297,10 +342,16 @@ class RustPlayer(
             suppressed = false
             focus.release()
             // Idle now: the item before it must not keep sounding.
-            return handled(core.pause())
+            return loading(core.pause())
         }
         loaded = true
-        return handled(core.loadFile(path, itemId, startMs.toULong()))
+        return loading(core.loadFile(path, itemId, startMs.toULong()))
+    }
+
+    /** A load's command: an advance Rust made before it is out of date. */
+    private fun loading(number: ULong): ListenableFuture<Unit> {
+        lastLoad = number
+        return handled(number)
     }
 
     override fun handlePrepare(): ListenableFuture<*> {

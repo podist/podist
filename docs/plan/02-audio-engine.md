@@ -76,6 +76,14 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   AAC-LC gapless is not supported by symphonia; accepted.
 - If the next episode is not downloaded and not buffered enough, pause at the boundary with
   state `Buffering` rather than playing a partial start.
+  Implementation: the next episode is resolved again every 5 s until the end, so a changed
+  setting or played mark (or a failed open, retried) takes effect; under 15 s before the
+  end a queued episode stays (the 4 s ring may be decoding it at up to 3x). If it hasn't
+  opened by the end, the player shows `Buffering` there and it becomes the current item
+  once it opens; a pause before then drops it, and a failed open ends playback with the
+  error. An episode of unknown duration has its next one resolved at its end (and waited
+  for there). A next episode that opened but is short of data waits in `Buffering` like
+  any stream. A failed current episode is never followed (the engine drops what's queued).
 
 ## Skip at start (R15)
 - Applies only when an episode starts at position 0: play on an unplayed episode, auto-play
@@ -164,7 +172,9 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   map → resample → stretch → device-format blocks, plus events keyed by ring frame: clock
   segment starts, item ends, item failures. At an item's end the resampler and stretcher are
   flushed and the queued item continues in the same output stream; that next item is started
-  in the same step, so after an `ItemEnded` event `queue_next` lines up the one after it.
+  in the same step, so after an `ItemEnded` event `queue_next` lines up the one after it. A
+  failure is never an end: it drops the queued (and rewound) items, so nothing plays on
+  after it.
 - Recently ended items (up to 4) stay seekable: their audio may still be in the ring while
   later items decode ahead, and a seek targets the audible item. The items after it go back to
   the front of the queue, rewound to their starts, ahead of anything queued with

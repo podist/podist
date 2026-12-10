@@ -37,6 +37,27 @@ class PlayerEvents : AppEvents {
     /** Playback failures, as they happen. */
     val playbackErrors: SharedFlow<PlaybackError> = errors.asSharedFlow()
 
+    /** The player moved on to [itemId] by itself (auto-play next, R5), after [afterCommand]. */
+    data class Advance(
+        val itemId: ULong,
+        val startMs: ULong,
+        val afterCommand: ULong,
+    )
+
+    private val advances =
+        MutableSharedFlow<Advance>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** The player moved on to the next episode by itself (auto-play next, R5). */
+    val itemAdvanced: SharedFlow<Advance> = advances.asSharedFlow()
+
+    override fun itemAdvanced(
+        itemId: ULong,
+        startMs: ULong,
+        afterCommand: ULong,
+    ) {
+        advances.tryEmit(Advance(itemId, startMs, afterCommand))
+    }
+
     override fun playerState(state: PlayerState) {
         this.state.value = state
     }
