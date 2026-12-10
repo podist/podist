@@ -2384,6 +2384,14 @@ mod tests {
         events: &Arc<Recorder>,
         reopen: fn(u32) -> Result<Opened, String>,
     ) -> (Player, Arc<std::sync::Mutex<Vec<Option<u64>>>>) {
+        player_failing_once_reporting(events, reopen, Box::new(|_| {}))
+    }
+
+    fn player_failing_once_reporting(
+        events: &Arc<Recorder>,
+        reopen: fn(u32) -> Result<Opened, String>,
+        report: player::ReportListener,
+    ) -> (Player, Arc<std::sync::Mutex<Vec<Option<u64>>>>) {
         let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let asked = Arc::clone(&starts);
         let next = player::NextProvider {
@@ -2394,7 +2402,7 @@ mod tests {
             }),
         };
         let recorder: Arc<dyn AppEvents> = Arc::clone(events) as _;
-        let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
+        let p = Player::start(Box::new(default_sink), recorder, report, next).unwrap();
         let first: Opener = Box::new(|| {
             let mut opened = wav_opened(5)?;
             opened.decoder = Box::new(Odd {
@@ -2442,10 +2450,54 @@ mod tests {
     }
 
     #[test]
+    fn a_seek_while_reopening_moves_where_it_reopens_and_is_saved() {
+        let events = Arc::new(Recorder::default());
+        let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saving = Arc::clone(&saved);
+        let (p, starts) = player_failing_once_reporting(
+            &events,
+            |_| Err("offline".into()),
+            Box::new(move |r| {
+                if let Report::Position { ms, .. } = r {
+                    saving.lock().unwrap().push(ms);
+                }
+            }),
+        );
+        wait_until("it failed", || {
+            let s = p.state();
+            s.state == PlaybackState::Buffering && s.position_ms > Some(500)
+        });
+        p.seek_to(4_000);
+        wait_until("reopened there", || {
+            starts.lock().unwrap().contains(&Some(4_000))
+        });
+        assert_eq!(p.state().position_ms, Some(4_000));
+        assert!(
+            saved.lock().unwrap().contains(&4_000),
+            "{:?}",
+            saved.lock().unwrap()
+        );
+        // A skip moves it on from there; a speed applies as usual.
+        p.skip_input(SkipDirection::Back);
+        wait_until("reopened after the skip", || {
+            starts
+                .lock()
+                .unwrap()
+                .contains(&Some(4_000 - 15_000_u64.min(4_000)))
+        });
+        p.set_speed(1.5);
+        wait_until("speed", || (p.state().speed - 1.5).abs() < 0.01);
+    }
+
+    #[test]
     fn a_pause_holds_a_reopen_and_play_tries_at_once() {
         let events = Arc::new(Recorder::default());
         let (p, starts) = player_failing_once(&events, wav_opened);
-        wait_until("it failed", || p.state().state == PlaybackState::Buffering);
+        // Buffering past the start: the failure, not the startup.
+        wait_until("it failed", || {
+            let s = p.state();
+            s.state == PlaybackState::Buffering && s.position_ms > Some(500)
+        });
         p.pause();
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(p.state().state, PlaybackState::Paused);
