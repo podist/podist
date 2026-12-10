@@ -49,16 +49,19 @@ class PodistApplication :
     private fun observeNetwork(core: App) {
         getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {
+                // Kept through a loss: a dropout on mobile data isn't Wi-Fi.
+                private var metered = false
+
                 override fun onCapabilitiesChanged(
                     network: Network,
                     capabilities: NetworkCapabilities,
                 ) {
-                    val metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     core.setNetwork(NetworkInfo(connected = true, metered = metered))
                 }
 
                 override fun onLost(network: Network) {
-                    core.setNetwork(NetworkInfo(connected = false, metered = false))
+                    core.setNetwork(NetworkInfo(connected = false, metered = metered))
                 }
             },
         )

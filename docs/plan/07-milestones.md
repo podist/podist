@@ -124,7 +124,8 @@ Accept: search works with the key removed; now-playing artwork is the original r
       library pivot `downloads`; an interim link on the library, D49) listing what's
       waiting, downloading and downloaded, with progress (user, 2026-12-10; emulator)
 - [x] Metered pacing for playback-started downloads (D27, D58; emulator on cellular: stopped
-      at 5.5 MB playing from 0:00, resumed after a skip to 7:53 and stopped at 12.35 MB)
+      at 5.9 MB playing from 0:00, read on after a skip to 7:48 and stopped at 13.0 MB;
+      45 s idle then a skip: read on, no stall error)
 - [ ] Plan + cleanup pure functions with tests; reports in settings (functions, library and
       FFI calls done, cleanup runs on start and on an episode's end; reports in settings
       come with the settings screen)
