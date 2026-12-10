@@ -251,6 +251,14 @@ pub struct SkippedDownload {
     pub reason: SkipReason,
 }
 
+/// The network as Android sees it (05 Network observation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct NetworkInfo {
+    pub connected: bool,
+    /// Mobile data or another metered network: playback downloads are paced (D27).
+    pub metered: bool,
+}
+
 /// Settings for automatic downloads (04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct DownloadSettings {
@@ -766,6 +774,11 @@ impl App {
         self.player
             .library_item()
             .and_then(|item| i64::try_from(item).ok())
+    }
+
+    /// The network changed (from Android's network callback).
+    pub fn set_network(&self, net: NetworkInfo) {
+        self.library.set_metered(net.metered);
     }
 
     /// The settings for automatic downloads.
@@ -1720,6 +1733,10 @@ mod tests {
         assert_eq!(plan.downloaded, Vec::<i64>::new());
         assert_eq!(app.planned_downloads(10 << 30, true).await.unwrap(), 0);
         assert_eq!(app.run_cleanup().await.unwrap(), Vec::<i64>::new());
+        app.set_network(NetworkInfo {
+            connected: true,
+            metered: false,
+        });
         let settings = DownloadSettings {
             cap_bytes: 5 << 30,
             mobile_allowed: true,

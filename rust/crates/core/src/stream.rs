@@ -30,6 +30,10 @@ pub struct FrontierState {
     pub written: u64,
     pub total: Option<u64>,
     pub end: Option<End>,
+    /// Where the reader is (its next byte), for pacing the download (D27).
+    pub read: u64,
+    /// Readers open on the download.
+    pub readers: u32,
 }
 
 /// A download's progress, shared with readers.
@@ -71,6 +75,22 @@ impl Frontier {
     /// The total length, once known (a resume learns it from the stored response).
     pub fn set_total(&self, total: Option<u64>) {
         self.update(|s| s.total = total.or(s.total));
+    }
+
+    /// A reader is at `pos`. Not `update`: waiting readers needn't wake for it.
+    fn read_at(&self, pos: u64) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read = pos;
+    }
+
+    fn readers(&self, f: impl FnOnce(&mut u32)) {
+        f(&mut self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .readers);
     }
 
     pub fn finish(&self, end: End) {
@@ -139,6 +159,8 @@ impl std::fmt::Debug for PartFileSource {
 impl PartFileSource {
     #[must_use]
     pub fn new(part: PathBuf, complete: PathBuf, frontier: Arc<Frontier>, cancel: Cancel) -> Self {
+        frontier.readers(|n| *n += 1);
+        frontier.read_at(0);
         Self {
             part,
             complete,
@@ -203,6 +225,7 @@ impl Read for PartFileSource {
                     ));
                 }
                 self.pos += n as u64;
+                self.frontier.read_at(self.pos);
                 return Ok(n);
             }
             match state.end {
@@ -229,7 +252,14 @@ impl Seek for PartFileSource {
         let target =
             target.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad seek"))?;
         self.pos = target;
+        self.frontier.read_at(target);
         Ok(target)
+    }
+}
+
+impl Drop for PartFileSource {
+    fn drop(&mut self) {
+        self.frontier.readers(|n| *n = n.saturating_sub(1));
     }
 }
 

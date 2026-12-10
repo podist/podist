@@ -25,6 +25,10 @@ Covers R11, R12, L1, L4.
   playing the episode isn't held up. Exponential backoff, 3 attempts, then `failed`.
 - Downloads started by playback (streaming) on a metered network run at full speed until
   5 min of audio past the playback position, then stay 5 min ahead (D27). Unmetered: full speed.
+  Built (D58): measured in bytes from where the player reads, at the file's bitrate (size ÷
+  the feed's duration, 64–320 kbit/s; 128 without them). The download stops (drops the
+  connection) 5 min ahead and resumes with a range request at 4 min; a file that can't be
+  resumed isn't paced. If the player lets go while it's paused, it ends, its `.part` kept.
 - The downloader is the only writer of the `.part` file, always in order from byte 0.
   Streaming reads behind the frontier; a seek past it waits for the download, showing its
   progress (02, D55).
@@ -68,8 +72,8 @@ retried automatically a day later (`downloaded_at` holds when it failed). An unk
 counts as 0. Newest-first episodes without a publish date aren't "fresh". Deletion removes
 the file first and clears the row only once it's gone; a download being written is left
 alone. Cleanup runs when the app starts and when an episode plays to its end (from Rust);
-the download plan runs from WorkManager (next task). Settings: cap (default 2 GB) and
-mobile data (off), in `setting`.
+the download plan runs from WorkManager (D57). Settings: cap (default 2 GB) and mobile
+data (on, D58: only the next episode), in `setting`.
 
 ## Cleanup policy v1 (pure function)
 Delete a downloaded file when any of:

@@ -16,7 +16,8 @@ use crate::plan::{self, Delete, Episode, Inputs, Podcast, Skip, Want};
 pub struct DownloadSettings {
     /// The total size downloads may take.
     pub cap_bytes: u64,
-    /// Automatic downloads may use mobile data (only the next episode, 04).
+    /// Automatic downloads may use mobile data (only the next episode, 04; on by default,
+    /// D58).
     pub mobile_allowed: bool,
 }
 
@@ -24,7 +25,7 @@ impl Default for DownloadSettings {
     fn default() -> Self {
         Self {
             cap_bytes: plan::DEFAULT_CAP_BYTES,
-            mobile_allowed: false,
+            mobile_allowed: true,
         }
     }
 }
@@ -43,7 +44,7 @@ const CAP_KEY: &str = "download_cap_bytes";
 const MOBILE_KEY: &str = "download_on_mobile";
 
 impl Library {
-    /// The settings for automatic downloads; the defaults (2 GB, no mobile data) until set.
+    /// The settings for automatic downloads; the defaults (2 GB, mobile data) until set.
     ///
     /// # Errors
     /// If the database fails.
@@ -62,7 +63,7 @@ impl Library {
             cap_bytes: get(CAP_KEY)?
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(defaults.cap_bytes),
-            mobile_allowed: get(MOBILE_KEY)?.is_some_and(|v| v == "1"),
+            mobile_allowed: get(MOBILE_KEY)?.map_or(defaults.mobile_allowed, |v| v == "1"),
         })
     }
 

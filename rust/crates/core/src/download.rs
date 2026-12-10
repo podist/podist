@@ -39,13 +39,17 @@ pub enum DownloadError {
     /// The server answered with a web page, not the episode's file (a wrong link).
     #[error("the episode link leads to a web page, not audio")]
     NotAudio,
+    /// Stopped ahead of playback on mobile data (D27); resumed when needed.
+    #[error("paused on mobile data")]
+    Paused,
 }
 
 /// Fetches `url` into `part`, resuming what's there if `known` allows it. `on_start` gets
 /// the new [`PartInfo`] whenever a response starts the file from byte 0, and must store it
 /// before any byte is written (an error stops the fetch there). `on_progress` gets the
 /// file's length whenever more of it is on disk, readable by a streaming reader (D23).
-/// Returns the file's length; the file is flushed to disk.
+/// `pause` is asked after each chunk: true stops with [`DownloadError::Paused`], only when
+/// the file can be resumed (D27). Returns the file's length; the file is flushed to disk.
 ///
 /// # Errors
 /// [`DownloadError`] on network failure, an early end, a write failure, a server that
@@ -58,6 +62,7 @@ pub async fn fetch(
     known: &PartInfo,
     mut on_start: impl FnMut(&PartInfo) -> Result<(), DownloadError>,
     mut on_progress: impl FnMut(u64),
+    mut pause: impl FnMut(u64) -> bool,
 ) -> Result<u64, DownloadError> {
     let mut known = known.clone();
     let mut restarted = false;
@@ -78,6 +83,8 @@ pub async fn fetch(
         if is_html(&response) {
             return Err(DownloadError::NotAudio);
         }
+        // Pausing drops the connection; only a file with a validator can be picked up again.
+        let resumable;
         let (append, total) = if response.status().as_u16() == 206 {
             match content_range(&response) {
                 // The continuation of the same file: same start, same total length.
@@ -86,6 +93,7 @@ pub async fn fetch(
                         && start == have
                         && (known.total.is_none() || total == known.total) =>
                 {
+                    resumable = true;
                     (true, total)
                 }
                 // A plain request answered from byte 0 with a 206: the file starts here.
@@ -95,6 +103,7 @@ pub async fn fetch(
                         total,
                     };
                     on_start(&info)?;
+                    resumable = info.validator.is_some();
                     (false, info.total)
                 }
                 // Not what we asked for: start over once without resuming.
@@ -114,6 +123,7 @@ pub async fn fetch(
                 total: response.content_length(),
             };
             on_start(&info)?;
+            resumable = info.validator.is_some();
             (false, info.total)
         };
         let mut file = tokio::fs::OpenOptions::new()
@@ -132,6 +142,9 @@ pub async fn fetch(
                 file.flush().await?;
                 written += chunk.len() as u64;
                 on_progress(written);
+                if resumable && total != Some(written) && pause(written) {
+                    return Err(DownloadError::Paused);
+                }
             }
             Ok::<_, DownloadError>(())
         }
@@ -221,7 +234,7 @@ mod tests {
         known: &PartInfo,
         on_start: impl FnMut(&PartInfo) -> Result<(), DownloadError>,
     ) -> Result<u64, DownloadError> {
-        fetch(http, url, part, known, on_start, |_| {}).await
+        fetch(http, url, part, known, on_start, |_| {}, |_| false).await
     }
 
     #[tokio::test]
@@ -470,11 +483,48 @@ mod tests {
                 assert!(std::fs::metadata(&part).unwrap().len() >= n);
                 seen.push(n);
             },
+            |_| false,
         )
         .await
         .unwrap();
         assert_eq!(seen.first(), Some(&5), "what's there already");
         assert_eq!(seen.last(), Some(&11));
+    }
+
+    #[tokio::test]
+    async fn a_pause_stops_only_a_resumable_fetch() {
+        let body = "x".repeat(300_000);
+        let (url, _s) = serve_seq(vec![
+            response("200 OK", "ETag: \"e1\"\r\n", &body),
+            response("200 OK", "", &body),
+        ])
+        .await;
+        let part = part_path("pause.part");
+        let paused = fetch(
+            &http(),
+            &url,
+            &part,
+            &PartInfo::default(),
+            |_| Ok(()),
+            |_| {},
+            |_| true,
+        )
+        .await;
+        assert!(matches!(paused, Err(DownloadError::Paused)));
+        assert!(std::fs::metadata(&part).unwrap().len() < 300_000);
+        // Without a validator it couldn't be resumed: no pause.
+        let part = part_path("nopause.part");
+        let whole = fetch(
+            &http(),
+            &url,
+            &part,
+            &PartInfo::default(),
+            |_| Ok(()),
+            |_| {},
+            |_| true,
+        )
+        .await;
+        assert_eq!(whole.unwrap(), 300_000);
     }
 
     #[tokio::test]
