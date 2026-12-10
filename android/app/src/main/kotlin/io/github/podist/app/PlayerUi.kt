@@ -139,8 +139,10 @@ fun MiniPlayer(
     now: NowPlaying,
     controller: MediaController,
     style: TextStyle,
+    core: App,
     onOpen: () -> Unit,
 ) {
+    val loading = rememberLoadingProgress(core, episodeOf(now.mediaId), now.buffering)
     Column(Modifier.fillMaxWidth().background(Color.Black)) {
         ProgressLine(now, Modifier.fillMaxWidth().height(2.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -156,8 +158,15 @@ fun MiniPlayer(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                // While a stream catches up with where it plays: how far it has got (D55).
+                val second =
+                    if (now.buffering) {
+                        listOf(loadingText(loading, now.positionMs, now.durationMs.takeIf { it != C.TIME_UNSET }))
+                    } else {
+                        listOf(now.podcast, formatClock(now.positionMs))
+                    }
                 BasicText(
-                    listOf(now.podcast, formatClock(now.positionMs))
+                    second
                         .filter { it.isNotEmpty() }
                         .joinToString(stringResource(R.string.list_separator)),
                     style = style.copy(color = Tokens.secondary, fontSize = 12.sp),
@@ -193,6 +202,15 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(8.dp))
             BasicText(now.title, style = style.copy(fontSize = 28.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
             now.error?.let { BasicText(it, style = style.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 16.dp)) }
+            // While a stream catches up with where it plays: how far it has got (D55).
+            val loading = rememberLoadingProgress(core, episodeOf(now.mediaId), now.buffering)
+            if (now.buffering) {
+                BasicText(
+                    loadingText(loading, now.positionMs, now.durationMs.takeIf { it != C.TIME_UNSET }),
+                    style = style.copy(color = Tokens.secondary, fontSize = 15.sp),
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+            }
             // An intro was skipped: offer the very start for a moment (06, no accent).
             if (skippedIntro) {
                 BasicText(

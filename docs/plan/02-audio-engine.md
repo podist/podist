@@ -163,11 +163,11 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
     never holds up the next item. Until `RangeSource` lands, a read past the frontier waits
     for the download: MP3 probes from the start (plays at once), but M4A with its index at
     the end and Ogg (whose reader seeks to the end for the duration) wait for the whole file.
-  - A seek past the frontier waits if the download will reach it within ~2 s; otherwise it
-    opens a `RangeSource`: a separate range request read through a bounded buffer and never
-    written to the `.part` file. Playback stays on that response until the next seek or the
-    end; it never switches back to the `.part` file mid-play, because two responses may
-    contain different audio (L1).
+  - A resume or seek past the frontier waits for the download (D55): the position is
+    exact, and the player shows how far the download has got (`App::download_progress`)
+    and where playback starts. A `RangeSource` (a separate, unsaved range request) is set
+    aside: ad-inserting hosts serve a different file per request, so a validated range
+    request never applies to them.
 - Range requests send `If-Range` with the ETag (or Last-Modified). A `200` instead of `206`,
   or a changed `Content-Length`, means the file changed (dynamic ads): discard the partial
   file, restart, seek by time. Never splice (L1).

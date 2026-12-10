@@ -112,13 +112,14 @@ Accept: search works with the key removed; now-playing artwork is the original r
       (ahead of M3, D45). Downloader done: emulator downloads real episodes; killed
       mid-download it resumes or restarts per the rules, and the file decodes cleanly.
       Streaming from the `.part` done: an episode tapped on the podcast screen plays while it
-      downloads (emulator: playing at 9.7 of ~40 MB). Next: `RangeSource` for reads past the
-      frontier (far seeks; M4A and Ogg, whose readers look at the end)
-- [ ] Streaming starts faster (user, 2026-12-10: noticeably slow). Measured on X-Ray Vision:
-      ~1–2 s to first audio, nearly all waiting for the first bytes through the ad redirects
-      (podtrac → omny → tritondigital, a TLS handshake each); ~0.25 s from opened to
-      audible. Look at: starting the request before the opener thread, warm connections,
-      probing less before the first audio, a smaller start threshold
+      downloads (emulator: playing at 9.7 of ~40 MB). Reads past the frontier wait (D55; no
+      `RangeSource`): M4A and Ogg, whose readers look at the end, wait for the whole file
+- [ ] Streaming starts faster (user, 2026-12-10: noticeably slow). The slow case is a resume
+      or seek past the download, which waits for it (D55): now shown as "loading · 58%
+      downloaded, playing from 89%" in now playing and the mini player (done). A start from
+      0:00: ~1–1.3 s, nearly all the first bytes through the ad redirects (podtrac → omny →
+      tritondigital, a TLS handshake each). Look at: warm connections, starting the request
+      sooner, probing less before the first audio
 - [ ] Download progress: on the podcast screen's episode rows, and a downloads view (06's
       library pivot `downloads`) listing what's downloading and downloaded, with progress
       (user, 2026-12-10)

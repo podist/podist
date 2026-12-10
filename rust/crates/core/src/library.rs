@@ -356,6 +356,20 @@ impl Library {
         )
     }
 
+    /// How far a running download of `episode` has got: bytes on disk, and the total if
+    /// known. `None` when none is running (not started, finished or failed).
+    #[must_use]
+    pub fn download_progress(&self, episode: i64) -> Option<(u64, Option<u64>)> {
+        let frontier = self
+            .frontiers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&episode)
+            .cloned()?;
+        let state = frontier.snapshot();
+        state.end.is_none().then_some((state.written, state.total))
+    }
+
     /// Something to decode `episode` from: its file when downloaded, else a reader behind
     /// its download (which the caller starts with [`Library::download`]; D23). `cancel`
     /// stops the reader's waits.
@@ -1899,7 +1913,12 @@ mod tests {
         let lib = library();
         let id = lib.subscribe(&url).await.unwrap();
         let episode = lib.episodes(id).unwrap()[0].id;
+        assert_eq!(lib.download_progress(episode), None, "nothing running");
+        // A reader waiting on it makes the download known before it starts.
+        let _ = lib.frontier(episode);
+        assert_eq!(lib.download_progress(episode), Some((0, None)));
         let file = lib.download(episode).await.unwrap();
+        assert_eq!(lib.download_progress(episode), None, "finished");
         assert_eq!(std::fs::read(&file).unwrap(), b"AUDIO BYTES");
         assert_eq!(file.extension().unwrap(), "mp3");
         assert!(!file.with_extension("part").exists());
