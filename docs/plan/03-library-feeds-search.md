@@ -200,13 +200,13 @@ There is no global queue: each podcast continues to its own next episode.
   `image` crate; JPEG q90 or WebP.
 - Episode artwork overrides podcast artwork when present.
 - Re-fetch when the URL changes; conditional GET otherwise.
-- Compose loads by file path: Coil, or `BitmapFactory` on the precomputed sizes (O17).
+- Compose loads by file path with `BitmapFactory` on the precomputed sizes (D51).
 - Implementation: fetched on first use (podcast artwork when a list shows it, episode
   artwork when the episode plays), stored under `<data>/artwork/<row id>…` with paths in
   `cache.artwork`; a missing file is fetched again. Derived sizes are JPEG q90 and never
   larger than the original, the smaller ones made from the 1080 px one; transparency sits on
   black. Two fetches at once, one per URL; a failure waits a day. Files are named by a hash
   of the URL. For now Compose decodes the files with `BitmapFactory` off the main thread,
-  sampled to the size shown (O17). Not yet:
+  sampled to the size shown (D51). Not yet:
   conditional re-fetch of an unchanged URL, and removing files of artwork no longer used
   (cleanup, M5).

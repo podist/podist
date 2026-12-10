@@ -172,11 +172,11 @@ this table if a later version is taken.
 | O11 | Automatic skipping | opt-in per podcast / never | after M8 |
 | O12 | Extra break sources: chapter edges, repeated-audio fingerprints, transcripts | add / skip | after M8 |
 | O16 | Release signing on F-Droid | F-Droid signs / reproducible build verified against our signature (needs our release builds on Linux x86_64, 01) | M9 |
-| O17 | Artwork in Compose: Coil as 03 says, or `BitmapFactory` on the precomputed sizes (no dependency; what M4 has now) | Coil / BitmapFactory | M4 merge (user) |
 | O15 | Smart-skip thresholds (start: 2 min double, 60 s single, 600 ms / −30 dB silence, 350 ms tap window, 150 ms landing offset) | tune from jump logs | end of M8 |
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-10 — D51 — artwork in Compose with `BitmapFactory`, no Coil (O17) — chosen by the user: Rust already fetches, stores and sizes the artwork, so an image library would add a dependency for caching the current screens don't need; revisit in M7 if long artwork lists stutter.
 - 2026-12-09 — D50 — resume rules and "finished starts over" — resuming a finished episode at its last second would end it at once; the played rule (03) will refine what ending means.
 - 2026-12-09 — D49 — interim screens, player view ahead of M7 — device testing needs a player now; the user asked that the design pass make the whole app cohesive afterwards.
 - 2026-12-09 — D48 — unsubscribe deletes everything of the podcast — matches 03's split (nothing in userdata outlives its subscription); keeping files nobody can reach would only take space. Confirmation by a timed second tap rather than a dialog (no dialogs in the design yet).
