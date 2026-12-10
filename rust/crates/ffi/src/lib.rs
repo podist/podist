@@ -224,6 +224,8 @@ pub struct DownloadItem {
 pub enum SkipReason {
     OverBudget,
     Metered,
+    /// It failed less than a day ago: tried again after that.
+    FailedRecently,
 }
 
 /// What a download plan did (04: shown in settings).
@@ -476,7 +478,7 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
 /// Saves one of the player's reports, or checkpoints (on the saver thread). Playback
 /// stopping (a pause, switch or end) checkpoints too: the process may be killed in the
 /// background before anything else does, and a backup copies `userdata.db` alone (05).
-fn save(library: &Library, saved: Saved) {
+fn save(library: &Arc<Library>, saved: Saved) {
     let report = match saved {
         Saved::Checkpoint => {
             let _ = library.checkpoint();
@@ -494,7 +496,7 @@ fn save(library: &Library, saved: Saved) {
     }
 }
 
-fn save_report(library: &Library, report: Report) {
+fn save_report(library: &Arc<Library>, report: Report) {
     let episode = |item: u64| i64::try_from(item).ok();
     match report {
         Report::Speed { item, speed } => {
@@ -530,8 +532,12 @@ fn save_report(library: &Library, report: Report) {
             if let Some(e) = episode(item) {
                 let _ = library.mark_played(e, true);
             }
-            // An episode finished: a cleanup (04), e.g. downloads over the cap.
-            let _ = library.run_cleanup();
+            // An episode finished: a cleanup (04), e.g. downloads over the cap; on a thread
+            // of its own, so saves behind it don't wait.
+            let library = Arc::clone(library);
+            let _ = std::thread::Builder::new()
+                .name("podist-cleanup".into())
+                .spawn(move || library.run_cleanup(&[]));
         }
         Report::Played { item } => {
             if let Some(e) = episode(item) {
@@ -689,8 +695,12 @@ impl App {
         metered: bool,
     ) -> Result<PlanResult, AppError> {
         let library = Arc::clone(&self.library);
+        // What the player has open is never deleted to make room.
+        let holding: Vec<i64> = self.held_episode().into_iter().collect();
         self.run(async move {
-            let report = library.run_download_plan(free_bytes, metered).await?;
+            let report = library
+                .run_download_plan(free_bytes, metered, &holding)
+                .await?;
             Ok(PlanResult {
                 downloaded: report.downloaded.into_iter().map(|(id, _)| id).collect(),
                 failed: report
@@ -706,6 +716,7 @@ impl App {
                         reason: match why {
                             podist_core::plan::Skip::OverBudget => SkipReason::OverBudget,
                             podist_core::plan::Skip::Metered => SkipReason::Metered,
+                            podist_core::plan::Skip::FailedRecently => SkipReason::FailedRecently,
                         },
                     })
                     .collect(),
@@ -721,14 +732,22 @@ impl App {
     /// If the library fails.
     pub async fn run_cleanup(&self) -> Result<Vec<i64>, AppError> {
         let library = Arc::clone(&self.library);
+        let holding: Vec<i64> = self.held_episode().into_iter().collect();
         self.blocking(move || {
             Ok(library
-                .run_cleanup()?
+                .run_cleanup(&holding)?
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect())
         })
         .await
+    }
+
+    /// The episode the player has (loaded or opening), which housekeeping leaves alone.
+    fn held_episode(&self) -> Option<i64> {
+        self.player
+            .library_item()
+            .and_then(|item| i64::try_from(item).ok())
     }
 
     /// The settings for automatic downloads.
@@ -1173,7 +1192,7 @@ impl App {
         let cleaner = Arc::clone(&library);
         runtime
             .handle()
-            .spawn_blocking(move || cleaner.run_cleanup());
+            .spawn_blocking(move || cleaner.run_cleanup(&[]));
         Ok(Arc::new(Self {
             handle: runtime.handle().clone(),
             runtime: Some(runtime),

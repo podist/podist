@@ -17,6 +17,8 @@ const FRESH_FOR_S: i64 = 14 * DAY_S;
 const PLAYED_KEEP_S: i64 = DAY_S;
 /// Unplayed, unwanted downloads untouched this long are deleted.
 const STALE_AFTER_S: i64 = 30 * DAY_S;
+/// A failed download is tried again automatically after this long.
+const RETRY_FAILED_AFTER_S: i64 = DAY_S;
 /// Free space always left on the device.
 pub const MIN_FREE_BYTES: u64 = 1 << 30;
 /// The default total size of downloads.
@@ -34,6 +36,8 @@ pub struct Episode {
     pub kept: bool,
     /// Downloaded (complete), and when.
     pub downloaded_at: Option<i64>,
+    /// Its download failed, and when.
+    pub failed_at: Option<i64>,
     /// Its file's length, or the feed's (an estimate) when not downloaded.
     pub bytes: Option<u64>,
 }
@@ -84,6 +88,8 @@ pub enum Skip {
     OverBudget,
     /// On mobile data only the next episode downloads, and only if allowed.
     Metered,
+    /// Its download failed less than a day ago.
+    FailedRecently,
 }
 
 /// What to download, and what is wanted but skipped.
@@ -100,8 +106,28 @@ pub enum Delete {
     Played,
     /// Unplayed, not wanted, untouched for 30 days.
     Stale,
-    /// Over the size cap: not wanted, oldest first.
+    /// Over the size cap (or making room for wanted downloads): played first, then not
+    /// wanted, oldest first.
     OverBudget,
+}
+
+/// Never deleted, and its space never counted as reclaimable: the episode played last while
+/// unplayed (a finished one isn't), the next one, a kept one, one in progress listened to in
+/// the last 7 days, and any the caller holds (e.g. the player's).
+fn protected(inputs: &Inputs, holding: &[i64], e: &Episode) -> bool {
+    (Some(e.id) == inputs.current && !e.played)
+        || Some(e.id) == inputs.next
+        || e.kept
+        || holding.contains(&e.id)
+        || (!e.played
+            && e.position_ms > 0
+            && e.last_listened_at
+                .is_some_and(|t| inputs.now - t <= RECENT_FOR_S))
+}
+
+/// A played download that isn't protected: deleted at once to make room (04).
+fn reclaimable(inputs: &Inputs, e: &Episode) -> bool {
+    e.played && e.downloaded_at.is_some() && !protected(inputs, &[], e)
 }
 
 /// The wanted set in priority order (04): the next episode, recent in-progress ones, then
@@ -163,15 +189,16 @@ fn active(p: &Podcast, now: i64) -> bool {
 }
 
 /// What to download (04): the wanted set in priority order, within the budget (downloads at
-/// most `cap_bytes` in all, and at least 1 GB left free). On mobile data, only the next
-/// episode, and only if the user allows it.
+/// most `cap_bytes` in all, and at least 1 GB left free). Played downloads don't count: they
+/// go at once to make room (`cleanup` with the room needed). On mobile data, only the next
+/// episode, and only if the user allows it. A failed download waits a day.
 #[must_use]
 pub fn plan(inputs: &Inputs) -> Plan {
     let episodes = all_episodes(inputs);
     let size = |id: i64| episodes.iter().find(|e| e.id == id).and_then(|e| e.bytes);
     let mut used: u64 = episodes
         .iter()
-        .filter(|e| e.downloaded_at.is_some())
+        .filter(|e| e.downloaded_at.is_some() && !reclaimable(inputs, e))
         .filter_map(|e| e.bytes)
         .sum();
     let mut free = inputs.free_bytes;
@@ -181,6 +208,15 @@ pub fn plan(inputs: &Inputs) -> Plan {
             .iter()
             .any(|e| e.id == id && e.downloaded_at.is_some())
         {
+            continue;
+        }
+        let failed_recently = episodes.iter().any(|e| {
+            e.id == id
+                && e.failed_at
+                    .is_some_and(|t| inputs.now - t < RETRY_FAILED_AFTER_S)
+        });
+        if failed_recently {
+            out.skipped.push((id, why, Skip::FailedRecently));
             continue;
         }
         if inputs.metered && (why != Want::Next || !inputs.mobile_allowed) {
@@ -201,28 +237,21 @@ pub fn plan(inputs: &Inputs) -> Plan {
 }
 
 /// What to delete (04): played more than a day ago; unplayed, unwanted and untouched for 30
-/// days; and, while over the cap, unwanted downloads oldest first (played ones at once).
-/// Never the current or next episode, a kept one, or one in progress listened to in the
-/// last 7 days.
+/// days; and, while over the cap (counting `room` more, for downloads about to start),
+/// played downloads then unwanted ones, oldest first. Never a protected episode (see
+/// `protected`; `holding` adds the caller's, e.g. what the player has open).
 #[must_use]
-pub fn cleanup(inputs: &Inputs) -> Vec<(i64, Delete)> {
+pub fn cleanup(inputs: &Inputs, room: u64, holding: &[i64]) -> Vec<(i64, Delete)> {
     let wanted: Vec<i64> = wanted(inputs).into_iter().map(|(id, _)| id).collect();
     let now = inputs.now;
-    let protected = |e: &Episode| {
-        Some(e.id) == inputs.current
-            || Some(e.id) == inputs.next
-            || e.kept
-            || (!e.played
-                && e.position_ms > 0
-                && e.last_listened_at.is_some_and(|t| now - t <= RECENT_FOR_S))
-    };
     let mut downloaded: Vec<&Episode> = all_episodes(inputs)
         .into_iter()
-        .filter(|e| e.downloaded_at.is_some() && !protected(e))
+        .filter(|e| e.downloaded_at.is_some() && !protected(inputs, holding, e))
         .collect();
     let mut out = Vec::new();
     downloaded.retain(|e| {
-        let touched = e.last_listened_at.or(e.downloaded_at).unwrap_or(now);
+        // The later of a listen and the download: a fresh download isn't stale.
+        let touched = e.last_listened_at.max(e.downloaded_at).unwrap_or(now);
         let reason = if e.played && e.played_at.is_some_and(|t| now - t > PLAYED_KEEP_S) {
             Some(Delete::Played)
         } else if !e.played && !wanted.contains(&e.id) && now - touched > STALE_AFTER_S {
@@ -241,7 +270,7 @@ pub fn cleanup(inputs: &Inputs) -> Vec<(i64, Delete)> {
     downloaded.retain(|e| !wanted.contains(&e.id));
     downloaded.sort_by_key(|e| (!e.played, e.downloaded_at));
     for e in downloaded {
-        if used <= inputs.cap_bytes {
+        if used.saturating_add(room) <= inputs.cap_bytes {
             break;
         }
         used = used.saturating_sub(e.bytes.unwrap_or(0));
@@ -271,6 +300,7 @@ mod tests {
             last_listened_at: None,
             kept: false,
             downloaded_at: None,
+            failed_at: None,
             bytes: Some(50 * MB),
         }
     }
@@ -431,7 +461,43 @@ mod tests {
         p.auto_download = false;
         let mut i = inputs(vec![p]);
         i.current = Some(6);
-        assert_eq!(cleanup(&i), [(1, Delete::Played), (3, Delete::Stale)]);
+        // The last played episode, finished: no longer protected.
+        assert_eq!(
+            cleanup(&i, 0, &[]),
+            [(1, Delete::Played), (3, Delete::Stale), (6, Delete::Played)]
+        );
+        // Held by the caller (the player has it open): kept.
+        assert_eq!(cleanup(&i, 0, &[1, 6]), [(3, Delete::Stale)]);
+        // Downloaded today after a listen long ago: not stale.
+        let mut fresh = downloaded(listened(episode(7), 60, 0), 0);
+        fresh.published_at = Some(NOW - 60 * DAY_S);
+        i.podcasts[0].episodes = vec![fresh];
+        assert_eq!(cleanup(&i, 0, &[]), []);
+    }
+
+    #[test]
+    fn played_downloads_make_room_and_failed_ones_wait_a_day() {
+        let mut played = downloaded(episode(1), 1);
+        played.played = true;
+        played.played_at = Some(NOW - 3600);
+        let mut failed = episode(3);
+        failed.failed_at = Some(NOW - 3600);
+        let p = podcast(1, vec![played, episode(2), failed]);
+        let mut i = inputs(vec![p]);
+        i.podcasts[0].subscribed_at = NOW;
+        i.podcasts[0].keep_downloaded = 3;
+        // Cap 60 MB: the played 50 MB doesn't count, so episode 2 fits...
+        i.cap_bytes = 60 * MB;
+        let plan = plan(&i);
+        assert_eq!(plan.download, [(2, Want::Upcoming)]);
+        // ...the failed one waits...
+        assert_eq!(plan.skipped, [(3, Want::Upcoming, Skip::FailedRecently)]);
+        // ...and making room for it deletes the played one.
+        assert_eq!(cleanup(&i, 50 * MB, &[]), [(1, Delete::OverBudget)]);
+        // A day later the failed one is tried again.
+        i.podcasts[0].episodes[2].failed_at = Some(NOW - 2 * DAY_S);
+        i.cap_bytes = DEFAULT_CAP_BYTES;
+        assert_eq!(super::plan(&i).download.len(), 2);
     }
 
     #[test]
@@ -451,7 +517,7 @@ mod tests {
         // 4 × 50 MB downloaded, cap 120 MB: two must go; episode 4 is wanted (upcoming).
         i.cap_bytes = 120 * MB;
         assert_eq!(
-            cleanup(&i),
+            cleanup(&i, 0, &[]),
             [(1, Delete::OverBudget), (2, Delete::OverBudget)]
         );
     }

@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use rusqlite::{OptionalExtension, params};
 
+use std::sync::{Arc, PoisonError};
+
 use super::{DownloadState, EpisodeInfo, Library, LibraryError, in_order, now};
 use crate::plan::{self, Delete, Episode, Inputs, Podcast, Skip, Want};
 
@@ -144,8 +146,10 @@ impl Library {
                  WHERE e.subscription_id = ?1",
             )?;
             let rows = stmt.query_map([podcast], |r| {
-                let complete =
-                    DownloadState::from_stored(&r.get::<_, String>(9)?) == DownloadState::Complete;
+                let state = DownloadState::from_stored(&r.get::<_, String>(9)?);
+                let complete = state == DownloadState::Complete;
+                // For a failed download, `downloaded_at` holds when it failed.
+                let at: Option<i64> = r.get(10)?;
                 let episode = Episode {
                     id: r.get(0)?,
                     published_at: r.get(1)?,
@@ -156,10 +160,8 @@ impl Library {
                     kept: r.get(8)?,
                     // A complete download without a time (from before it was recorded)
                     // counts as downloaded long ago.
-                    downloaded_at: complete
-                        .then(|| r.get::<_, Option<i64>>(10))
-                        .transpose()?
-                        .map(|t| t.unwrap_or(0)),
+                    downloaded_at: complete.then(|| at.unwrap_or(0)),
+                    failed_at: at.filter(|_| state == DownloadState::Failed),
                     bytes: r
                         .get::<_, Option<i64>>(11)?
                         .and_then(|n| u64::try_from(n).ok()),
@@ -185,48 +187,66 @@ impl Library {
     }
 
     /// Deletes what the cleanup policy says (04): each file goes and its episode is no
-    /// longer downloaded; listening state stays. Returns what was deleted, and why.
+    /// longer downloaded; listening state stays. `holding`: episodes in use (the player's),
+    /// never deleted. Returns what was deleted, and why.
     ///
     /// # Errors
     /// If the database fails.
-    pub fn run_cleanup(&self) -> Result<Vec<(i64, Delete)>, LibraryError> {
+    pub fn run_cleanup(&self, holding: &[i64]) -> Result<Vec<(i64, Delete)>, LibraryError> {
         // The cleanup looks at the cap, not at free space.
         let inputs = self.plan_inputs(u64::MAX, false)?;
-        let mut deleted = Vec::new();
-        for (episode, why) in plan::cleanup(&inputs) {
-            if let Some(path) = self.forget_download(episode)? {
-                let _ = std::fs::remove_file(&path);
-                deleted.push((episode, why));
-            }
-        }
-        Ok(deleted)
+        self.delete_downloads(plan::cleanup(&inputs, 0, holding))
     }
 
-    /// Marks a complete download as gone; returns its file to delete (`None` if it wasn't
-    /// complete any more, e.g. downloading again).
-    fn forget_download(&self, episode: i64) -> Result<Option<PathBuf>, LibraryError> {
-        Ok(self.with_db(|db| {
-            let tx = db.conn().transaction()?;
-            let path: Option<String> = tx
-                .query_row(
-                    "SELECT file_path FROM cache.episode
-                     WHERE id = ?1 AND download_state = 'complete'",
-                    [episode],
-                    |r| r.get(0),
-                )
-                .optional()?
+    /// Deletes each download, file first: the row is cleared only once the file is gone,
+    /// and one being written (its writer lock taken) is left alone.
+    fn delete_downloads(
+        &self,
+        decided: Vec<(i64, Delete)>,
+    ) -> Result<Vec<(i64, Delete)>, LibraryError> {
+        let mut deleted = Vec::new();
+        for (episode, why) in decided {
+            let lock = Arc::clone(
+                self.downloading
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entry(episode)
+                    .or_default(),
+            );
+            let Ok(_writer) = lock.try_lock() else {
+                continue; // downloading again
+            };
+            let path: Option<String> = self
+                .with_db(|db| {
+                    db.conn()
+                        .query_row(
+                            "SELECT file_path FROM cache.episode
+                             WHERE id = ?1 AND download_state = 'complete'",
+                            [episode],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                })?
                 .flatten();
-            if path.is_some() {
-                tx.execute(
+            let Some(path) = path.map(PathBuf::from) else {
+                continue;
+            };
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => continue, // still there: still counted, tried again next time
+            }
+            self.with_db(|db| {
+                db.conn().execute(
                     "UPDATE cache.episode SET download_state = 'none', file_path = NULL,
                        file_etag = NULL, file_bytes = NULL, downloaded_at = NULL
                      WHERE id = ?1",
                     [episode],
-                )?;
-            }
-            tx.commit()?;
-            Ok::<_, rusqlite::Error>(path.map(PathBuf::from))
-        })?)
+                )
+            })?;
+            deleted.push((episode, why));
+        }
+        Ok(deleted)
     }
 
     /// Downloads what the plan says (04), in priority order. Returns what was downloaded,
@@ -238,9 +258,26 @@ impl Library {
         &self,
         free_bytes: u64,
         metered: bool,
+        holding: &[i64],
     ) -> Result<PlanReport, LibraryError> {
         let inputs = self.plan_inputs(free_bytes, metered)?;
         let decided = plan::plan(&inputs);
+        // Room for what's about to download: played downloads go first (04).
+        let room: u64 = decided
+            .download
+            .iter()
+            .filter_map(|&(id, _)| {
+                inputs
+                    .podcasts
+                    .iter()
+                    .flat_map(|p| &p.episodes)
+                    .find(|e| e.id == id)
+                    .and_then(|e| e.bytes)
+            })
+            .sum();
+        if room > 0 {
+            self.delete_downloads(plan::cleanup(&inputs, room, holding))?;
+        }
         let mut report = PlanReport {
             skipped: decided.skipped,
             ..PlanReport::default()

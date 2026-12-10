@@ -567,13 +567,17 @@ impl Library {
         self.with_db(|db| {
             db.conn().execute(
                 "UPDATE cache.episode SET download_state = ?2, file_path = ?3, file_etag = ?4,
-                   file_bytes = ?5 WHERE id = ?1",
+                   file_bytes = ?5,
+                   -- A failed download records when (the plan retries it a day later).
+                   downloaded_at = CASE WHEN ?2 = 'failed' THEN ?6 ELSE downloaded_at END
+                 WHERE id = ?1",
                 params![
                     episode,
                     state,
                     path.map(|p| p.to_string_lossy().into_owned()),
                     info.validator,
-                    info.total.and_then(|n| i64::try_from(n).ok())
+                    info.total.and_then(|n| i64::try_from(n).ok()),
+                    now()
                 ],
             )
         })?;
@@ -2035,7 +2039,7 @@ mod tests {
         let id = lib.subscribe(&url).await.unwrap();
         let a = lib.episodes(id).unwrap()[0].id;
         // Subscribed just now: active, so its next unplayed episode downloads.
-        let report = lib.run_download_plan(10 << 30, false).await.unwrap();
+        let report = lib.run_download_plan(10 << 30, false, &[]).await.unwrap();
         assert_eq!(report.downloaded, [(a, crate::plan::Want::Upcoming)]);
         assert_eq!(
             lib.episodes(id).unwrap()[0].download,
@@ -2045,11 +2049,11 @@ mod tests {
         assert_eq!(file, a);
         // Nothing more to do: it's there.
         assert_eq!(
-            lib.run_download_plan(10 << 30, false).await.unwrap(),
+            lib.run_download_plan(10 << 30, false, &[]).await.unwrap(),
             PlanReport::default()
         );
         // Not played yet: kept.
-        assert_eq!(lib.run_cleanup().unwrap(), []);
+        assert_eq!(lib.run_cleanup(&[]).unwrap(), []);
         // Played two days ago: deleted, and no longer downloaded.
         lib.mark_played(a, true).unwrap();
         lib.with_db(|db| {
@@ -2064,12 +2068,12 @@ mod tests {
         let path = std::path::PathBuf::from(path.unwrap());
         assert!(path.exists());
         assert_eq!(
-            lib.run_cleanup().unwrap(),
+            lib.run_cleanup(&[]).unwrap(),
             [(a, crate::plan::Delete::Played)]
         );
         assert!(!path.exists());
         assert_eq!(lib.episodes(id).unwrap()[0].download, DownloadState::None);
-        assert_eq!(lib.run_cleanup().unwrap(), []);
+        assert_eq!(lib.run_cleanup(&[]).unwrap(), []);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
