@@ -150,16 +150,18 @@ pub async fn fetch(
     }
 }
 
-/// Whether the response is a web page (`text/html`, any parameters).
+/// Whether the response is a web page (`text/html` or XHTML, any parameters).
 fn is_html(response: &reqwest::Response) -> bool {
     response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|t| {
-            t.split(';')
-                .next()
-                .is_some_and(|m| m.trim().eq_ignore_ascii_case("text/html"))
+            t.split(';').next().is_some_and(|m| {
+                let m = m.trim();
+                m.eq_ignore_ascii_case("text/html")
+                    || m.eq_ignore_ascii_case("application/xhtml+xml")
+            })
         })
 }
 
@@ -383,6 +385,17 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, DownloadError::NotAudio), "{err}");
         assert!(!part.exists(), "nothing written");
+        // XHTML too.
+        let (url, _s) = serve_seq(vec![response(
+            "200 OK",
+            "Content-Type: application/xhtml+xml\r\n",
+            "<html/>",
+        )])
+        .await;
+        let err = fetch_t(&http(), &url, &part, &PartInfo::default(), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DownloadError::NotAudio), "{err}");
     }
 
     #[tokio::test]

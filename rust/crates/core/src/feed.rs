@@ -98,10 +98,13 @@ fn episode(entry: &Entry, extra: Option<&ItemTags>) -> Option<ParsedEpisode> {
     // The item's RSS `<enclosure>` first (the podcast standard): feed-rs 3.1 replaces a
     // `media:content` URL with a nested `media:player`'s (a web page), so its media objects
     // can point at HTML. They're the fallback (Atom, feeds without an enclosure).
-    let enclosure = extra
-        .and_then(|x| x.enclosure.clone())
-        .filter(|e| rank(e).is_some())
-        .or_else(|| enclosure(entry))?;
+    // Unless feed-rs found something more playable (an audio file beside a video one).
+    let media = enclosure(entry);
+    let rss = extra.and_then(|x| x.enclosure.clone()).filter(|e| {
+        let best = media.as_ref().and_then(rank).unwrap_or(u8::MAX);
+        rank(e).is_some_and(|r| r <= best)
+    });
+    let enclosure = rss.or(media)?;
     let url = enclosure.url.clone();
     let media = || entry.media.iter();
     let extra = extra.cloned().unwrap_or_default();
@@ -473,12 +476,18 @@ mod tests {
             <enclosure url="https://e/b.jpg" type="image/jpeg" />
             <media:content url="https://e/b.mp3" type="audio/mpeg" />
           </item>
+          <item><guid>c</guid><title>C</title>
+            <enclosure url="https://e/c.mp4" type="video/mp4" />
+            <media:content url="https://e/c.mp3" type="audio/mpeg" />
+          </item>
         </channel></rss>"#;
         let f = parse(xml.as_bytes()).unwrap();
         assert_eq!(f.episodes[0].enclosure_url, "https://e/a.mp3?x=1&y=2");
         assert_eq!(f.episodes[0].enclosure_length, Some(70_626_165));
-        // An image enclosure isn't playable: the media content is used instead.
+        // An image enclosure isn't playable, nor better than audio a video one: the media
+        // content is used instead.
         assert_eq!(f.episodes[1].enclosure_url, "https://e/b.mp3");
+        assert_eq!(f.episodes[2].enclosure_url, "https://e/c.mp3");
     }
 
     #[test]
