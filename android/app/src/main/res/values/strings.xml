@@ -66,6 +66,9 @@
     <string name="episode_playing">playing · %1$s</string>
     <string name="episode_paused">paused · %1$s</string>
     <string name="episode_loading">loading…</string>
+    <!-- While a stream's download catches up with where it plays (D55). -->
+    <string name="loading_progress">loading · %1$d%% downloaded</string>
+    <string name="loading_progress_from">loading · %1$d%% downloaded, playing from %2$d%%</string>
     <string name="episode_resume">resume · %1$s</string>
     <string name="episode_finished">finished</string>
     <string name="episode_download">download</string>

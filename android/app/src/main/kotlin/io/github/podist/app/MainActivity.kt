@@ -137,7 +137,7 @@ private fun Root(app: PodistApplication) {
             }
         }
         if (model != null && now != null && controller != null && screen != Screen.NowPlaying) {
-            MiniPlayer(now, controller, style) { model.openNowPlaying() }
+            MiniPlayer(now, controller, style, app.core) { model.openNowPlaying() }
         }
     }
 }

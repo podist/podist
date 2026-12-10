@@ -173,6 +173,22 @@ const ARTWORK_CONCURRENCY: usize = 2;
 /// Artwork that couldn't be fetched or read isn't tried again for this long.
 const ARTWORK_RETRY_AFTER_S: i64 = 24 * 60 * 60;
 
+/// Ends a download's frontier as failed if its writer stops before the end (its task was
+/// aborted), so readers and progress don't wait on a download that isn't running.
+struct StoppedOnDrop<'a> {
+    frontier: &'a Frontier,
+    armed: bool,
+}
+
+impl Drop for StoppedOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.frontier
+                .finish(End::Failed("the download stopped".into()));
+        }
+    }
+}
+
 fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -233,28 +249,13 @@ impl Library {
         priority: bool,
         frontier: &Frontier,
     ) -> Result<PathBuf, LibraryError> {
-        // One writer per `.part` (D23): a second call for the episode waits here, then
-        // sees what the first did.
-        let lock = Arc::clone(
-            self.downloading
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(episode)
-                .or_default(),
-        );
-        let _writer = lock.lock().await;
+        let (_slot, _writer) = self.writer(episode, priority).await;
         let (url, state, path, mut known) = self.download_row(episode)?;
         if let (true, Some(p)) = (state == "complete", path.as_deref())
             && Path::new(p).exists()
         {
             return Ok(PathBuf::from(p));
         }
-        // Never closed, so acquiring only waits.
-        let _slot = if priority {
-            None
-        } else {
-            Some(self.download_slots.acquire().await)
-        };
         tokio::fs::create_dir_all(&self.downloads)
             .await
             .map_err(DownloadError::from)?;
@@ -265,6 +266,11 @@ impl Library {
         self.set_download(episode, "partial", Some(&part), &known)?;
         frontier.begin();
         frontier.set_total(known.total);
+        // The writer's task stopped (aborted) before the end: readers learn it isn't running.
+        let mut stopped = StoppedOnDrop {
+            frontier,
+            armed: true,
+        };
         let finish = |end: End| frontier.finish(end);
         let mut attempt = 0;
         let bytes = loop {
@@ -305,6 +311,8 @@ impl Library {
                 }
             }
         };
+        // From here every path ends the frontier itself.
+        stopped.armed = false;
         let file = self
             .downloads
             .join(format!("{episode}.{}", extension(&url)));
@@ -344,6 +352,34 @@ impl Library {
         }
     }
 
+    /// The right to write `episode`'s download: a slot (not for playback, which skips the
+    /// queue), then the episode's writer lock (D23: one writer per `.part`; a second caller
+    /// waits, then sees what the first did). In that order, so a download queued for a slot
+    /// never holds the lock that playing the episode needs.
+    async fn writer(
+        &self,
+        episode: i64,
+        priority: bool,
+    ) -> (
+        Option<tokio::sync::SemaphorePermit<'_>>,
+        tokio::sync::OwnedMutexGuard<()>,
+    ) {
+        // Never closed, so acquiring only waits.
+        let slot = if priority {
+            None
+        } else {
+            self.download_slots.acquire().await.ok()
+        };
+        let lock = Arc::clone(
+            self.downloading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(episode)
+                .or_default(),
+        );
+        (slot, lock.lock_owned().await)
+    }
+
     /// The download progress of `episode`, shared with readers.
     #[must_use]
     pub fn frontier(&self, episode: i64) -> Arc<Frontier> {
@@ -354,6 +390,22 @@ impl Library {
                 .entry(episode)
                 .or_default(),
         )
+    }
+
+    /// How far a download of `episode` has got: bytes on disk, and the total if known.
+    /// `None` when it isn't known to the library (never started this run), or has ended
+    /// (finished, failed, or its task stopped). A reader waiting for it makes it known,
+    /// at 0 bytes, just before it starts.
+    #[must_use]
+    pub fn download_progress(&self, episode: i64) -> Option<(u64, Option<u64>)> {
+        let frontier = self
+            .frontiers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&episode)
+            .cloned()?;
+        let state = frontier.snapshot();
+        state.end.is_none().then_some((state.written, state.total))
     }
 
     /// Something to decode `episode` from: its file when downloaded, else a reader behind
@@ -1887,6 +1939,63 @@ mod tests {
         assert!(matches!(lib.episodes(99), Err(LibraryError::NotFound)));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn playing_skips_a_download_queued_for_a_slot() {
+        let (url, _s) = serve_with(|base| {
+            vec![
+                ok(&feed_with_audio(base)),
+                response("200 OK", "ETag: \"a1\"\r\n", "AUDIO BYTES"),
+            ]
+        })
+        .await;
+        let lib = Arc::new(library());
+        let id = lib.subscribe(&url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        // Both slots taken: a plain download of the episode queues for one...
+        let slots = lib.download_slots.acquire_many(2).await.unwrap();
+        let queued = {
+            let lib = Arc::clone(&lib);
+            tokio::spawn(async move { lib.download(episode).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // ...and playing it doesn't wait behind that queue.
+        let file = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            lib.download_for_playback(episode),
+        )
+        .await
+        .expect("playback waited for the queued download")
+        .unwrap();
+        drop(slots);
+        // The queued one then finds it done.
+        assert_eq!(queued.await.unwrap().unwrap(), file);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_download_isnt_running() {
+        // A server that accepts the file request and never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (feed_url, _s) = serve_seq(vec![ok(&feed_with_audio(&base))]).await;
+        let hold = tokio::spawn(async move {
+            let (_sock, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let lib = Arc::new(library());
+        let id = lib.subscribe(&feed_url).await.unwrap();
+        let episode = lib.episodes(id).unwrap()[0].id;
+        let task = {
+            let lib = Arc::clone(&lib);
+            tokio::spawn(async move { lib.download_for_playback(episode).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(lib.download_progress(episode), Some((0, None)), "running");
+        task.abort();
+        let _ = task.await;
+        assert_eq!(lib.download_progress(episode), None, "stopped");
+        hold.abort();
+    }
+
     #[tokio::test]
     async fn download_an_episode() {
         let (url, server) = serve_with(|base| {
@@ -1899,7 +2008,12 @@ mod tests {
         let lib = library();
         let id = lib.subscribe(&url).await.unwrap();
         let episode = lib.episodes(id).unwrap()[0].id;
+        assert_eq!(lib.download_progress(episode), None, "nothing running");
+        // A reader waiting on it makes the download known before it starts.
+        let _ = lib.frontier(episode);
+        assert_eq!(lib.download_progress(episode), Some((0, None)));
         let file = lib.download(episode).await.unwrap();
+        assert_eq!(lib.download_progress(episode), None, "finished");
         assert_eq!(std::fs::read(&file).unwrap(), b"AUDIO BYTES");
         assert_eq!(file.extension().unwrap(), "mp3");
         assert!(!file.with_extension("part").exists());

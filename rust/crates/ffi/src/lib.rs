@@ -204,6 +204,15 @@ impl From<ArtworkSize> for podist_core::artwork::Size {
     }
 }
 
+/// How far an episode's download has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct DownloadProgress {
+    /// Bytes on disk.
+    pub bytes: u64,
+    /// The file's length, if the server said.
+    pub total: Option<u64>,
+}
+
 /// What to show for an episode as now playing.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EpisodeTitles {
@@ -611,6 +620,15 @@ impl App {
             Ok(stored.map(|s| s.path(size.into()).to_string_lossy().into_owned()))
         })
         .await
+    }
+
+    /// How far `episode`'s download has got while one runs (e.g. to show while a stream
+    /// catches up with where playback resumes; D55). Cheap: no database or network.
+    #[must_use]
+    pub fn download_progress(&self, episode: i64) -> Option<DownloadProgress> {
+        self.library
+            .download_progress(episode)
+            .map(|(bytes, total)| DownloadProgress { bytes, total })
     }
 
     /// Unsubscribes: the podcast, its listening state, cached episodes and downloads go.
@@ -1471,6 +1489,8 @@ mod tests {
             app.episodes(id).await.unwrap()[0].download,
             DownloadState::Complete
         );
+        assert_eq!(app.download_progress(episode), None, "finished");
+        assert_eq!(app.download_progress(999), None);
         let err = app.download_now(999).await.unwrap_err();
         assert!(matches!(err, AppError::Internal(_)), "{err:?}");
         let err = AppError::from(LibraryError::Download(

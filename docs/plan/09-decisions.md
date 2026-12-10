@@ -33,12 +33,13 @@
   Releases tagged `vX.Y.Z` for F-Droid builds.
 - **D22 Skip tap counting lives in core**, not audio-engine. The engine only receives seeks.
 - **D23 The downloader is the only writer of a `.part` file**, filling it in order from byte 0.
-  Streaming reads behind it; seeks past it use a separate range request kept out of the file.
+  Streaming reads behind it; a seek past it waits for it (D55; a separate range request
+  was planned and set aside).
 - **D24 Silence analysis runs right after a download completes**, low priority, no charging requirement.
 - **D25 Two databases:** `userdata.db` (subscriptions, settings, listening state; backed up) and
   `cache.db` (feed metadata, downloads, silences, artwork; rebuildable, never backed up).
 - **D26 Silence analysis reads the download file only**, incrementally behind the frontier.
-  No analysis tap on the decode thread; `RangeSource` audio is never analysed.
+  No analysis tap on the decode thread.
 - **D27 Metered pacing:** playback-started downloads on metered networks stay 5 min ahead
   of playback instead of fetching the whole file.
 - **D28 Package names `podist-core`, `podist-ffi`, `podist-cli`** (directories unchanged).
@@ -100,9 +101,8 @@
 - **D46 Playing an episode streams it through its own download.** Media3 media id
   `episode:<id>`; Rust opens the file or a `PartFileSource` (02). Its download starts at once,
   outside the two-download limit. While it opens, the item before goes quiet and controls
-  (play/pause/seek/skip) apply to the new one. Interim until `RangeSource`: reads past the
-  download frontier wait, so M4A with its index at the end and Ogg start once fully
-  downloaded; MP3 starts at once. Debug-player files use item ids from 2^40 up.
+  (play/pause/seek/skip) apply to the new one. Reads past the download frontier wait (D55),
+  so M4A with its index at the end and Ogg start once fully downloaded; MP3 starts at once. Debug-player files use item ids from 2^40 up.
 - **D47 Keyless search ships before the rest of M4**, at the user's request, so device
   testing can find podcasts by name. Its own screen from the library; results without a feed
   URL are left out. The keyed Podcast Index API follows once a read-only key is registered.
@@ -176,6 +176,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-10 — D55 — a streamed episode resumed or seeked past its download waits for the download (exact position), showing how far it has got; no `RangeSource` for now — chosen by the user over a range request: ad-inserting hosts (Serial, NPR, iHeart) serve a different file per request, so a validated range request never applies to them, and an unvalidated one would resume off by the difference in ad lengths. Measured: resuming at 12:38 waited ~6 s on the emulator, 2.4 s on a fast connection; a start from 0:00 takes 1–1.3 s.
 - 2026-12-10 — D54 — a tap on the media notification or system media controls opens now playing (when something is loaded; not again from Recents) — asked by the user after device testing; the library opened before.
 - 2026-12-10 — D53 — retry a read failure: reopen where heard after 2, 5, 15 s, then stop with the error — asked by the user ("attempt to resume when the episode fails, but stopping is better than playing another episode"); the timings were proposed and not changed. Only read errors: damaged audio would fail again.
 - 2026-12-10 — D52 — engine interface as resources with revisions; clear ownership (engine: the audio path; player: library meaning; Kotlin: Media3) — asked by the user after three review rounds of races: the player kept a second copy of the engine's queue and guessed what each command did, and entries were keyed by episode id, so two instances of one episode were indistinguishable. A queued next episode is now dropped up to the boundary (stop-after), replacing the 15 s window in which it stayed (user: auto-play off must never play it).
