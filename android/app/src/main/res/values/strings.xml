@@ -56,6 +56,7 @@
     <string name="episode_playing">playing · %1$s</string>
     <string name="episode_paused">paused · %1$s</string>
     <string name="episode_loading">loading…</string>
+    <string name="episode_resume">resume · %1$s</string>
     <string name="episode_finished">finished</string>
     <string name="episode_download">download</string>
     <string name="episode_download_resume">resume download</string>

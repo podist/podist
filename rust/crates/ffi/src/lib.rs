@@ -22,7 +22,7 @@ mod android_init;
 mod player;
 
 pub use player::{AppEvents, PlaybackState, PlayerState, SkipDirection};
-use player::{Opened, Player, SinkFactory};
+use player::{Opened, Player, Report, SinkFactory};
 
 uniffi::setup_scaffolding!();
 
@@ -70,6 +70,8 @@ pub struct EpisodeSummary {
     pub published_at: Option<i64>,
     pub duration_ms: Option<i64>,
     pub download: DownloadState,
+    /// Where listening stopped; 0 if never started.
+    pub position_ms: u64,
 }
 
 /// Whether an episode's file is here (04).
@@ -138,6 +140,15 @@ pub struct PodcastSettings {
     pub effective_order: EpisodeOrder,
     /// The last speed used for this podcast (D39).
     pub speed: f32,
+}
+
+/// The episode played last (05: playback resumption).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LastPlayed {
+    pub episode: i64,
+    pub title: String,
+    pub podcast_title: String,
+    pub position_ms: u64,
 }
 
 /// What refreshing every podcast did.
@@ -216,6 +227,28 @@ impl std::fmt::Debug for App {
     }
 }
 
+/// Saves one of the player's reports (on the saver thread).
+fn save(library: &Library, report: Report) {
+    let episode = |item: u64| i64::try_from(item).ok();
+    match report {
+        Report::Speed { item, speed } => {
+            if let Some(podcast) = episode(item).and_then(|e| library.podcast_of(e).ok()) {
+                let _ = library.set_podcast_speed(podcast, speed);
+            }
+        }
+        Report::Position { item, ms } => {
+            if let Some(e) = episode(item) {
+                let _ = library.save_position(e, ms);
+            }
+        }
+        Report::Played { item } => {
+            if let Some(e) = episode(item) {
+                let _ = library.set_last_played(e);
+            }
+        }
+    }
+}
+
 /// The platform's audio output: AAudio on Android. Elsewhere this crate only runs in tests
 /// and the bindings build, so it plays to a silent real-time sink (D37; the CLI is the
 /// desktop player).
@@ -256,10 +289,12 @@ impl App {
         self.player.load_file(path, item_id, start_ms)
     }
 
-    /// Loads a library episode at `start_ms` (like `load_file`): its file if downloaded,
-    /// else streamed from its `.part` while its download runs (02, D23). Opening may wait
-    /// for the first bytes, off every caller's thread; errors arrive as `playback_error`.
-    pub fn load_episode(&self, episode: i64, start_ms: u64) -> u64 {
+    /// Loads a library episode (like `load_file`): its file if downloaded, else streamed
+    /// from its `.part` while its download runs (02, D23). It starts at `start_ms`, or where
+    /// listening stopped when `None` (resume). Opening may wait for the first bytes, off
+    /// every caller's thread; errors arrive as `playback_error`. Its speed and position are
+    /// saved as it plays (D39, 02).
+    pub fn load_episode(&self, episode: i64, start_ms: Option<u64>) -> u64 {
         let library = Arc::clone(&self.library);
         let handle = self.handle.clone();
         let cancel = Cancel::default();
@@ -271,6 +306,9 @@ impl App {
             cancel,
             true,
             Box::new(move || {
+                let resume = start_ms
+                    .is_none()
+                    .then(|| library.position(episode).unwrap_or(0));
                 // Starts the download, or joins the one running (one writer per episode).
                 let downloader = Arc::clone(&library);
                 handle.spawn(async move { downloader.download_for_playback(episode).await });
@@ -286,6 +324,7 @@ impl App {
                 Ok(Opened {
                     decoder: Box::new(decoder),
                     speed: Some(speed),
+                    start_ms: resume,
                 })
             }),
         )
@@ -379,7 +418,7 @@ impl App {
         // The episode loaded or opening, not the one heard: right after a load nothing is.
         let current = self
             .player
-            .speed_owner()
+            .library_item()
             .and_then(|i| i64::try_from(i).ok());
         let playing_it = self
             .blocking(move || {
@@ -391,6 +430,23 @@ impl App {
             self.player.set_speed(speed);
         }
         Ok(())
+    }
+
+    /// The episode played last and where, for playback resumption (05); `None` if none.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn last_played(&self) -> Result<Option<LastPlayed>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library.last_played()?.map(|l| LastPlayed {
+                episode: l.episode,
+                title: l.title,
+                podcast_title: l.podcast_title,
+                position_ms: l.position_ms,
+            }))
+        })
+        .await
     }
 
     /// Podcasts matching `query` by name (03: Podcast Index, keyless for now; cached 24 h).
@@ -470,6 +526,7 @@ impl App {
                     published_at: e.published_at,
                     duration_ms: e.duration_ms,
                     download: e.download.into(),
+                    position_ms: e.position_ms,
                 })
                 .collect())
         })
@@ -521,27 +578,23 @@ impl App {
                 .as_deref()
                 .unwrap_or(podist_core::search::KEYLESS_URL),
         ));
-        // Speed changes are saved in the order they happen, off the player's thread (D39).
-        let (speeds, changes) = std::sync::mpsc::channel::<(u64, f32)>();
+        // The player's reports (speed, position) are saved in the order they happen, off
+        // its thread.
+        let (reports, received) = std::sync::mpsc::channel::<Report>();
         let store = Arc::clone(&library);
         std::thread::Builder::new()
-            .name("podist-speed".into())
+            .name("podist-save".into())
             .spawn(move || {
-                for (item, speed) in changes {
-                    let podcast = i64::try_from(item)
-                        .ok()
-                        .and_then(|e| store.podcast_of(e).ok());
-                    if let Some(podcast) = podcast {
-                        let _ = store.set_podcast_speed(podcast, speed);
-                    }
+                for report in received {
+                    save(&store, report);
                 }
             })
             .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
         let player = Player::start(
             make_sink,
             events,
-            Box::new(move |item, speed| {
-                let _ = speeds.send((item, speed));
+            Box::new(move |report| {
+                let _ = reports.send(report);
             }),
         )
         .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
@@ -1010,6 +1063,7 @@ mod tests {
                 published_at: Some(1_704_189_600),
                 duration_ms: None,
                 download: DownloadState::None,
+                position_ms: 0,
             }]
         );
         let report = app.refresh_all().await.unwrap();
@@ -1143,7 +1197,7 @@ mod tests {
         let app = app_with(Arc::clone(&events));
         let id = app.subscribe(format!("{base}/feed")).await.unwrap();
         let episode = app.episodes(id).await.unwrap()[0].id;
-        app.load_episode(episode, 0);
+        app.load_episode(episode, Some(0));
         app.play();
         let item = u64::try_from(episode).unwrap();
         wait_until("streaming", || {
@@ -1170,7 +1224,7 @@ mod tests {
         let app = app_with(Arc::clone(&events));
         let id = app.subscribe(format!("{base}/feed")).await.unwrap();
         let episode = app.episodes(id).await.unwrap()[0].id;
-        app.load_episode(episode, 0);
+        app.load_episode(episode, Some(0));
         app.play();
         std::thread::sleep(Duration::from_millis(300)); // opening waits on the stalled body
         app.load_file(fixture("tone_48k_mono.wav"), 77, 0);
@@ -1199,7 +1253,7 @@ mod tests {
         let wav = fixture("tone_48k_mono.wav");
         app.player.load_with(
             2,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(move || {
@@ -1265,6 +1319,7 @@ mod tests {
             open().map(|decoder| Opened {
                 decoder,
                 speed: None,
+                start_ms: None,
             })
         })
     }
@@ -1275,7 +1330,7 @@ mod tests {
         let app = app_with(Arc::clone(&events));
         app.player.load_with(
             5,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(|| Err("no such file".into())),
@@ -1293,7 +1348,7 @@ mod tests {
         let ok = (audio.len() / 2) as u64;
         app.player.load_with(
             6,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(move || {
@@ -1324,7 +1379,7 @@ mod tests {
         let wav = fixture("tone_48k_mono.wav");
         app.player.load_with(
             3,
-            0,
+            Some(0),
             Cancel::default(),
             true,
             Box::new(move || {
@@ -1335,6 +1390,7 @@ mod tests {
                         SymphoniaDecoder::open(Box::new(file)).map_err(|e| e.to_string())?,
                     ),
                     speed: Some(1.5), // the podcast's, read before the user's change
+                    start_ms: None,
                 })
             }),
         );
@@ -1353,7 +1409,7 @@ mod tests {
         let (_hold, wait) = std::sync::mpsc::channel::<()>();
         app.player.load_with(
             8,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(move || {
@@ -1365,7 +1421,7 @@ mod tests {
         let wav = fixture("tone_48k_mono.wav");
         app.player.load_with(
             9,
-            0,
+            Some(0),
             Cancel::default(),
             false,
             open_with(move || {
@@ -1441,7 +1497,7 @@ mod tests {
         // The podcast's speed is where its episodes start (D39).
         app.set_podcast_speed(id, 1.5).await.unwrap();
         let episode = app.episodes(id).await.unwrap()[0].id;
-        app.load_episode(episode, 0);
+        app.load_episode(episode, Some(0));
         app.play();
         wait_until("playing at the podcast's speed", || {
             let s = app.player_state();
@@ -1479,6 +1535,91 @@ mod tests {
             Err(AppError::Internal(_))
         ));
         assert!(app.podcast_settings(id).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn positions_are_saved_and_resumed() {
+        let audio = std::fs::read(fixture("tone_44k_stereo.flac")).unwrap();
+        let base = serve_raw(move |base| {
+            let mut file = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                audio.len()
+            )
+            .into_bytes();
+            file.extend_from_slice(&audio);
+            vec![Some(feed_bytes(base)), Some(file)]
+        })
+        .await;
+        let app = app();
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        let item = u64::try_from(episode).unwrap();
+        assert_eq!(app.last_played().await.unwrap(), None);
+        app.load_episode(episode, Some(0));
+        app.play();
+        wait_until("playing past 300 ms", || {
+            let s = app.player_state();
+            s.item_id == Some(item) && s.position_ms.is_some_and(|ms| ms > 300)
+        });
+        app.pause();
+        let saved = poll(
+            || async { app.episodes(id).await.unwrap()[0].position_ms },
+            |&ms| ms > 300,
+        )
+        .await;
+        assert_eq!(
+            app.last_played()
+                .await
+                .unwrap()
+                .map(|l| (l.episode, l.title)),
+            Some((episode, String::new()))
+        );
+        // Something else, then the episode again without a start: it resumes.
+        app.load_file(fixture("tone_48k_mono.wav"), 1 << 40, 0);
+        app.play();
+        wait_until("the file plays", || {
+            app.player_state().item_id == Some(1 << 40)
+        });
+        app.pause();
+        // Heard now: the file. Without a start the episode resumes, not from 0.
+        app.load_episode(episode, None);
+        app.play();
+        wait_until("resumed where it stopped", || {
+            let s = app.player_state();
+            s.item_id == Some(item) && s.position_ms.is_some_and(|ms| ms + 50 >= saved)
+        });
+        // Played to the end: next time it starts over.
+        poll(
+            || async { app.episodes(id).await.unwrap()[0].position_ms },
+            |&ms| ms == 0,
+        )
+        .await;
+        // A pause and another load after the end don't save the end over that 0.
+        app.pause();
+        let n = app.load_file(fixture("tone_48k_mono.wav"), 1 << 40, 0);
+        wait_until("both handled", || app.player_state().last_command >= n);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(app.episodes(id).await.unwrap()[0].position_ms, 0);
+        assert_eq!(
+            app.last_played().await.unwrap().map(|l| l.episode),
+            Some(episode),
+            "recorded once it opened"
+        );
+    }
+
+    /// Polls `read` until `done` holds (5 s at most) and returns the value.
+    async fn poll<T, F: std::future::Future<Output = T>>(
+        read: impl Fn() -> F,
+        done: impl Fn(&T) -> bool,
+    ) -> T {
+        for _ in 0..500 {
+            let v = read().await;
+            if done(&v) {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never");
     }
 
     #[tokio::test]

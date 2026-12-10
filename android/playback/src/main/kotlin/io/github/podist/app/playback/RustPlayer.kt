@@ -87,6 +87,9 @@ class RustPlayer(
     /** Where the item starts, before Rust reports a position for it. */
     private var startMs = 0L
 
+    /** [startMs] was asked for (a seek, an explicit start); otherwise an episode resumes. */
+    private var startExplicit = false
+
     /** Media3's prepared flag: false when idle (new, stopped, failed). */
     private var prepared = false
 
@@ -267,6 +270,11 @@ class RustPlayer(
         item = next
         itemId = itemIdOf(next.mediaId) ?: 0uL
         startMs = if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs
+        startExplicit = startPositionMs != C.TIME_UNSET
+        if (!startExplicit) {
+            // Shown until Rust reports the item: where it will resume, if the caller knows.
+            startMs = next.mediaMetadata.extras?.getLong(EXTRA_POSITION) ?: 0L
+        }
         if (!prepared) return done()
         val loading = load()
         // Loading keeps Rust's transport as it was: make it match, with focus.
@@ -279,7 +287,8 @@ class RustPlayer(
         // A library episode: Rust plays its file or streams it while it downloads (D23).
         episodeOf(mediaId)?.let { episode ->
             loaded = true
-            return handled(core.loadEpisode(episode, startMs.toULong()))
+            // No start asked for: Rust resumes where listening stopped (02).
+            return handled(core.loadEpisode(episode, startMs.toULong().takeIf { startExplicit }))
         }
         val path = item?.localConfiguration?.uri?.path
         if (path == null || itemIdOf(mediaId) == null) {
@@ -333,6 +342,7 @@ class RustPlayer(
         val ms = if (positionMs == C.TIME_UNSET) 0L else positionMs
         if (!loaded) {
             startMs = ms
+            startExplicit = true
             return done()
         }
         core.seekTo(ms.toULong())

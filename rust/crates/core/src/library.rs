@@ -90,6 +90,17 @@ pub struct EpisodeSummary {
     pub duration_ms: Option<i64>,
     pub enclosure_url: String,
     pub download: DownloadState,
+    /// Where listening stopped; 0 if never started.
+    pub position_ms: u64,
+}
+
+/// The episode played last, for playback resumption (05).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastPlayed {
+    pub episode: i64,
+    pub title: String,
+    pub podcast_title: String,
+    pub position_ms: u64,
 }
 
 /// `cache.episode.download_state`.
@@ -703,6 +714,94 @@ impl Library {
         Ok(())
     }
 
+    /// Saves where listening of `episode` stopped (02: while playing, and on pause, seek,
+    /// switch and shutdown). Listening state is keyed by `(subscription, guid)`, so it
+    /// survives a cache rebuild (03). An episode no longer in the library is skipped.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn save_position(&self, episode: i64, position_ms: u64) -> Result<(), LibraryError> {
+        let at = now();
+        self.with_db(|db| {
+            db.conn().execute(
+                "INSERT INTO episode_state (subscription_id, guid, position_ms, last_listened_at,
+                                            state_updated_at)
+                 SELECT subscription_id, guid, ?2, ?3, ?3 FROM cache.episode WHERE id = ?1
+                 ON CONFLICT (subscription_id, guid) DO UPDATE SET
+                   position_ms = excluded.position_ms,
+                   last_listened_at = excluded.last_listened_at,
+                   state_updated_at = excluded.state_updated_at",
+                params![episode, i64::try_from(position_ms).unwrap_or(i64::MAX), at],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Where listening of `episode` stopped; 0 if never started or unknown.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn position(&self, episode: i64) -> Result<u64, LibraryError> {
+        let ms: Option<i64> = self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT s.position_ms FROM cache.episode e
+                     JOIN episode_state s ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                     WHERE e.id = ?1",
+                    [episode],
+                    |r| r.get(0),
+                )
+                .optional()
+        })?;
+        Ok(ms.and_then(|m| u64::try_from(m).ok()).unwrap_or(0))
+    }
+
+    /// Remembers `episode` as the one played last (stored by subscription and guid).
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn set_last_played(&self, episode: i64) -> Result<(), LibraryError> {
+        self.with_db(|db| {
+            db.conn().execute(
+                "INSERT INTO setting (key, value)
+                 SELECT 'last_played', subscription_id || ':' || guid FROM cache.episode
+                 WHERE id = ?1
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [episode],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The episode played last, if it's still in the library.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn last_played(&self) -> Result<Option<LastPlayed>, LibraryError> {
+        Ok(self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT e.id, e.title, coalesce(f.title, ''), coalesce(s.position_ms, 0)
+                     FROM setting t
+                     JOIN cache.episode e ON t.value = e.subscription_id || ':' || e.guid
+                     LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
+                     LEFT JOIN episode_state s
+                       ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                     WHERE t.key = 'last_played'",
+                    [],
+                    |r| {
+                        Ok(LastPlayed {
+                            episode: r.get(0)?,
+                            title: r.get(1)?,
+                            podcast_title: r.get(2)?,
+                            position_ms: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
+                        })
+                    },
+                )
+                .optional()
+        })?)
+    }
+
     /// The podcast an episode belongs to.
     ///
     /// # Errors
@@ -807,9 +906,11 @@ impl Library {
         let rows: Vec<(EpisodeSummary, EpisodeInfo)> = self.with_db(|db| {
             let conn = db.conn();
             let mut stmt = conn.prepare(
-                "SELECT id, guid, title, published_at, duration_ms, enclosure_url, season, number,
-                        download_state
-                 FROM cache.episode WHERE subscription_id = ?1",
+                "SELECT e.id, e.guid, e.title, e.published_at, e.duration_ms, e.enclosure_url,
+                        e.season, e.number, e.download_state, coalesce(s.position_ms, 0)
+                 FROM cache.episode e
+                 LEFT JOIN episode_state s ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                 WHERE e.subscription_id = ?1",
             )?;
             let rows = stmt.query_map([id], |r| {
                 let summary = EpisodeSummary {
@@ -820,6 +921,7 @@ impl Library {
                     duration_ms: r.get(4)?,
                     enclosure_url: r.get(5)?,
                     download: DownloadState::from_stored(&r.get::<_, String>(8)?),
+                    position_ms: u64::try_from(r.get::<_, i64>(9)?).unwrap_or(0),
                 };
                 let info = EpisodeInfo {
                     id: summary.id,
@@ -1682,6 +1784,50 @@ mod tests {
         lib.frontier(episode).finish(End::Complete);
         let _source = lib.source(episode, Cancel::default()).unwrap();
         assert_eq!(lib.frontier(episode).snapshot().end, None);
+    }
+
+    #[tokio::test]
+    async fn positions_and_the_last_played_episode() {
+        let (url, _s) = serve_seq(vec![
+            ok(&feed_xml(&[("a", "A"), ("b", "B")], "")),
+            ok(&feed_xml(&[("a", "A"), ("b", "B")], "")),
+        ])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let episodes = lib.episodes(id).unwrap();
+        let by_guid = |g: &str| episodes.iter().find(|e| e.guid == g).unwrap().id;
+        let (a, b) = (by_guid("a"), by_guid("b"));
+        assert_eq!(lib.position(a).unwrap(), 0);
+        assert_eq!(lib.last_played().unwrap(), None);
+        lib.save_position(a, 61_000).unwrap();
+        lib.save_position(a, 62_000).unwrap();
+        lib.set_last_played(a).unwrap();
+        lib.set_last_played(b).unwrap();
+        lib.set_last_played(a).unwrap();
+        assert_eq!(lib.position(a).unwrap(), 62_000);
+        let shown: Vec<(String, u64)> = lib
+            .episodes(id)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.guid, e.position_ms))
+            .collect();
+        assert!(shown.contains(&("a".into(), 62_000)) && shown.contains(&("b".into(), 0)));
+        assert_eq!(
+            lib.last_played().unwrap(),
+            Some(LastPlayed {
+                episode: a,
+                title: "A".into(),
+                podcast_title: "Show".into(),
+                position_ms: 62_000
+            })
+        );
+        // Survives a refresh (L2) and ignores episodes that aren't there.
+        lib.refresh(id).await.unwrap();
+        assert_eq!(lib.position(a).unwrap(), 62_000);
+        lib.save_position(999, 5).unwrap();
+        lib.set_last_played(999).unwrap();
+        assert_eq!(lib.last_played().unwrap().map(|l| l.episode), Some(a));
     }
 
     #[tokio::test]
