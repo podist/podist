@@ -36,7 +36,7 @@ Covers R11, R12, L1, L4.
 | Periodic refresh (every 6 h, network connected) | WorkManager periodic | `refresh_all()` then `run_download_plan()` |
 | Automatic downloads | WorkManager one-time; constraints: unmetered (setting), battery not low, storage not low | `run_download_plan()` |
 | User taps download | UIDT job on API 34+; expedited work below 34 | `download_now()` |
-| Episode finished / app opened | Direct call | `run_cleanup()` |
+| Episode finished / app opened | Rust runs it (the saver; `App` start) | `run_cleanup()` |
 
 Long batches use a WorkManager foreground worker (`dataSync`). Android 15 added time limits
 to `dataSync` services, so keep each batch bounded and resumable.
@@ -55,6 +55,19 @@ to `dataSync` services, so keep each batch bounded and resumable.
 - Metered network: only priority 1, and only if the user allows mobile data.
 
 v2 ideas (not in v1): day-of-week listening patterns, completion ratio per podcast.
+
+Built in `core::plan` (pure) and `Library::{run_download_plan, run_cleanup}` (D56).
+"Listened to" reads `episode_state.last_listened_at` (the same fact as a `listen_session`,
+which nothing writes yet). "Current" is the episode played last, protected while unplayed
+(a finished one isn't); the player's open episode is always protected. Played downloads
+don't count against the budget: the plan deletes them first to make room. A stale download
+is untouched since the later of its last listen and its download. A failed download is
+retried automatically a day later (`downloaded_at` holds when it failed). An unknown size
+counts as 0. Newest-first episodes without a publish date aren't "fresh". Deletion removes
+the file first and clears the row only once it's gone; a download being written is left
+alone. Cleanup runs when the app starts and when an episode plays to its end (from Rust);
+the download plan runs from WorkManager (next task). Settings: cap (default 2 GB) and
+mobile data (off), in `setting`.
 
 ## Cleanup policy v1 (pure function)
 Delete a downloaded file when any of:

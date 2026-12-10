@@ -124,7 +124,9 @@ Accept: search works with the key removed; now-playing artwork is the original r
       library pivot `downloads`; an interim link on the library, D49) listing what's
       waiting, downloading and downloaded, with progress (user, 2026-12-10; emulator)
 - [ ] Metered pacing for playback-started downloads (D27)
-- [ ] Plan + cleanup pure functions with tests; reports in settings
+- [ ] Plan + cleanup pure functions with tests; reports in settings (functions, library and
+      FFI calls done, cleanup runs on start and on an episode's end; reports in settings
+      come with the settings screen)
 - [ ] WorkManager refresh/download workers; UIDT for user downloads
 Accept: DAI test server (08) never produces a spliced file, including when seeking past the
 download frontier mid-stream; plan tests pass.
