@@ -85,7 +85,8 @@ tasks below.
       with M5, snap and smart single tap with smart skip)
 - [x] Interim player view (D49, ahead of M7 for device testing): mini player under every
       screen, now playing with seek bar, back/forward, play/pause and speed
-- [ ] Browse tree backed by `browse_children`
+- [x] Browse tree backed by `browse_children`: root → in progress, new, podcasts → podcast →
+      episodes (Rust- and JVM-tested; Android Auto in the DHU is M10, 08 D)
 - [x] Position persisted; resume after `am kill`; playback resumption after reboot (emulator:
       position kept across a kill, tapping resumes, a media key with the app gone resumes the
       last episode; reboot is checked on a device, 08 B)
@@ -152,7 +153,8 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
 Accept: release APK passes the full 08 checklist.
 
 ## M10 — Android Auto (after first release)
-- [ ] `automotive_app_desc.xml`, browse tree polish, artwork sizes for car screens
+- [ ] `automotive_app_desc.xml`, browse tree polish (notify on subscribe/refresh), artwork
+      sizes for car screens
 - [ ] Voice search (`onSearch`) backed by library search
 - [ ] Settings › android auto help + "open android auto settings" button
 - [ ] Same steps in the F-Droid full description

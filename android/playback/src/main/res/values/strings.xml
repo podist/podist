@@ -7,4 +7,8 @@
     <string name="notification_speed">Playback speed</string>
     <!-- Player error shown by system media controls and Android Auto. -->
     <string name="playback_error">Can\'t play this episode</string>
+    <!-- Browse tree folders (Android Auto, 05). -->
+    <string name="browse_in_progress">In progress</string>
+    <string name="browse_new">New</string>
+    <string name="browse_podcasts">Podcasts</string>
 </resources>

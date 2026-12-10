@@ -23,23 +23,24 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.nextSpeedPreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
-
-private const val ROOT_ID = "root"
 
 /** The notification's speed button (05, D44). */
 private val SPEED = SessionCommand("io.github.podist.app.SPEED", Bundle.EMPTY)
 
 /**
  * Background playback (05): a Media3 library service around [RustPlayer]. Media3 runs the
- * notification and the foreground state from the player's state. A library service from
- * the start, so Android Auto can connect; the browse tree comes in M3.
+ * notification and the foreground state from the player's state. A library service, so
+ * Android Auto and other browsers can browse the library ([BrowseTree], 05).
  */
 class PlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
@@ -61,6 +62,17 @@ class PlaybackService : MediaLibraryService() {
                 .Builder(this, player, Callback(this))
                 .setMediaButtonPreferences(buttons())
                 .build()
+        // Browsers (Android Auto) reload "in progress" and "new" when listening stops or the
+        // episode changes: where positions and played marks change.
+        scope.launch {
+            podist.events.playerState
+                .map { it?.let { s -> s.itemId to (s.state == PlaybackState.PLAYING) } }
+                .distinctUntilChanged()
+                .collect {
+                    session?.notifyChildrenChanged(IN_PROGRESS_ID, Int.MAX_VALUE, null)
+                    session?.notifyChildrenChanged(NEW_ID, Int.MAX_VALUE, null)
+                }
+        }
     }
 
     /**
@@ -185,18 +197,8 @@ class PlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> {
-            val root =
-                MediaItem
-                    .Builder()
-                    .setMediaId(ROOT_ID)
-                    .setMediaMetadata(
-                        MediaMetadata
-                            .Builder()
-                            .setIsBrowsable(true)
-                            .setIsPlayable(false)
-                            .build(),
-                    ).build()
-            return Futures.immediateFuture(LibraryResult.ofItem(root, params))
+            val tree = tree() ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED))
+            return Futures.immediateFuture(LibraryResult.ofItem(tree.root(), params))
         }
 
         override fun onGetChildren(
@@ -207,7 +209,54 @@ class PlaybackService : MediaLibraryService() {
             pageSize: Int,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
-            Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
+            answer { tree ->
+                val all = tree.children(parentId) ?: return@answer LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                // Long: a browser's page × size can overflow an Int.
+                val from = page.toLong() * pageSize
+                val shown =
+                    when {
+                        pageSize <= 0 -> all
+                        from >= all.size -> emptyList()
+                        else -> all.subList(from.toInt(), minOf(all.size.toLong(), from + pageSize).toInt())
+                    }
+                LibraryResult.ofItemList(shown, params)
+            }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            answer { tree ->
+                val item = tree.item(mediaId) ?: return@answer LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                LibraryResult.ofItem(item, null)
+            }
+
+        private fun tree(): BrowseTree? {
+            val podist = service.application as PodistCore
+            return if (podist.ready) BrowseTree(podist.core.browseSource(), service::getString) else null
+        }
+
+        /** Answers a browse request from the library, off the main thread's way. */
+        private fun <T : Any> answer(block: suspend (BrowseTree) -> LibraryResult<T>): ListenableFuture<LibraryResult<T>> {
+            val tree = tree() ?: return Futures.immediateFuture(LibraryResult.ofError<T>(SessionError.ERROR_NOT_SUPPORTED))
+            val result = SettableFuture.create<LibraryResult<T>>()
+            val job =
+                service.scope.launch {
+                    result.set(
+                        try {
+                            block(tree)
+                        } catch (e: Exception) {
+                            // Rust's errors and UniFFI's: a browser never crashes the app.
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            LibraryResult.ofError<T>(SessionError.ERROR_UNKNOWN)
+                        },
+                    )
+                }
+            // Media3 must get an answer: also if the service goes away first.
+            job.invokeOnCompletion { if (!result.isDone) result.set(LibraryResult.ofError<T>(SessionError.ERROR_UNKNOWN)) }
+            return result
+        }
 
         /**
          * Media3 strips a controller's item URIs. Library episodes are `episode:<id>` and
