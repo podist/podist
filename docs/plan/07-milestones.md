@@ -68,8 +68,8 @@ Network audio first (D45): M5's downloader and `.part` streaming land before the
 tasks below.
 - [x] `userdata.db` + `cache.db` schemas and migrations (03); subscribe by URL; refresh with conditional GET
       (core and `podist-cli import`; checked on 7 real feeds; FFI with the UI below)
-- [ ] Order default from `itunes:type`; user override (core done: `policy::effective_order`,
-      `Library::{episode_order, set_episode_order}`; shown on the podcast screen with the UI)
+- [x] Order default from `itunes:type`; user override (`policy::effective_order`; set on the
+      podcast screen)
 - [x] Next-episode policy + auto-play wired to engine preload: 30 s before the end the next
       episode (podcast order, played marks, auto-play setting) is opened, skip intro applied,
       and queued to follow without a gap; Media3 follows (emulator: Serial 4 → 5)
@@ -79,9 +79,10 @@ tasks below.
       podcast's `default_speed`; episodes start at it (also set on the podcast screen)
 - [x] Skip at start (plain value) and "from start": applied on a fresh start (nothing saved),
       not on resume or an explicit start; now playing offers "from start" for 10 s
-- [ ] Podcast settings; basic UI: library list, podcast screen, play (library list with
-      subscribe/refresh, search, the podcast screen with play, order, speed and unsubscribe
-      done; the other settings come with their features)
+- [x] Podcast settings; basic UI: library list, podcast screen, play (library list with
+      subscribe/refresh, search; the podcast screen with play, mark played, order, auto-play
+      next, speed, skip intro, played tail and unsubscribe. Auto-download and keep N come
+      with M5, snap and smart single tap with smart skip)
 - [x] Interim player view (D49, ahead of M7 for device testing): mini player under every
       screen, now playing with seek bar, back/forward, play/pause and speed
 - [ ] Browse tree backed by `browse_children`
