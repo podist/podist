@@ -116,6 +116,19 @@ pub struct EpisodeSummary {
     pub played: bool,
 }
 
+/// An episode with a download, for the downloads view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downloaded {
+    pub id: i64,
+    pub title: String,
+    pub podcast_title: String,
+    pub download: DownloadState,
+    /// The file's length once known (the server's total).
+    pub bytes: Option<u64>,
+    /// Where listening stopped; 0 if never started.
+    pub position_ms: u64,
+}
+
 /// The episode played last, for playback resumption (05).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastPlayed {
@@ -249,7 +262,7 @@ impl Library {
         priority: bool,
         frontier: &Frontier,
     ) -> Result<PathBuf, LibraryError> {
-        let (_slot, _writer) = self.writer(episode, priority).await;
+        let (_slot, _writer) = self.writer(episode, priority).await?;
         let (url, state, path, mut known) = self.download_row(episode)?;
         if let (true, Some(p)) = (state == "complete", path.as_deref())
             && Path::new(p).exists()
@@ -356,18 +369,33 @@ impl Library {
     /// queue), then the episode's writer lock (D23: one writer per `.part`; a second caller
     /// waits, then sees what the first did). In that order, so a download queued for a slot
     /// never holds the lock that playing the episode needs.
+    ///
+    /// # Errors
+    /// If the database fails (marking it queued).
     async fn writer(
         &self,
         episode: i64,
         priority: bool,
-    ) -> (
-        Option<tokio::sync::SemaphorePermit<'_>>,
-        tokio::sync::OwnedMutexGuard<()>,
-    ) {
-        // Never closed, so acquiring only waits.
+    ) -> Result<
+        (
+            Option<tokio::sync::SemaphorePermit<'_>>,
+            tokio::sync::OwnedMutexGuard<()>,
+        ),
+        LibraryError,
+    > {
         let slot = if priority {
             None
         } else {
+            // Waiting for a slot: listed as queued (only one not started: a partial or
+            // failed download keeps its state, and with it its resume info).
+            self.with_db(|db| {
+                db.conn().execute(
+                    "UPDATE cache.episode SET download_state = 'queued'
+                     WHERE id = ?1 AND download_state = 'none'",
+                    [episode],
+                )
+            })?;
+            // Never closed, so acquiring only waits.
             self.download_slots.acquire().await.ok()
         };
         let lock = Arc::clone(
@@ -377,7 +405,7 @@ impl Library {
                 .entry(episode)
                 .or_default(),
         );
-        (slot, lock.lock_owned().await)
+        Ok((slot, lock.lock_owned().await))
     }
 
     /// The download progress of `episode`, shared with readers.
@@ -390,6 +418,41 @@ impl Library {
                 .entry(episode)
                 .or_default(),
         )
+    }
+
+    /// Every episode with a download: those under way (queued, partial, failed) first, latest
+    /// added first, then the finished ones, newest first.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn downloads(&self) -> Result<Vec<Downloaded>, LibraryError> {
+        self.with_db(|db| {
+            let conn = db.conn();
+            let mut stmt = conn.prepare(
+                "SELECT e.id, e.title, coalesce(nullif(f.title, ''), sub.feed_url),
+                        e.download_state, e.file_bytes, coalesce(s.position_ms, 0)
+                 FROM cache.episode e
+                 JOIN subscription sub ON sub.id = e.subscription_id
+                 LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
+                 LEFT JOIN episode_state s
+                   ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                 WHERE e.download_state != 'none'
+                 ORDER BY e.download_state = 'complete', e.downloaded_at DESC, e.id DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(Downloaded {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    podcast_title: r.get(2)?,
+                    download: DownloadState::from_stored(&r.get::<_, String>(3)?),
+                    bytes: r
+                        .get::<_, Option<i64>>(4)?
+                        .and_then(|n| u64::try_from(n).ok()),
+                    position_ms: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
 
     /// How far a download of `episode` has got: bytes on disk, and the total if known.
@@ -1958,6 +2021,7 @@ mod tests {
             tokio::spawn(async move { lib.download(episode).await })
         };
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(lib.downloads().unwrap()[0].download, DownloadState::Queued);
         // ...and playing it doesn't wait behind that queue.
         let file = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -2014,6 +2078,17 @@ mod tests {
         assert_eq!(lib.download_progress(episode), Some((0, None)));
         let file = lib.download(episode).await.unwrap();
         assert_eq!(lib.download_progress(episode), None, "finished");
+        assert_eq!(
+            lib.downloads().unwrap(),
+            [Downloaded {
+                id: episode,
+                title: "A".into(),
+                podcast_title: "Show".into(),
+                download: DownloadState::Complete,
+                bytes: Some(11),
+                position_ms: 0,
+            }]
+        );
         assert_eq!(std::fs::read(&file).unwrap(), b"AUDIO BYTES");
         assert_eq!(file.extension().unwrap(), "mp3");
         assert!(!file.with_extension("part").exists());
@@ -2494,6 +2569,17 @@ mod tests {
         // Listened to back at 0:00, or finished and marked unplayed: not new.
         lib.save_position(a, 0).unwrap();
         assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
+        // Downloads: under way first, then finished; episodes without one aren't listed.
+        lib.with_db(|db| {
+            db.conn()
+                .execute_batch(&format!(
+                    "UPDATE cache.episode SET download_state = 'complete', downloaded_at = 5 WHERE id = {a};
+                     UPDATE cache.episode SET download_state = 'partial' WHERE id = {b};"
+                ))
+                .unwrap();
+        });
+        let downloads: Vec<i64> = lib.downloads().unwrap().iter().map(|d| d.id).collect();
+        assert_eq!(downloads, [b, a]);
         lib.checkpoint().unwrap();
         assert!(!lib.cache_missing().unwrap());
         lib.with_db(|db| db.conn().execute("DELETE FROM cache.feed", []).unwrap());

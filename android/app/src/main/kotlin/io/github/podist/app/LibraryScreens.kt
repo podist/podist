@@ -141,6 +141,7 @@ fun LibraryScreen(
                 }
         }
         Spacer(Modifier.height(24.dp))
+        Action(stringResource(R.string.library_downloads), link) { model.screen = Screen.Downloads }
         Action(stringResource(R.string.library_debug_player), link.copy(fontSize = 15.sp)) {
             model.screen = Screen.Debug
         }
@@ -348,7 +349,7 @@ private fun PodcastSettingsSection(
 }
 
 @Composable
-private fun failureText(
+internal fun failureText(
     failure: Failure,
     detail: String,
 ): String =
@@ -376,22 +377,7 @@ fun PodcastScreen(
     /** Plays through the playback service, like every other control (05). */
     fun play(e: EpisodeSummary) {
         val c = controller ?: return
-        c.setMediaItem(
-            MediaItem
-                .Builder()
-                .setMediaId(EPISODE_PREFIX + e.id)
-                .setMediaMetadata(
-                    MediaMetadata
-                        .Builder()
-                        .setTitle(e.title)
-                        .setArtist(podcast.title)
-                        // Shown while it opens, until Rust reports where it resumed.
-                        .setExtras(Bundle().apply { putLong(EXTRA_POSITION, e.positionMs.toLong()) })
-                        .build(),
-                ).build(),
-        )
-        c.prepare()
-        c.play()
+        playEpisode(c, e.id, e.title, podcast.title, e.positionMs.toLong())
         model.openNowPlaying()
     }
     var episodes by remember { mutableStateOf<List<EpisodeSummary>?>(null) }
@@ -508,7 +494,21 @@ fun PodcastScreen(
                                 }.padding(start = if (e.played) 16.dp else 0.dp, top = 2.dp, bottom = 2.dp),
                     )
                 }
+                // A download running (started here, or by playing it): how far it has got.
+                val progress =
+                    rememberLoadingProgress(
+                        core,
+                        e.id,
+                        e.id in model.downloading || e.download == DownloadState.PARTIAL,
+                    )
+                // It ended (finished or failed): the row's state is stale until a reload.
+                var wasRunning by remember { mutableStateOf(false) }
+                LaunchedEffect(progress != null) {
+                    if (progress == null && wasRunning) model.downloadEnded()
+                    wasRunning = progress != null
+                }
                 when {
+                    progress != null -> BasicText(downloadingText(progress), style = dim)
                     e.id in model.downloading -> BasicText(stringResource(R.string.episode_downloading), style = dim)
                     e.download == DownloadState.COMPLETE ->
                         BasicText(stringResource(R.string.episode_downloaded), style = dim)
@@ -572,4 +572,29 @@ private fun durationText(ms: Long?): String? {
     } else {
         stringResource(R.string.podcast_hours_minutes, minutes / 60, minutes % 60)
     }
+}
+
+/** Plays a library episode; [positionMs] is shown while it opens, until Rust reports where it resumed. */
+fun playEpisode(
+    controller: MediaController,
+    id: Long,
+    title: String,
+    podcastTitle: String,
+    positionMs: Long?,
+) {
+    val metadata =
+        MediaMetadata
+            .Builder()
+            .setTitle(title)
+            .setArtist(podcastTitle)
+    positionMs?.let { ms -> metadata.setExtras(Bundle().apply { putLong(EXTRA_POSITION, ms) }) }
+    controller.setMediaItem(
+        MediaItem
+            .Builder()
+            .setMediaId(EPISODE_PREFIX + id)
+            .setMediaMetadata(metadata.build())
+            .build(),
+    )
+    controller.prepare()
+    controller.play()
 }

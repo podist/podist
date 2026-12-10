@@ -107,6 +107,8 @@ private fun Root(app: PodistApplication) {
                 if (error == null && model != null && base is Screen.Podcast) {
                     // A lazy list of its own (hundreds of episodes): not in the scrolling column.
                     PodcastScreen(app.core, model, app.events, controller, base.podcast, style)
+                } else if (error == null && model != null && base == Screen.Downloads) {
+                    DownloadsScreen(app.core, model, controller, style)
                 } else {
                     Column(
                         Modifier

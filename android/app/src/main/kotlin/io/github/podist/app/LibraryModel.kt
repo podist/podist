@@ -24,6 +24,8 @@ sealed interface Screen {
 
     data object Search : Screen
 
+    data object Downloads : Screen
+
     data object NowPlaying : Screen
 }
 
@@ -163,6 +165,11 @@ class LibraryModel(
     /** Bumped when a download ends, so the podcast screen reloads its episodes. */
     var downloadsChanged by mutableStateOf(0)
         private set
+
+    /** A download seen running has ended (e.g. one started by playback): reload. */
+    fun downloadEnded() {
+        downloadsChanged++
+    }
 
     /** The last failure of a podcast-screen action and its podcast (shown only there). */
     var podcastFailure by mutableStateOf<Pair<Long, Notice.Failed>?>(null)
