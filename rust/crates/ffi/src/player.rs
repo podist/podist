@@ -192,6 +192,8 @@ enum Command {
     },
     /// `Player` was dropped. (Openers hold senders too, so the queue alone never closes.)
     Shutdown,
+    /// What follows may have changed (a setting, a played mark): check again now.
+    RecheckNext,
     /// What follows `after`, per the next-episode policy (its thread).
     NextIs {
         after: u64,
@@ -317,6 +319,12 @@ impl Player {
 
     pub fn play(&self) -> u64 {
         self.send(Command::Play)
+    }
+
+    /// What follows the playing episode may have changed (its podcast's settings or played
+    /// marks): it's checked again at once, not at the next periodic check.
+    pub fn recheck_next(&self) -> u64 {
+        self.send(Command::RecheckNext)
     }
 
     pub fn pause(&self) -> u64 {
@@ -573,6 +581,7 @@ impl Control {
                 result,
             } => self.next_opened(after, item, result),
             Command::Shutdown => {}
+            Command::RecheckNext => self.next_checked = None,
             // While an item opens, the controls are for it, not for the paused one before.
             Command::Play if self.pending.is_some() => self.with_pending(|p| p.play = true),
             Command::Pause if self.pending.is_some() => self.with_pending(|p| p.play = false),

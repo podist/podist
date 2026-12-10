@@ -590,7 +590,9 @@ impl App {
     ) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.set_episode_order(podcast, order.map(Into::into))?))
-            .await
+            .await?;
+        self.player.recheck_next();
+        Ok(())
     }
 
     /// Sets the podcast's skip at start and played tail, in seconds (0 = off).
@@ -638,7 +640,9 @@ impl App {
     pub async fn set_podcast_auto_play(&self, podcast: i64, on: bool) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.set_auto_play_next(podcast, on)?))
-            .await
+            .await?;
+        self.player.recheck_next();
+        Ok(())
     }
 
     /// The children of a browse node (05), or `None` for a podcast that isn't there.
@@ -676,7 +680,9 @@ impl App {
     pub async fn mark_played(&self, episode: i64, played: bool) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.mark_played(episode, played)?))
-            .await
+            .await?;
+        self.player.recheck_next();
+        Ok(())
     }
 
     /// Sets the podcast's speed (D39); if one of its episodes is playing, it changes now.
@@ -2073,10 +2079,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(downloaded, "episode 3 was opened");
-        // ...until auto-play is turned off: the next check drops it, and 2 just ends.
+        // ...until auto-play is turned off: checked again at once, it goes, and 2 just ends.
         app.set_podcast_auto_play(id, false).await.unwrap();
         assert!(!app.podcast_settings(id).await.unwrap().auto_play_next);
-        std::thread::sleep(Duration::from_millis(5_500));
+        std::thread::sleep(Duration::from_millis(500)); // checked again at once
         app.seek_to(39_000);
         wait_until("episode 2 ends", || {
             app.player_state().state == PlaybackState::Ended
