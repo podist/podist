@@ -89,6 +89,7 @@ enum Command {
     Load(Item, u64),
     QueueNext(Item),
     StopAfter(SourceId),
+    ClearQueued,
     Seek {
         id: Option<SourceId>,
         ms: u64,
@@ -320,6 +321,12 @@ impl Engine {
     /// heard: then nothing changes.
     pub fn stop_after(&self, id: SourceId) {
         self.send(Command::StopAfter(id));
+    }
+
+    /// Drops what's queued after the current item (not yet decoding), so nothing follows
+    /// it by itself.
+    pub fn clear_queued(&self) {
+        self.send(Command::ClearQueued);
     }
 
     pub fn play(&mut self) {
@@ -721,19 +728,8 @@ impl DecodeThread<'_> {
                 }
             }
             Command::QueueNext(item) => self.pipeline.queue_next(item),
-            Command::StopAfter(id) => {
-                if self.pipeline.current_id() == Some(id) {
-                    self.pipeline.drop_queued();
-                } else if let Some(pos) = self.discard() {
-                    // Back to where hearing stopped: `id`'s rest, or the next item if it's
-                    // already heard (too late to stop it).
-                    self.pipeline
-                        .seek(Some(pos.source), pos.ms, &mut self.events);
-                    if pos.source == id {
-                        self.pipeline.drop_queued();
-                    }
-                }
-            }
+            Command::ClearQueued => self.pipeline.drop_queued(),
+            Command::StopAfter(id) => self.stop_after_item(id),
             Command::Seek { id, ms, generation } => {
                 let before = self.events.len();
                 self.pipeline.seek(id, ms, &mut self.events);
@@ -769,6 +765,33 @@ impl DecodeThread<'_> {
         }
         self.publish(load_gen);
         true
+    }
+
+    /// Playback ends after item `id`. Decoding `id` still: only the queue goes. Decoding
+    /// past it while `id` is still what's heard: the unheard audio is discarded and `id`'s
+    /// rest decoded again. Once a later item is heard (or nothing is known), the audio is
+    /// left alone: too late.
+    fn stop_after_item(&mut self, id: SourceId) {
+        if self.pipeline.current_id() == Some(id) {
+            self.pipeline.drop_queued();
+            return;
+        }
+        let unheard = self.feeder.written_frames() - self.feeder.buffered_frames() as u64;
+        let audible = lock(self.published).clock.position(unheard);
+        if audible.is_none_or(|pos| pos.source != id) {
+            self.pipeline.drop_queued();
+            return;
+        }
+        match self.discard() {
+            Some(pos) if pos.source == id => {
+                self.pipeline.return_to(id, pos.ms, &mut self.events);
+            }
+            // Hearing moved on meanwhile: the next item keeps playing from there.
+            Some(pos) => self
+                .pipeline
+                .seek(Some(pos.source), pos.ms, &mut self.events),
+            None => self.pipeline.drop_queued(),
+        }
     }
 
     /// Discards everything not yet heard. Nothing from the discard point on was heard: its

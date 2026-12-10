@@ -254,6 +254,7 @@ impl Player {
             end_check: None,
             opening: None,
             queued: None,
+            stopped: None,
             shared_item: Arc::clone(&library_item),
             engine: None,
             make_sink,
@@ -395,9 +396,6 @@ struct QueuedNext {
     start_ms: u64,
     /// Where its skipped intro ends, if its start skipped one.
     skipped_intro: Option<u64>,
-    /// No longer wanted: the engine was asked to stop after the item before it. Released
-    /// once playback ends there, or adopted after all if it was already heard.
-    stopping: bool,
 }
 
 /// A load waiting for its opener.
@@ -451,6 +449,9 @@ struct Control {
     opening: Option<(u64, u64, Cancel)>,
     /// The next item, queued in the engine to follow without a gap (R2).
     queued: Option<QueuedNext>,
+    /// A next item no longer wanted: the engine was asked to stop before it. Adopted if it
+    /// was already heard (too late), released when anything else plays or playback ends.
+    stopped: Option<QueuedNext>,
     shared_item: Arc<Mutex<Option<u64>>>,
     engine: Option<Engine>,
     make_sink: SinkFactory,
@@ -682,8 +683,10 @@ impl Control {
         if let Some(p) = self.pending.take() {
             p.cancel.cancel();
         }
-        // A load drops the engine's queued item; its source stops waiting too.
+        // Nothing queued plays after the current item, also if this load fails to open; the
+        // sources of the next items stop waiting.
         self.discard_next();
+        self.with_engine(|e| e.clear_queued());
         self.next_checked = None;
         self.end_check = None;
         // The item whose source is cancelled fails as expected; nothing older is muted.
@@ -801,14 +804,14 @@ impl Control {
             .as_ref()
             .map(|q| q.item)
             .or(self.opening.as_ref().map(|&(_, item, _)| item));
-        if target == next || self.queued.as_ref().is_some_and(|q| q.stopping) {
+        if target == next {
             return;
         }
         // Not wanted any more (auto-play off, played, another order): the engine stops after
-        // `after`, even if the next one is already decoding. A replacement waits until that's
-        // settled (the next check).
+        // `after`, even if the next one is already decoding; what's wanted instead (if
+        // anything) opens and queues behind `after` as usual.
         self.stop_next(after);
-        let Some(item) = next.filter(|_| self.queued.is_none()) else {
+        let Some(item) = next else {
             return;
         };
         let cancel = Cancel::default();
@@ -834,26 +837,31 @@ impl Control {
         }
     }
 
-    /// Forgets the next item, opening or queued (a load or a failure dropped it from the
-    /// engine already); its source stops waiting.
+    /// Forgets the next items, opening, queued or stopped (a load or a failure drops them
+    /// from the engine); their sources stop waiting.
     fn discard_next(&mut self) {
         if let Some((_, _, cancel)) = self.opening.take() {
             cancel.cancel();
         }
-        if let Some(q) = self.queued.take() {
+        for q in [self.queued.take(), self.stopped.take()]
+            .into_iter()
+            .flatten()
+        {
             q.cancel.cancel();
         }
     }
 
     /// The next item isn't wanted: one opening is dropped; a queued one is stopped in the
-    /// engine (playback ends after `after`) and released when it has.
+    /// engine (playback ends after `after`) and set aside, in case it was too late.
     fn stop_next(&mut self, after: u64) {
         if let Some((_, _, cancel)) = self.opening.take() {
             cancel.cancel();
         }
-        if let Some(q) = self.queued.as_mut().filter(|q| !q.stopping) {
-            q.stopping = true;
+        if let Some(q) = self.queued.take() {
             self.with_engine(|e| e.stop_after(after));
+            if let Some(old) = self.stopped.replace(q) {
+                old.cancel.cancel();
+            }
         }
     }
 
@@ -893,7 +901,6 @@ impl Control {
             duration_ms,
             start_ms: start,
             skipped_intro: opened.skipped_intro.then_some(start),
-            stopping: false,
         };
         let next = Item {
             id: item,
@@ -927,6 +934,28 @@ impl Control {
         (self.report)(Report::Played { item: q.item });
         let (command, start) = (self.last_command, q.start_ms);
         notify(|| self.events.item_advanced(q.item, start, command));
+    }
+
+    /// Item `id` is heard: a next item becomes the library item, a load's duration applies.
+    fn started(&mut self, id: u64) {
+        self.muted = None;
+        if let Some(q) = self.queued.take_if(|q| q.item == id) {
+            self.advanced(q);
+        } else if let Some(q) = self.stopped.take_if(|q| q.item == id) {
+            // Stopped too late: it's playing, so it's the item now.
+            self.advanced(q);
+        }
+        // Anything else playing: a stopped next item won't any more.
+        if let Some(q) = self.stopped.take() {
+            q.cancel.cancel();
+        }
+        if let Some((loaded, duration)) = self.loaded.filter(|&(l, _)| l == id) {
+            self.loaded = None;
+            self.durations.clear();
+            if let Some(ms) = duration {
+                self.durations.insert(loaded, ms);
+            }
+        }
     }
 
     /// An opener's result: loaded if it's still the load wanted, dropped otherwise.
@@ -1039,19 +1068,7 @@ impl Control {
         let mut ask_end = None;
         for event in e.take_events() {
             match event {
-                EngineEvent::Started(id) => {
-                    self.muted = None;
-                    if let Some(q) = self.queued.take_if(|q| q.item == id) {
-                        self.advanced(q);
-                    }
-                    if let Some((loaded, duration)) = self.loaded.filter(|&(l, _)| l == id) {
-                        self.loaded = None;
-                        self.durations.clear();
-                        if let Some(ms) = duration {
-                            self.durations.insert(loaded, ms);
-                        }
-                    }
-                }
+                EngineEvent::Started(id) => self.started(id),
                 // The next item failed as it started (after its item ended): that one just
                 // ends, and says why.
                 EngineEvent::Failed { id, error }
@@ -1109,9 +1126,11 @@ impl Control {
                 self.skipped_intro = None;
             }
         }
-        // A stopped next item: playback ended before it, so it's done with.
-        if status.state == State::Ended && self.queued.as_ref().is_some_and(|q| q.stopping) {
-            self.discard_next();
+        // Playback ended before the stopped next item: it's done with.
+        if status.state == State::Ended
+            && let Some(q) = self.stopped.take()
+        {
+            q.cancel.cancel();
         }
         let playing = status.state == State::Playing;
         let state = self.to_state(status, session);

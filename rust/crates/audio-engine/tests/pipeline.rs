@@ -583,3 +583,53 @@ fn failure_at_speed_starts_the_next_item_clean() {
             .all(|(a, b)| (a - b).abs() < 1e-6)
     );
 }
+
+#[test]
+fn returning_to_an_ended_item_drops_the_later_ones_unseeked() {
+    let mut p = Pipeline::new(RATE, CH).unwrap();
+    let mut events = Vec::new();
+    p.load(item(1, "tone_48k_mono.wav"), &mut events);
+    // Item 2 can't seek: returning to item 1 must not try.
+    p.queue_next(Item {
+        id: 2,
+        decoder: Box::new(Fake {
+            seek_fails: true,
+            ..fake(20)
+        }),
+        start_ms: 0,
+    });
+    let mut block = Vec::new();
+    while p.current_id() != Some(2) {
+        assert!(p.next_block(&mut block, &mut events));
+    }
+    events.clear();
+    p.return_to(1, 300, &mut events);
+    assert_eq!(p.current_id(), Some(1));
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::ItemFailed { .. })),
+        "{events:?}"
+    );
+    drain(&mut p, &mut events);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ItemEnded { id: 1, .. }))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Segment(s) if s.source == 2))
+    );
+    // An unknown item only drops the queue.
+    p.load(item(3, "tone_48k_mono.wav"), &mut events);
+    p.queue_next(item(4, "tone_48k_mono.wav"));
+    p.return_to(9, 0, &mut events);
+    assert_eq!(p.current_id(), Some(3));
+    events.clear();
+    drain(&mut p, &mut events);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Segment(s) if s.source == 4))
+    );
+}

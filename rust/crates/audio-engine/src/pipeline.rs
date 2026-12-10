@@ -232,6 +232,26 @@ impl Pipeline {
             }
             self.current = target;
         }
+        self.seek_current(ms, events);
+    }
+
+    /// Makes item `id` (the current one, or one that ended and is still audible) current at
+    /// `ms`, and drops everything after it, unseeked: playback ends after `id`. The caller
+    /// must discard output it hasn't played yet. An unknown `id` only drops the queue.
+    pub fn return_to(&mut self, id: SourceId, ms: u64, events: &mut Vec<Event>) {
+        self.failed = false;
+        self.drop_queued();
+        if self.current.as_ref().map(|a| a.id) != Some(id) {
+            let Some(at) = self.history.iter().position(|a| a.id == id) else {
+                return;
+            };
+            self.history.truncate(at + 1);
+            self.current = self.history.pop_back();
+        }
+        self.seek_current(ms, events);
+    }
+
+    fn seek_current(&mut self, ms: u64, events: &mut Vec<Event>) {
         let Some(active) = &mut self.current else {
             return;
         };

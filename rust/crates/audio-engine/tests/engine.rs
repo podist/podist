@@ -239,7 +239,17 @@ fn stopping_after_an_item_too_late_changes_nothing() {
     render_realtime(&slot, 700); // into item 2
     e.stop_after(1);
     settle();
-    render_realtime(&slot, 500);
+    let after = render_realtime(&slot, 500);
+    // Item 2 plays on untouched: no dropout in its remaining ~0.25 s.
+    let (frames, _) = after[..2 * 12_000].as_chunks::<2>();
+    let longest = frames
+        .iter()
+        .fold((0, 0), |(longest, run), f| {
+            let run = if f[0].abs() < 1e-3 { run + 1 } else { 0 };
+            (longest.max(run), run)
+        })
+        .0;
+    assert!(longest < 480, "a gap of {longest} frames");
     wait_for(&mut e, State::Ended);
     assert_eq!(
         e.take_events(),

@@ -2421,6 +2421,36 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_next_item_plays_instead() {
+        let events = Arc::new(Recorder::default());
+        let next_is = Arc::new(std::sync::Mutex::new(2_u64));
+        let which = Arc::clone(&next_is);
+        let next = player::NextProvider {
+            which: Arc::new(move |item| (item == 1).then(|| *which.lock().unwrap())),
+            open: Arc::new(|_, _| wav_opened(2)),
+        };
+        let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
+        let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
+        p.load_with(
+            1,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| wav_opened(6)),
+        );
+        p.play();
+        // Item 2 is queued (and decoding by 2 s); then item 3 is wanted instead.
+        wait_until("item 1 at 3 s", || {
+            p.state().position_ms.is_some_and(|ms| ms > 3_000)
+        });
+        *next_is.lock().unwrap() = 3;
+        p.recheck_next();
+        std::thread::sleep(Duration::from_millis(3_500));
+        wait_until("item 3 follows", || *events.advanced.lock().unwrap() == [3]);
+        assert_eq!(p.library_item(), Some(3));
+    }
+
+    #[test]
     fn an_item_of_unknown_duration_is_followed_at_its_end() {
         let events = Arc::new(Recorder::default());
         let p = player_with(&events, Box::new(|| odd_opened(1, false, None)));

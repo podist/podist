@@ -76,11 +76,15 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   AAC-LC gapless is not supported by symphonia; accepted.
 - If the next episode is not downloaded and not buffered enough, pause at the boundary with
   state `Buffering` rather than playing a partial start.
-  Implementation: the next episode is resolved again every 5 s until the end, so a changed
-  setting or played mark (or a failed open, retried) takes effect up to the boundary:
-  `Engine::stop_after` drops a queued episode, and if the 4 s ring already holds its start,
-  discards that unheard audio and decodes the rest of the current one again. Only once
-  the next episode is heard is it too late (its download may carry on; that's fine). If it hasn't
+  Implementation: the next episode is resolved again every 5 s until the end, and at once
+  when auto-play, a played mark or the order changes; a failed open is retried at the next
+  check. A changed answer takes effect up to the boundary: `Engine::stop_after` drops the
+  queued episode, and if the 4 s ring already holds its start (while the current episode
+  is still what's heard), discards that unheard audio and decodes the current one's rest
+  again, without touching the later item. The new next episode, if any, then queues as
+  usual. Once the old next episode is heard it's too late: it plays on untouched and
+  becomes the current one (its download may carry on; that's fine). A load clears the
+  engine's queue, so a load that fails to open leaves nothing to follow. If it hasn't
   opened by the end, the player shows `Buffering` there and it becomes the current item
   once it opens; a pause before then drops it, and a failed open ends playback with the
   error. An episode of unknown duration has its next one resolved at its end (and waited
