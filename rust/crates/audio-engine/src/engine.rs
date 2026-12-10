@@ -91,8 +91,13 @@ pub enum EngineEvent {
     Started(SourceId),
     /// The item's last frame has played: it ended at its natural end.
     Ended(SourceId),
-    /// The item stopped with an error (not an ending, 02).
-    Failed { id: SourceId, error: String },
+    /// The item stopped with an error (not an ending, 02). `read`: reading its source
+    /// failed (e.g. the network), so trying again may work.
+    Failed {
+        id: SourceId,
+        error: String,
+        read: bool,
+    },
 }
 
 /// A request for the decode thread, with its revision.
@@ -158,7 +163,7 @@ struct Published {
     /// Items fully decoded: (id, ring frame just after their last frame), in order.
     ends: VecDeque<(SourceId, u64)>,
     /// Items that failed: (ring frame where their audio stops, id, error).
-    failures: Vec<(u64, SourceId, String)>,
+    failures: Vec<(u64, SourceId, String, bool)>,
     /// Whether the pipeline has an item playing or queued.
     active: bool,
     /// Generation of the last load the decode thread has processed. Until it matches the
@@ -540,11 +545,11 @@ impl Engine {
             audible.map_or(f == 0, |a| a + 1 >= f)
         };
         let failures = std::mem::take(&mut published.failures);
-        for (frame, id, error) in failures {
+        for (frame, id, error, read) in failures {
             if reached(frame) {
-                timed.push((frame, EngineEvent::Failed { id, error }));
+                timed.push((frame, EngineEvent::Failed { id, error, read }));
             } else {
-                published.failures.push((frame, id, error));
+                published.failures.push((frame, id, error, read));
             }
         }
         if let Some(audible) = audible {
@@ -976,8 +981,9 @@ impl DecodeThread<'_> {
                 Event::ItemFailed {
                     id,
                     error,
+                    read,
                     at_frame,
-                } => p.failures.push((at_frame - self.skipped, id, error)),
+                } => p.failures.push((at_frame - self.skipped, id, error, read)),
             }
         }
         p.active = self.pipeline.is_active();

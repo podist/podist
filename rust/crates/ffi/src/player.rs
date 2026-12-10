@@ -131,14 +131,18 @@ pub enum Report {
 
 pub type ReportListener = Box<dyn Fn(Report) + Send>;
 
+/// Opens item `item` at a start (`None`: where its podcast's rules say); may wait.
+pub type OpenItem = Arc<dyn Fn(u64, Option<u64>, Cancel) -> Result<Opened, String> + Send + Sync>;
+
 /// What plays after a library item (R5). Both run on threads of their own.
 #[derive(Clone)]
 pub struct NextProvider {
     /// Which item follows `item` (the next-episode policy; a quick library read). `None`
     /// to stop after it.
     pub which: Arc<dyn Fn(u64) -> Option<u64> + Send + Sync>,
-    /// Opens that item, like any (it may wait for a stream until cancelled).
-    pub open: Arc<dyn Fn(u64, Cancel) -> Result<Opened, String> + Send + Sync>,
+    /// Opens an item, like any (it may wait for a stream until cancelled): at `start_ms`, or
+    /// where its podcast's rules say (`None`). Also reopens an item after a read failure.
+    pub open: OpenItem,
 }
 
 /// How long before the end of an item the next one is opened and queued (02).
@@ -146,6 +150,24 @@ const QUEUE_BEFORE_END_MS: u64 = 30_000;
 /// How often, while an item nears its end, what follows it is checked again: settings and
 /// played marks may change, and a failed open is tried again.
 const NEXT_RECHECK: Duration = Duration::from_secs(5);
+
+/// After a read failure (a dropped network) the episode is reopened where it was heard, after
+/// each of these waits in turn; then playback stops with the error (D53).
+const RETRY_AFTER: [Duration; 3] = if cfg!(test) {
+    [
+        Duration::from_millis(50),
+        Duration::from_millis(100),
+        Duration::from_millis(150),
+    ]
+} else {
+    [
+        Duration::from_secs(2),
+        Duration::from_secs(5),
+        Duration::from_secs(15),
+    ]
+};
+/// A reopened episode playing this long has recovered: a later failure starts afresh.
+const RECOVERED_AFTER: Duration = Duration::from_secs(30);
 
 /// How long after a skipped intro starts playing "from start" is offered (06).
 const FROM_START_FOR: Duration = Duration::from_secs(10);
@@ -201,6 +223,11 @@ enum Command {
         check: u64,
     },
     /// The next item opened, or not (its thread).
+    /// An item reopened after a read failure, or not (its thread): attempt `attempt`.
+    Reopened {
+        attempt: usize,
+        result: Result<Opened, String>,
+    },
     NextOpened {
         after: u64,
         item: u64,
@@ -428,6 +455,20 @@ struct Want {
     given_up: bool,
 }
 
+/// Reopening an episode after a read failure (D53).
+struct Retry {
+    item: u64,
+    /// Where it was heard (a seek or skip meanwhile moves this).
+    ms: u64,
+    duration_ms: Option<u64>,
+    /// Attempts so far, and when the next is due (`None`: paused, until play).
+    attempt: usize,
+    due: Option<Instant>,
+    /// The reopen running, and what stops it.
+    opening: Option<Cancel>,
+    error: String,
+}
+
 /// The control thread's state.
 struct Control {
     /// For openers to send their result back.
@@ -461,6 +502,11 @@ struct Control {
     state: Arc<Mutex<PlayerState>>,
     last_sent: Option<PlayerState>,
     last_command: u64,
+    /// Reopening the current episode after a read failure.
+    retry: Option<Retry>,
+    /// A reopened entry, the attempts that led to it, and when: a failure of it continues
+    /// the count until it has played on a while.
+    reopened: Option<(Key, usize, Instant)>,
     /// The speed asked for, kept for an engine created later.
     speed: f32,
 }
@@ -499,6 +545,8 @@ impl Control {
             last_sent: None,
             last_command: 0,
             speed: 1.0,
+            retry: None,
+            reopened: None,
         }
     }
 
@@ -606,6 +654,7 @@ impl Control {
             }
             Command::Opened { token, result } => self.opened(token, result),
             Command::NextIs { after, next, check } => self.next_is(after, next, check),
+            Command::Reopened { attempt, result } => self.reopened(attempt, result),
             Command::NextOpened {
                 after,
                 item,
@@ -635,6 +684,9 @@ impl Control {
 
     /// Play, pause, seek, skip and speed, with nothing opening: on the engine.
     fn control(&mut self, command: &Command) {
+        if self.retry.is_some() {
+            return self.control_retry(command);
+        }
         match command {
             Command::Play => {
                 if let Some(e) = self.engine(None) {
@@ -746,6 +798,8 @@ impl Control {
     /// thread from the new item); their failures, as entries no longer current, aren't
     /// reported.
     fn replace_all(&mut self) {
+        self.stop_retry();
+        self.reopened = None;
         if let Some(p) = self.pending.take() {
             p.cancel.cancel();
         }
@@ -1001,7 +1055,7 @@ impl Control {
         let spawned = thread::Builder::new()
             .name("podist-next".into())
             .spawn(move || {
-                let result = open(item, cancel);
+                let result = open(item, None, cancel);
                 let _ = commands.send((
                     INTERNAL,
                     Command::NextOpened {
@@ -1122,6 +1176,23 @@ impl Control {
     }
 
     fn to_state(&self, status: Status, session: Option<i32>) -> PlayerState {
+        // Reopening after a read failure: buffering where it was (paused, if paused).
+        if let Some(r) = &self.retry {
+            return PlayerState {
+                state: if r.due.is_some() {
+                    PlaybackState::Buffering
+                } else {
+                    PlaybackState::Paused
+                },
+                item_id: Some(r.item),
+                position_ms: Some(r.ms),
+                duration_ms: r.duration_ms,
+                speed: status.speed,
+                audio_session_id: session,
+                skipped_intro_ms: None,
+                last_command: self.last_command,
+            };
+        }
         let key = status.position.map(|p| p.source);
         let entry = key.and_then(|k| self.entries.get(&k));
         // Ended while what follows opens: buffering at the boundary (02).
@@ -1144,6 +1215,149 @@ impl Control {
         }
     }
 
+    /// The current entry failed. A read failure of an episode (the network) is retried
+    /// where it was heard (D53); anything else, or too many tries, ends playback with the
+    /// error (02: never an end; the engine plays nothing after a failure).
+    fn current_failed(&mut self, key: Key, error: String, read: bool) {
+        let Some(entry) = self.entries.get(&key) else {
+            return;
+        };
+        let (item, library, duration_ms) = (entry.item, entry.library, entry.duration_ms);
+        let attempt = self
+            .reopened
+            .filter(|&(k, ..)| k == key)
+            .map_or(0, |(_, attempts, _)| attempts);
+        if read && library && attempt < RETRY_AFTER.len() {
+            let ms = self
+                .heard
+                .filter(|h| h.source == key)
+                .map_or(entry.start_ms, |h| h.ms);
+            self.retry = Some(Retry {
+                item,
+                ms,
+                duration_ms,
+                attempt,
+                due: Some(Instant::now() + RETRY_AFTER[attempt]),
+                opening: None,
+                error,
+            });
+            return;
+        }
+        self.with_engine(|e| {
+            e.pause();
+        });
+        notify(|| self.events.playback_error(Some(item), error));
+    }
+
+    /// Starts a reopen once one is due.
+    fn retry_now(&mut self) {
+        let Some(r) = self.retry.as_mut() else {
+            return;
+        };
+        if r.opening.is_some() || r.due.is_none_or(|due| Instant::now() < due) {
+            return;
+        }
+        let cancel = Cancel::default();
+        r.opening = Some(cancel.clone());
+        let (item, ms, attempt) = (r.item, r.ms, r.attempt);
+        let open = Arc::clone(&self.next.open);
+        let commands = self.commands.clone();
+        let spawned = thread::Builder::new()
+            .name("podist-reopen".into())
+            .spawn(move || {
+                let result = open(item, Some(ms), cancel);
+                let _ = commands.send((INTERNAL, Command::Reopened { attempt, result }));
+            });
+        if spawned.is_err() {
+            self.reopened(attempt, Err("can't start a thread".into()));
+        }
+    }
+
+    /// A reopen's result: the episode is current again, where it was; or the next attempt
+    /// waits, or playback stops with the error.
+    fn reopened(&mut self, attempt: usize, result: Result<Opened, String>) {
+        let Some(r) = self
+            .retry
+            .take_if(|r| r.attempt == attempt && r.opening.is_some())
+        else {
+            return; // stopped or moved on meanwhile
+        };
+        let Some(cancel) = r.opening.clone() else {
+            return;
+        };
+        match result {
+            Ok(opened) => {
+                let key = self.set_current(r.item, true, cancel, opened.decoder, r.ms);
+                self.reopened = Some((key, attempt + 1, Instant::now()));
+                self.with_engine(|e| {
+                    e.play();
+                });
+            }
+            Err(_) if attempt + 1 < RETRY_AFTER.len() => {
+                self.retry = Some(Retry {
+                    attempt: attempt + 1,
+                    due: Some(Instant::now() + RETRY_AFTER[attempt + 1]),
+                    opening: None,
+                    ..r
+                });
+            }
+            Err(_) => {
+                self.with_engine(|e| {
+                    e.pause();
+                });
+                let (item, error) = (r.item, r.error);
+                notify(|| self.events.playback_error(Some(item), error));
+            }
+        }
+    }
+
+    /// Controls while reopening: pause holds it, play tries at once, a seek or skip moves
+    /// where it reopens (and tries at once); a speed applies as usual.
+    fn control_retry(&mut self, command: &Command) {
+        let Some(r) = self.retry.as_mut() else {
+            return;
+        };
+        match *command {
+            Command::Pause => {
+                if let Some(cancel) = r.opening.take() {
+                    cancel.cancel();
+                }
+                r.due = None;
+                self.with_engine(|e| {
+                    e.pause();
+                });
+            }
+            Command::Play => r.due = Some(Instant::now()),
+            Command::SeekTo(ms) => {
+                r.ms = ms;
+                r.due = Some(Instant::now());
+            }
+            Command::Skip(direction) => {
+                r.ms = r.ms.saturating_add_signed(skip_step(direction));
+                r.due = Some(Instant::now());
+            }
+            Command::SetSpeed(speed) => {
+                self.speed = clamp_speed(speed);
+                self.with_engine(|e| {
+                    e.set_speed(speed);
+                });
+                if let Some(item) = self.library_item {
+                    (self.report)(Report::Speed {
+                        item,
+                        speed: self.speed,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn stop_retry(&mut self) {
+        if let Some(cancel) = self.retry.take().and_then(|r| r.opening) {
+            cancel.cancel();
+        }
+    }
+
     /// Handles what the engine reports since the last update: entries starting, ending,
     /// failing.
     fn engine_events(&mut self, events: Vec<EngineEvent>, current: Option<Key>) {
@@ -1160,19 +1374,15 @@ impl Control {
                 }
                 // The current entry failed: an error, never an end (02); nothing follows it
                 // (the engine plays nothing after a failure).
-                EngineEvent::Failed { id, error }
+                EngineEvent::Failed { id, error, read }
                     if (Some(id) == current || Some(id) == self.current)
                         && self.entries.contains_key(&id) =>
                 {
-                    self.with_engine(|e| {
-                        e.pause();
-                    });
-                    let item = self.item_of(id);
-                    notify(|| self.events.playback_error(item, error));
+                    self.current_failed(id, error, read);
                 }
                 // The entry set to follow failed as it started (after the current one
                 // ended): that one just ends, and says why.
-                EngineEvent::Failed { id, error }
+                EngineEvent::Failed { id, error, .. }
                     if self.entries.contains_key(&id) && Some(id) != self.loaded =>
                 {
                     let item = self.current.and_then(|k| self.item_of(k));
@@ -1212,6 +1422,15 @@ impl Control {
         }
         if let Some(p) = status.position {
             self.heard = Some(p);
+        }
+        self.retry_now();
+        // A reopened episode that has played on a while (or isn't current) has recovered.
+        if self.retry.is_none()
+            && self.reopened.is_some_and(|(key, _, since)| {
+                status.current != Some(key) || since.elapsed() >= RECOVERED_AFTER
+            })
+        {
+            self.reopened = None;
         }
         // Acts on what follows only once the engine has applied the last request for it.
         if status.revision >= self.want.request {

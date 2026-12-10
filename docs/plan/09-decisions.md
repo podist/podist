@@ -176,6 +176,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-10 — D53 — retry a read failure: reopen where heard after 2, 5, 15 s, then stop with the error — asked by the user ("attempt to resume when the episode fails, but stopping is better than playing another episode"); the timings were proposed and not changed. Only read errors: damaged audio would fail again.
 - 2026-12-10 — D52 — engine interface as resources with revisions; clear ownership (engine: the audio path; player: library meaning; Kotlin: Media3) — asked by the user after three review rounds of races: the player kept a second copy of the engine's queue and guessed what each command did, and entries were keyed by episode id, so two instances of one episode were indistinguishable. A queued next episode is now dropped up to the boundary (stop-after), replacing the 15 s window in which it stayed (user: auto-play off must never play it).
 - 2026-12-10 — D51 — artwork in Compose with `BitmapFactory`, no Coil (O17) — chosen by the user: Rust already fetches, stores and sizes the artwork, so an image library would add a dependency for caching the current screens don't need; revisit in M7 if long artwork lists stutter.
 - 2026-12-09 — D50 — resume rules and "finished starts over" — resuming a finished episode at its last second would end it at once; the played rule (03) will refine what ending means.

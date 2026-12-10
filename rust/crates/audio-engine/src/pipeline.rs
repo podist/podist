@@ -17,7 +17,7 @@ use std::num::{NonZeroU16, NonZeroU32};
 use wsola::TimeStretch;
 
 use crate::clock::{Segment, SourceId};
-use crate::decode::{Decoder, Format};
+use crate::decode::{DecodeError, Decoder, Format};
 use crate::resample::{Resampler, remap_channels};
 
 /// Speeds outside this range are clamped (02: 0.5–3.0x).
@@ -66,8 +66,15 @@ pub enum Event {
     ItemFailed {
         id: SourceId,
         error: String,
+        /// Reading the source failed (e.g. the network): trying again may work.
+        read: bool,
         at_frame: u64,
     },
+}
+
+/// Whether `e` is a failure to read the source (trying again may work), not bad audio.
+fn is_read(e: &DecodeError) -> bool {
+    matches!(e, DecodeError::Io(_))
 }
 
 struct Active {
@@ -231,6 +238,7 @@ impl Pipeline {
             Err(e) => events.push(Event::ItemFailed {
                 id: active.id,
                 error: e.to_string(),
+                read: is_read(&e),
                 at_frame: self.produced,
             }),
         }
@@ -287,7 +295,7 @@ impl Pipeline {
                 self.stretch.reset();
                 events.push(self.segment(id, landed));
             }
-            Err(e) => self.fail(e.to_string(), events),
+            Err(e) => self.fail(e.to_string(), is_read(&e), events),
         }
     }
 
@@ -320,7 +328,7 @@ impl Pipeline {
         if let Some(active) = &mut self.current {
             match Resampler::new(active.format.sample_rate, rate, channels) {
                 Ok(r) => active.resampler = r,
-                Err(e) => self.fail(e.to_string(), events),
+                Err(e) => self.fail(e.to_string(), false, events),
             }
         }
         true
@@ -391,6 +399,7 @@ impl Pipeline {
                     events.push(Event::ItemFailed {
                         id,
                         error: e.to_string(),
+                        read: is_read(&e),
                         at_frame: self.produced,
                     });
                     return;
@@ -406,6 +415,7 @@ impl Pipeline {
                 events.push(Event::ItemFailed {
                     id,
                     error: e.to_string(),
+                    read: false,
                     at_frame: self.produced,
                 });
                 return;
@@ -431,11 +441,12 @@ impl Pipeline {
         })
     }
 
-    fn fail(&mut self, error: String, events: &mut Vec<Event>) {
+    fn fail(&mut self, error: String, read: bool, events: &mut Vec<Event>) {
         if let Some(active) = self.current.take() {
             events.push(Event::ItemFailed {
                 id: active.id,
                 error,
+                read,
                 at_frame: self.produced,
             });
             // The stretcher may hold the failed item's audio; the next item starts clean.
@@ -461,16 +472,17 @@ impl Pipeline {
         let decoded = &mut self.decoded;
         let mapped = &mut self.mapped;
         let resampled = &mut self.resampled;
-        let result = (|| -> Result<bool, String> {
+        // Errors: the message, and whether reading the source failed.
+        let result = (|| -> Result<bool, (String, bool)> {
             let more = active
                 .decoder
                 .next_chunk(decoded)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| (e.to_string(), is_read(&e)))?;
             if !more {
                 active
                     .resampler
                     .finish(resampled)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| (e.to_string(), false))?;
                 return Ok(false);
             }
             let format = active.decoder.format();
@@ -479,9 +491,9 @@ impl Pipeline {
                 active
                     .resampler
                     .finish(resampled)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| (e.to_string(), false))?;
                 active.resampler = Resampler::new(format.sample_rate, rate, channels)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| (e.to_string(), false))?;
                 active.format = format;
             }
             mapped.clear();
@@ -494,7 +506,7 @@ impl Pipeline {
             active
                 .resampler
                 .process(mapped, resampled)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| (e.to_string(), false))?;
             Ok(true)
         })();
         match result {
@@ -506,8 +518,8 @@ impl Pipeline {
                     Step::Ended(id)
                 }
             }
-            Err(e) => {
-                self.fail(e, events);
+            Err((e, read)) => {
+                self.fail(e, read, events);
                 Step::Produced
             }
         }
