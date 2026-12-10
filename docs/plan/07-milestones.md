@@ -85,7 +85,8 @@ tasks below.
       with M5, snap and smart single tap with smart skip)
 - [x] Interim player view (D49, ahead of M7 for device testing): mini player under every
       screen, now playing with seek bar, back/forward, play/pause and speed
-- [ ] Browse tree backed by `browse_children`
+- [x] Browse tree: root → in progress, new, podcasts → podcast → episodes (`listed_episodes`
+      plus the podcast and episode lists; JVM-tested; Android Auto in the DHU is M10, 08 D)
 - [x] Position persisted; resume after `am kill`; playback resumption after reboot (emulator:
       position kept across a kill, tapping resumes, a media key with the app gone resumes the
       last episode; reboot is checked on a device, 08 B)

@@ -73,6 +73,24 @@ const RETRY_BASE: std::time::Duration = if cfg!(test) {
     std::time::Duration::from_secs(2)
 };
 
+/// An episode in a [`Listing`], with its podcast's title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub id: i64,
+    pub title: String,
+    pub podcast_title: String,
+}
+
+/// Lists of episodes across podcasts (the browse tree, 05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listing {
+    /// Started and not played, most recently listened first.
+    InProgress,
+    /// Never started and not played, newest first.
+    New,
+}
+
+/// A podcast in the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Podcast {
     pub id: SubscriptionId,
@@ -992,6 +1010,41 @@ impl Library {
                 |r| r.get(0),
             )
         })?)
+    }
+
+    /// Up to `limit` episodes across podcasts for `listing`.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn listed(&self, listing: Listing, limit: u32) -> Result<Vec<Listed>, LibraryError> {
+        let (filter, order) = match listing {
+            Listing::InProgress => (
+                "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) > 0",
+                "s.last_listened_at DESC",
+            ),
+            Listing::New => (
+                "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) = 0",
+                "e.published_at DESC",
+            ),
+        };
+        self.with_db(|db| {
+            let conn = db.conn();
+            let mut stmt = conn.prepare(&format!(
+                "SELECT e.id, e.title, coalesce(f.title, '') FROM cache.episode e
+                 JOIN subscription sub ON sub.id = e.subscription_id
+                 LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
+                 LEFT JOIN episode_state s ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                 WHERE {filter} ORDER BY {order}, e.id DESC LIMIT ?1"
+            ))?;
+            let rows = stmt.query_map([limit], |r| {
+                Ok(Listed {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    podcast_title: r.get(2)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
 
     /// The episode played last, if it's still in the library.
@@ -2126,6 +2179,20 @@ mod tests {
         assert_eq!(lib.next_episode(a).unwrap(), None, "auto-play off");
         assert!(matches!(lib.next_episode(999), Err(LibraryError::NotFound)));
         assert_eq!(lib.titles(a).unwrap(), ("A".into(), "Show".into()));
+        // Listings: b is played; a and c are new. A start makes a in progress.
+        let ids = |l: Vec<Listed>| {
+            let mut ids: Vec<i64> = l.into_iter().map(|e| e.id).collect();
+            ids.sort_unstable();
+            ids
+        };
+        let mut new = vec![a, c];
+        new.sort_unstable();
+        assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), new);
+        assert_eq!(lib.listed(Listing::InProgress, 10).unwrap(), []);
+        lib.save_position(a, 5_000).unwrap();
+        assert_eq!(ids(lib.listed(Listing::InProgress, 10).unwrap()), [a]);
+        let new = lib.listed(Listing::New, 1).unwrap();
+        assert_eq!((new[0].id, new[0].podcast_title.as_str()), (c, "Show"));
         lib.checkpoint().unwrap();
         assert!(!lib.cache_missing().unwrap());
         lib.with_db(|db| db.conn().execute("DELETE FROM cache.feed", []).unwrap());

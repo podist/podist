@@ -151,6 +151,23 @@ pub struct PodcastSettings {
     pub auto_play_next: bool,
 }
 
+/// Episodes across podcasts (the browse tree, 05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Listing {
+    /// Started and not played, most recently listened first.
+    InProgress,
+    /// Never started and not played, newest first.
+    New,
+}
+
+/// An episode in a [`Listing`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ListedEpisode {
+    pub id: i64,
+    pub title: String,
+    pub podcast_title: String,
+}
+
 /// What to show for an episode as now playing.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EpisodeTitles {
@@ -552,6 +569,34 @@ impl App {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.set_auto_play_next(podcast, on)?))
             .await
+    }
+
+    /// Up to `limit` episodes across podcasts for `listing` (the browse tree, 05).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn listed_episodes(
+        &self,
+        listing: Listing,
+        limit: u32,
+    ) -> Result<Vec<ListedEpisode>, AppError> {
+        let library = Arc::clone(&self.library);
+        let listing = match listing {
+            Listing::InProgress => library::Listing::InProgress,
+            Listing::New => library::Listing::New,
+        };
+        self.blocking(move || {
+            Ok(library
+                .listed(listing, limit)?
+                .into_iter()
+                .map(|e| ListedEpisode {
+                    id: e.id,
+                    title: e.title,
+                    podcast_title: e.podcast_title,
+                })
+                .collect())
+        })
+        .await
     }
 
     /// An episode's title and podcast, e.g. after the player moved on to it by itself.
@@ -1937,6 +1982,12 @@ mod tests {
         assert_eq!(app.episode_titles(two).await.unwrap().title, "Two");
         assert!(app.episode_titles(999).await.is_err());
         assert!(!app.cache_missing().await.unwrap());
+        let new = app.listed_episodes(Listing::New, 10).await.unwrap();
+        assert!(new.iter().all(|e| e.podcast_title == "S"));
+        assert_eq!(
+            app.listed_episodes(Listing::InProgress, 10).await.unwrap(),
+            []
+        );
         app.checkpoint_db();
         let item = |e: i64| u64::try_from(e).unwrap();
         app.load_episode(one, Some(0));

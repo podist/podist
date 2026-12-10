@@ -31,8 +31,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
 
-private const val ROOT_ID = "root"
-
 /** The notification's speed button (05, D44). */
 private val SPEED = SessionCommand("io.github.podist.app.SPEED", Bundle.EMPTY)
 
@@ -185,18 +183,8 @@ class PlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> {
-            val root =
-                MediaItem
-                    .Builder()
-                    .setMediaId(ROOT_ID)
-                    .setMediaMetadata(
-                        MediaMetadata
-                            .Builder()
-                            .setIsBrowsable(true)
-                            .setIsPlayable(false)
-                            .build(),
-                    ).build()
-            return Futures.immediateFuture(LibraryResult.ofItem(root, params))
+            val tree = tree() ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_NOT_SUPPORTED))
+            return Futures.immediateFuture(LibraryResult.ofItem(tree.root(), params))
         }
 
         override fun onGetChildren(
@@ -207,7 +195,45 @@ class PlaybackService : MediaLibraryService() {
             pageSize: Int,
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
-            Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.of(), params))
+            answer { tree ->
+                val all = tree.children(parentId) ?: return@answer LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                val shown = if (pageSize > 0) all.drop(page * pageSize).take(pageSize) else all
+                LibraryResult.ofItemList(shown, params)
+            }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            answer { tree ->
+                val item = tree.item(mediaId) ?: return@answer LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                LibraryResult.ofItem(item, null)
+            }
+
+        private fun tree(): BrowseTree? {
+            val podist = service.application as PodistCore
+            return if (podist.ready) BrowseTree(podist.core.browseSource(), service::getString) else null
+        }
+
+        /** Answers a browse request from the library, off the main thread's way. */
+        private fun <T : Any> answer(block: suspend (BrowseTree) -> LibraryResult<T>): ListenableFuture<LibraryResult<T>> {
+            val tree = tree() ?: return Futures.immediateFuture(LibraryResult.ofError<T>(SessionError.ERROR_NOT_SUPPORTED))
+            val result = SettableFuture.create<LibraryResult<T>>()
+            val job =
+                service.scope.launch {
+                    result.set(
+                        try {
+                            block(tree)
+                        } catch (e: AppException) {
+                            LibraryResult.ofError<T>(SessionError.ERROR_UNKNOWN)
+                        },
+                    )
+                }
+            // Media3 must get an answer: also if the service goes away first.
+            job.invokeOnCompletion { if (!result.isDone) result.set(LibraryResult.ofError<T>(SessionError.ERROR_UNKNOWN)) }
+            return result
+        }
 
         /**
          * Media3 strips a controller's item URIs. Library episodes are `episode:<id>` and
