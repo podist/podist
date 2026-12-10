@@ -94,9 +94,10 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
 ## Android Auto readiness (D15)
 - From M2 the service is a `MediaLibraryService`; from M3 a `MediaLibrarySession.Callback` serves a browse tree
   (root → "in progress", "new", "podcasts" → podcast → episodes) backed by `browse_children`.
-  Implemented as `listed_episodes` (in progress: started, unplayed, most recently listened
-  first; new: never started, unplayed, newest first; 50 each) plus the podcast list and a
-  podcast's episodes in its order. Folder names are Kotlin strings.
+  In progress: started and unplayed, most recently listened first; new: never listened to
+  and unplayed, newest first; 50 each. A podcast's episodes are in its order. Folder names
+  are Kotlin strings. Browsers are told "in progress" and "new" changed when listening stops
+  or the episode changes; podcast list changes (subscribe, refresh) notify from M10.
 - Browse items use the 512 px artwork.
 - M10: `automotive_app_desc.xml`, voice search, help text (06).
 - Do not use the Car App Library: apps built on it reportedly won't run in Android Auto

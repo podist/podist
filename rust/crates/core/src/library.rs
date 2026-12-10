@@ -86,7 +86,7 @@ pub struct Listed {
 pub enum Listing {
     /// Started and not played, most recently listened first.
     InProgress,
-    /// Never started and not played, newest first.
+    /// Never listened to and not played, newest first.
     New,
 }
 
@@ -1023,14 +1023,14 @@ impl Library {
                 "s.last_listened_at DESC",
             ),
             Listing::New => (
-                "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) = 0",
+                "coalesce(s.played, 0) = 0 AND s.last_listened_at IS NULL",
                 "e.published_at DESC",
             ),
         };
         self.with_db(|db| {
             let conn = db.conn();
             let mut stmt = conn.prepare(&format!(
-                "SELECT e.id, e.title, coalesce(f.title, '') FROM cache.episode e
+                "SELECT e.id, e.title, coalesce(nullif(f.title, ''), sub.feed_url) FROM cache.episode e
                  JOIN subscription sub ON sub.id = e.subscription_id
                  LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
                  LEFT JOIN episode_state s ON s.subscription_id = e.subscription_id AND s.guid = e.guid
@@ -2193,6 +2193,9 @@ mod tests {
         assert_eq!(ids(lib.listed(Listing::InProgress, 10).unwrap()), [a]);
         let new = lib.listed(Listing::New, 1).unwrap();
         assert_eq!((new[0].id, new[0].podcast_title.as_str()), (c, "Show"));
+        // Listened to back at 0:00, or finished and marked unplayed: not new.
+        lib.save_position(a, 0).unwrap();
+        assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
         lib.checkpoint().unwrap();
         assert!(!lib.cache_missing().unwrap());
         lib.with_db(|db| db.conn().execute("DELETE FROM cache.feed", []).unwrap());

@@ -4,107 +4,100 @@ package io.github.podist.app.playback
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import io.github.podist.app.core.App
-import io.github.podist.app.core.EpisodeSummary
+import io.github.podist.app.core.AppException
+import io.github.podist.app.core.BrowseItem
+import io.github.podist.app.core.BrowseNode
 import io.github.podist.app.core.EpisodeTitles
-import io.github.podist.app.core.ListedEpisode
-import io.github.podist.app.core.Listing
-import io.github.podist.app.core.PodcastSummary
 
 const val ROOT_ID = "root"
-private const val IN_PROGRESS_ID = "in_progress"
-private const val NEW_ID = "new"
+const val IN_PROGRESS_ID = "in_progress"
+const val NEW_ID = "new"
 private const val PODCASTS_ID = "podcasts"
 private const val PODCAST_PREFIX = "podcast:"
 
-/** How many episodes "in progress" and "new" show. */
-private const val LISTED = 50u
-
-/** What the browse tree reads from the library (Rust's [App]; a fake in tests). */
+/** What the browse tree reads from Rust ([App]; a fake in tests). */
 interface BrowseSource {
-    suspend fun podcasts(): List<PodcastSummary>
-
-    suspend fun episodes(podcast: Long): List<EpisodeSummary>
-
-    suspend fun listed(
-        listing: Listing,
-        limit: UInt,
-    ): List<ListedEpisode>
+    /** The children of [node], or null for a podcast that isn't there. */
+    suspend fun children(node: BrowseNode): List<BrowseItem>?
 
     suspend fun titles(episode: Long): EpisodeTitles
 }
 
 fun App.browseSource() =
     object : BrowseSource {
-        override suspend fun podcasts() = this@browseSource.podcasts()
-
-        override suspend fun episodes(podcast: Long) = this@browseSource.episodes(podcast)
-
-        override suspend fun listed(
-            listing: Listing,
-            limit: UInt,
-        ) = listedEpisodes(listing, limit)
+        override suspend fun children(node: BrowseNode) = browseChildren(node)
 
         override suspend fun titles(episode: Long) = episodeTitles(episode)
     }
 
 /**
- * The browse tree for Android Auto and other media browsers (05): root → in progress, new,
- * podcasts → a podcast → its episodes, in the podcast's order. Episodes play by their
- * `episode:<id>` media id, which Rust resolves.
+ * Media3 items for the browse tree Rust builds (05): root → in progress, new, podcasts → a
+ * podcast → its episodes. Here only media ids and the fixed folders' names. Episodes play
+ * by their `episode:<id>` media id, which Rust resolves.
  */
 class BrowseTree(
     private val core: BrowseSource,
     /** A string resource's text. */
     private val text: (Int) -> String,
 ) {
-    fun root(): MediaItem = folder(ROOT_ID, null)
+    fun root(): MediaItem = folder(BrowseNode.Root, "")
 
     /** The children of [parentId], or null if there's no such node. */
-    suspend fun children(parentId: String): List<MediaItem>? =
-        when {
-            parentId == ROOT_ID ->
-                listOf(
-                    folder(IN_PROGRESS_ID, text(R.string.browse_in_progress)),
-                    folder(NEW_ID, text(R.string.browse_new)),
-                    folder(PODCASTS_ID, text(R.string.browse_podcasts)),
-                )
-            parentId == IN_PROGRESS_ID -> listed(Listing.IN_PROGRESS)
-            parentId == NEW_ID -> listed(Listing.NEW)
-            parentId == PODCASTS_ID ->
-                core.podcasts().map { folder(PODCAST_PREFIX + it.id, it.title.ifEmpty { it.feedUrl }) }
-            parentId.startsWith(PODCAST_PREFIX) -> {
-                val id = parentId.removePrefix(PODCAST_PREFIX).toLongOrNull() ?: return null
-                val title = core.podcasts().firstOrNull { it.id == id }?.title ?: return null
-                core.episodes(id).map { episode(it.id, it.title, title) }
+    suspend fun children(parentId: String): List<MediaItem>? {
+        val node = nodeOf(parentId) ?: return null
+        return core.children(node)?.map { child ->
+            when (child) {
+                is BrowseItem.Folder -> folder(child.node, child.title)
+                is BrowseItem.Episode -> episode(child.id, child.title, child.podcastTitle)
             }
-            else -> null
         }
-
-    /** The episode [mediaId] names, with its titles; null for anything else. */
-    suspend fun item(mediaId: String): MediaItem? {
-        val id = episodeOf(mediaId) ?: return null
-        val titles = core.titles(id)
-        return episode(id, titles.title, titles.podcastTitle)
     }
 
-    private suspend fun listed(listing: Listing) = core.listed(listing, LISTED).map { episode(it.id, it.title, it.podcastTitle) }
+    /** The item [mediaId] names (a folder, or an episode with its titles); null if none. */
+    suspend fun item(mediaId: String): MediaItem? {
+        episodeOf(mediaId)?.let { id ->
+            val titles =
+                try {
+                    core.titles(id)
+                } catch (e: AppException) {
+                    return null
+                }
+            return episode(id, titles.title, titles.podcastTitle)
+        }
+        val node = nodeOf(mediaId) ?: return null
+        if (node !is BrowseNode.Podcast) return folder(node, "")
+        // A podcast's name, as its parent lists it.
+        return core
+            .children(BrowseNode.Podcasts)
+            ?.filterIsInstance<BrowseItem.Folder>()
+            ?.firstOrNull { it.node == node }
+            ?.let { folder(node, it.title) }
+    }
 
     private fun folder(
-        id: String,
-        title: String?,
+        node: BrowseNode,
+        title: String,
     ) = MediaItem
         .Builder()
-        .setMediaId(id)
+        .setMediaId(idOf(node))
         .setMediaMetadata(
             MediaMetadata
                 .Builder()
-                .setTitle(title)
+                .setTitle(title.ifEmpty { nameOf(node) })
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
                 .setMediaType(
-                    if (id.startsWith(PODCAST_PREFIX)) MediaMetadata.MEDIA_TYPE_PODCAST else MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                    if (node is BrowseNode.Podcast) MediaMetadata.MEDIA_TYPE_PODCAST else MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
                 ).build(),
         ).build()
+
+    private fun nameOf(node: BrowseNode): String? =
+        when (node) {
+            BrowseNode.InProgress -> text(R.string.browse_in_progress)
+            BrowseNode.New -> text(R.string.browse_new)
+            BrowseNode.Podcasts -> text(R.string.browse_podcasts)
+            else -> null
+        }
 
     private fun episode(
         id: Long,
@@ -123,4 +116,25 @@ class BrowseTree(
                 .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
                 .build(),
         ).build()
+
+    companion object {
+        fun idOf(node: BrowseNode): String =
+            when (node) {
+                BrowseNode.Root -> ROOT_ID
+                BrowseNode.InProgress -> IN_PROGRESS_ID
+                BrowseNode.New -> NEW_ID
+                BrowseNode.Podcasts -> PODCASTS_ID
+                is BrowseNode.Podcast -> PODCAST_PREFIX + node.id
+            }
+
+        fun nodeOf(id: String): BrowseNode? =
+            when {
+                id == ROOT_ID -> BrowseNode.Root
+                id == IN_PROGRESS_ID -> BrowseNode.InProgress
+                id == NEW_ID -> BrowseNode.New
+                id == PODCASTS_ID -> BrowseNode.Podcasts
+                id.startsWith(PODCAST_PREFIX) -> id.removePrefix(PODCAST_PREFIX).toLongOrNull()?.let { BrowseNode.Podcast(it) }
+                else -> null
+            }
+    }
 }

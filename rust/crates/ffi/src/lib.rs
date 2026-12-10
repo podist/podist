@@ -151,22 +151,34 @@ pub struct PodcastSettings {
     pub auto_play_next: bool,
 }
 
-/// Episodes across podcasts (the browse tree, 05).
+/// A node of the browse tree (05): root → in progress, new, podcasts → a podcast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum Listing {
+pub enum BrowseNode {
+    Root,
     /// Started and not played, most recently listened first.
     InProgress,
-    /// Never started and not played, newest first.
+    /// Never listened to and not played, newest first.
     New,
+    Podcasts,
+    Podcast {
+        id: i64,
+    },
 }
 
-/// An episode in a [`Listing`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ListedEpisode {
-    pub id: i64,
-    pub title: String,
-    pub podcast_title: String,
+/// A child in the browse tree.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum BrowseItem {
+    /// A folder. `title` is empty for the fixed ones (root's children): Kotlin names them.
+    Folder { node: BrowseNode, title: String },
+    Episode {
+        id: i64,
+        title: String,
+        podcast_title: String,
+    },
 }
+
+/// How many episodes "in progress" and "new" list.
+const LISTED: u32 = 50;
 
 /// What to show for an episode as now playing.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -312,6 +324,64 @@ fn open_episode(
         start_ms: start,
         skipped_intro,
     })
+}
+
+/// The browse tree's children of `node` (05); `None` for a podcast that isn't there.
+fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>, LibraryError> {
+    let folder = |node| BrowseItem::Folder {
+        node,
+        title: String::new(),
+    };
+    let listed = |listing| -> Result<_, LibraryError> {
+        Ok(library
+            .listed(listing, LISTED)?
+            .into_iter()
+            .map(|e| BrowseItem::Episode {
+                id: e.id,
+                title: e.title,
+                podcast_title: e.podcast_title,
+            })
+            .collect())
+    };
+    let podcast_title = |p: &library::Podcast| {
+        if p.title.is_empty() {
+            p.feed_url.clone()
+        } else {
+            p.title.clone()
+        }
+    };
+    Ok(Some(match node {
+        BrowseNode::Root => vec![
+            folder(BrowseNode::InProgress),
+            folder(BrowseNode::New),
+            folder(BrowseNode::Podcasts),
+        ],
+        BrowseNode::InProgress => listed(library::Listing::InProgress)?,
+        BrowseNode::New => listed(library::Listing::New)?,
+        BrowseNode::Podcasts => library
+            .podcasts()?
+            .iter()
+            .map(|p| BrowseItem::Folder {
+                node: BrowseNode::Podcast { id: p.id },
+                title: podcast_title(p),
+            })
+            .collect(),
+        BrowseNode::Podcast { id } => {
+            let Some(podcast) = library.podcasts()?.into_iter().find(|p| p.id == id) else {
+                return Ok(None);
+            };
+            let title = podcast_title(&podcast);
+            library
+                .episodes(id)?
+                .into_iter()
+                .map(|e| BrowseItem::Episode {
+                    id: e.id,
+                    title: e.title,
+                    podcast_title: title.clone(),
+                })
+                .collect()
+        }
+    }))
 }
 
 /// Saves one of the player's reports, or checkpoints (on the saver thread). Playback
@@ -571,32 +641,16 @@ impl App {
             .await
     }
 
-    /// Up to `limit` episodes across podcasts for `listing` (the browse tree, 05).
+    /// The children of a browse node (05), or `None` for a podcast that isn't there.
     ///
     /// # Errors
     /// If the library fails.
-    pub async fn listed_episodes(
+    pub async fn browse_children(
         &self,
-        listing: Listing,
-        limit: u32,
-    ) -> Result<Vec<ListedEpisode>, AppError> {
+        node: BrowseNode,
+    ) -> Result<Option<Vec<BrowseItem>>, AppError> {
         let library = Arc::clone(&self.library);
-        let listing = match listing {
-            Listing::InProgress => library::Listing::InProgress,
-            Listing::New => library::Listing::New,
-        };
-        self.blocking(move || {
-            Ok(library
-                .listed(listing, limit)?
-                .into_iter()
-                .map(|e| ListedEpisode {
-                    id: e.id,
-                    title: e.title,
-                    podcast_title: e.podcast_title,
-                })
-                .collect())
-        })
-        .await
+        self.blocking(move || Ok(browse(&library, node)?)).await
     }
 
     /// An episode's title and podcast, e.g. after the player moved on to it by itself.
@@ -1982,12 +2036,7 @@ mod tests {
         assert_eq!(app.episode_titles(two).await.unwrap().title, "Two");
         assert!(app.episode_titles(999).await.is_err());
         assert!(!app.cache_missing().await.unwrap());
-        let new = app.listed_episodes(Listing::New, 10).await.unwrap();
-        assert!(new.iter().all(|e| e.podcast_title == "S"));
-        assert_eq!(
-            app.listed_episodes(Listing::InProgress, 10).await.unwrap(),
-            []
-        );
+        check_browse(&app, id).await;
         app.checkpoint_db();
         let item = |e: i64| u64::try_from(e).unwrap();
         app.load_episode(one, Some(0));
@@ -2053,6 +2102,50 @@ mod tests {
         wait_until("the log is empty", || {
             std::fs::metadata(&wal).unwrap().len() == 0
         });
+    }
+
+    /// The browse tree of a library with one podcast `id` ("S", 3 episodes, none heard).
+    async fn check_browse(app: &App, id: i64) {
+        // The browse tree.
+        let root = app
+            .browse_children(BrowseNode::Root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(root.len(), 3);
+        let podcasts = app
+            .browse_children(BrowseNode::Podcasts)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            podcasts,
+            [BrowseItem::Folder {
+                node: BrowseNode::Podcast { id },
+                title: "S".into()
+            }]
+        );
+        let episodes = app
+            .browse_children(BrowseNode::Podcast { id })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&episodes[0], BrowseItem::Episode { podcast_title, .. } if podcast_title == "S")
+        );
+        assert_eq!(episodes.len(), 3);
+        let new = app.browse_children(BrowseNode::New).await.unwrap().unwrap();
+        assert_eq!(new.len(), 3, "nothing listened to yet");
+        assert_eq!(
+            app.browse_children(BrowseNode::InProgress).await.unwrap(),
+            Some(vec![])
+        );
+        assert_eq!(
+            app.browse_children(BrowseNode::Podcast { id: 999 })
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     fn wav_opened(seconds: u32) -> Result<Opened, String> {
