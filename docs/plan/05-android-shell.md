@@ -11,7 +11,11 @@ backup configuration, the JNI init shim, and Android-only settings intents.
   far: `RefreshWorker` (periodic, 6 h) refreshes and starts `DownloadWorker` when the plan
   wants downloads; `DownloadWorker` downloads one episode per run and queues the next (04,
   D57). Free space from `StatFs` on `PodistCore.downloadDir`; metered from the work's own
-  network's capabilities.
+  network's capabilities. Tapped downloads go through `UserDownloads.start`: a
+  user-initiated job (`UserDownloadJobService`, its own JobScheduler namespace) on API 34+,
+  expedited `UserDownloadWorker` below; the UI watches `UserDownloads.running`/`ended`.
+  A failure is final (Rust already retried, 04); a job the system stops comes back and
+  resumes. A tap on an episode whose job is pending doesn't reschedule it.
 - `bindings`: generated UniFFI Kotlin (JNA aar dependency), `NativeInit`, and the vendored
   rustls-platform-verifier Kotlin component (D30). R8 keep rules for JNA, generated classes
   and the verifier ship as consumer rules.
