@@ -105,3 +105,87 @@ pub async fn serve_audio(
     });
     (url, heads)
 }
+
+/// Version `v` of a dynamically assembled episode (08 DAI test server): different bytes
+/// and a different length each time.
+pub fn dai_body(v: usize) -> Vec<u8> {
+    let len = 40_000 + v * 997;
+    (0..len).map(|i| ((i * 7 + v * 31) % 251) as u8).collect()
+}
+
+/// The DAI test server (08, L1): serves `feed` for any path but `/ep.mp3`; there every
+/// request gets a new version (`dai_body`, `ETag: "v<n>"`). A `Range` request is, at
+/// random, answered whole (If-Range honoured: the file changed) or with a 206 from the new
+/// version (If-Range ignored), with its own ETag or none; any response may be cut short.
+/// `seed` makes a run repeatable.
+pub async fn serve_dai(feed: impl Fn(&str) -> String, seed: u64) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let feed = feed(&url);
+    tokio::spawn(async move {
+        let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut version = 0;
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                match sock.read(&mut buf).await {
+                    Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+            let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            if !head.contains("/ep.mp3") {
+                let _ = sock
+                    .write_all(response("200 OK", "", &feed).as_bytes())
+                    .await;
+                continue;
+            }
+            version += 1;
+            let body = dai_body(version);
+            let total = body.len();
+            let range = head
+                .lines()
+                .find_map(|l| l.strip_prefix("range: bytes="))
+                .and_then(|r| r.split('-').next()?.trim().parse::<usize>().ok())
+                .filter(|&s| s < total);
+            let etag = if next() % 4 == 0 {
+                String::new()
+            } else {
+                format!("ETag: \"v{version}\"\r\n")
+            };
+            let (status, extra, from) = match range {
+                Some(s) if next() % 2 == 0 => (
+                    "206 Partial Content",
+                    format!("Content-Range: bytes {s}-{}/{total}\r\n", total - 1),
+                    s,
+                ),
+                _ => ("200 OK", String::new(), 0),
+            };
+            let mut reply = format!(
+                "HTTP/1.1 {status}\r\n{etag}{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                total - from
+            )
+            .into_bytes();
+            let send = &body[from..];
+            // Half the responses end early, anywhere in the body.
+            let cut = if next() % 2 == 0 {
+                usize::try_from(next()).unwrap_or(0) % send.len().max(1)
+            } else {
+                send.len()
+            };
+            reply.extend_from_slice(&send[..cut]);
+            let _ = sock.write_all(&reply).await;
+        }
+    });
+    url
+}

@@ -107,7 +107,10 @@ pub async fn fetch(
                 Some((start, total))
                     if resume.is_some()
                         && start == have
-                        && (known.total.is_none() || total == known.total) =>
+                        && (known.total.is_none() || total == known.total)
+                        // A server that ignores If-Range may send another file's bytes;
+                        // a validator it does send must be the one we resume.
+                        && validator(&response).is_none_or(|v| known.validator.as_ref() == Some(&v)) =>
                 {
                     (true, total)
                 }
@@ -387,6 +390,30 @@ mod tests {
             b"fresh",
             "total changed 11 → 13"
         );
+    }
+
+    #[tokio::test]
+    async fn a_continuation_of_another_file_is_not_appended() {
+        // Same length, but the 206 says it's another file: start over, never splice.
+        let (url, _s) = serve_seq(vec![
+            response(
+                "206 Partial Content",
+                "ETag: \"e2\"\r\nContent-Range: bytes 5-10/11\r\n",
+                " WORLD",
+            ),
+            response("200 OK", "ETag: \"e2\"\r\n", "HELLO WORLD"),
+        ])
+        .await;
+        let part = part_path("other.part");
+        std::fs::write(&part, b"hello").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: Some(11),
+        };
+        fetch_t(&http(), &url, &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), b"HELLO WORLD");
     }
 
     #[tokio::test]

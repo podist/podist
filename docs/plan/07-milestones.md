@@ -108,12 +108,15 @@ starting at its skip point. `am kill` and reboot resume the last episode; backup
 Accept: search works with the key removed; now-playing artwork is the original resolution.
 
 ## M5 — Downloads (R11, R12, L1, L4)
-- [ ] Downloader with If-Range integrity rules; single-writer `.part` read by streaming (D23)
+- [x] Downloader with If-Range integrity rules; single-writer `.part` read by streaming (D23)
       (ahead of M3, D45). Downloader done: emulator downloads real episodes; killed
       mid-download it resumes or restarts per the rules, and the file decodes cleanly.
       Streaming from the `.part` done: an episode tapped on the podcast screen plays while it
       downloads (emulator: playing at 9.7 of ~40 MB). Reads past the frontier wait (D55; no
-      `RangeSource`): M4A and Ogg, whose readers look at the end, wait for the whole file
+      `RangeSource`): M4A and Ogg, whose readers look at the end, wait for the whole file.
+      DAI test server (08): 40 seeded runs, new body and length per request, If-Range
+      honoured or ignored, cut connections; no downloaded, kept or streamed bytes ever mix
+      versions (a 206 whose validator differs is now refused too)
 - [ ] Streaming starts faster (user, 2026-12-10: noticeably slow). The slow case is a resume
       or seek past the download, which waits for it (D55): now shown as "loading · 58%
       downloaded, playing from 89%" in now playing and the mini player (done). A start from
