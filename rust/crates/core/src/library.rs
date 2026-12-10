@@ -968,6 +968,32 @@ impl Library {
         .ok_or(LibraryError::NotFound)
     }
 
+    /// Checkpoints `userdata.db` before a backup could copy it (05).
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn checkpoint(&self) -> Result<(), LibraryError> {
+        self.with_db(Db::checkpoint)?;
+        Ok(())
+    }
+
+    /// Whether there are podcasts but nothing cached for any of them, as after a backup is
+    /// restored (it brings `userdata.db` alone): refreshing rebuilds the cache (03). One
+    /// podcast whose feed can't be fetched doesn't count: that would refresh every start.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn cache_missing(&self) -> Result<bool, LibraryError> {
+        Ok(self.with_db(|db| {
+            db.conn().query_row(
+                "SELECT EXISTS (SELECT 1 FROM subscription)
+                   AND NOT EXISTS (SELECT 1 FROM cache.feed)",
+                [],
+                |r| r.get(0),
+            )
+        })?)
+    }
+
     /// The episode played last, if it's still in the library.
     ///
     /// # Errors
@@ -2100,6 +2126,10 @@ mod tests {
         assert_eq!(lib.next_episode(a).unwrap(), None, "auto-play off");
         assert!(matches!(lib.next_episode(999), Err(LibraryError::NotFound)));
         assert_eq!(lib.titles(a).unwrap(), ("A".into(), "Show".into()));
+        lib.checkpoint().unwrap();
+        assert!(!lib.cache_missing().unwrap());
+        lib.with_db(|db| db.conn().execute("DELETE FROM cache.feed", []).unwrap());
+        assert!(lib.cache_missing().unwrap(), "as after a restore");
         assert!(matches!(lib.titles(999), Err(LibraryError::NotFound)));
         assert!(matches!(
             lib.set_auto_play_next(999, true),

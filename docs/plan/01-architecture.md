@@ -134,7 +134,8 @@ pub trait AppEvents: Send + Sync {
   `mark_played`, `set_podcast_skip_and_tail`, `EpisodeSummary.played`,
   `PodcastSettings.{skip_start_s, played_tail_s}` and `PlayerState.skipped_intro_ms`.
   Auto-play next adds `AppEvents::item_advanced`, `episode_titles`,
-  `set_podcast_auto_play` and `PodcastSettings.auto_play_next`.
+  `set_podcast_auto_play` and `PodcastSettings.auto_play_next`. Backup adds
+  `checkpoint_db` (non-blocking) and `cache_missing` (a restore: refresh rebuilds).
 - Each control call returns its command number; `PlayerState.last_command` is the last one
   handled, so a state that carries it already reflects the call. `RustPlayer` keeps Media3's
   expected state (e.g. the seek target) until then instead of showing a stale state.

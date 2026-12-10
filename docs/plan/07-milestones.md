@@ -89,7 +89,9 @@ tasks below.
 - [x] Position persisted; resume after `am kill`; playback resumption after reboot (emulator:
       position kept across a kill, tapping resumes, a media key with the app gone resumes the
       last episode; reboot is checked on a device, 08 B)
-- [ ] Auto Backup rules + WAL checkpoint on background
+- [x] Auto Backup rules + WAL checkpoint on background: `userdata.db` only; checkpoint when
+      the activity stops and the service ends; a restore with no cache refreshes on start
+      (emulator: backup, uninstall, reinstall → podcasts, played marks and positions back)
 Accept: subscribe to 3 real feeds; finish an episode; next plays in the configured order,
 starting at its skip point. `am kill` and reboot resume the last episode; backup restore
 (08 D) brings back podcasts and positions after the cache rebuilds.

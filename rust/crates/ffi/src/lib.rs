@@ -235,6 +235,16 @@ pub struct App {
     library: Arc<Library>,
     search: Arc<Search>,
     player: Player,
+    /// The saver thread's queue: a checkpoint sent here follows the saves before it.
+    saver: std::sync::Mutex<std::sync::mpsc::Sender<Saved>>,
+}
+
+/// What the saver thread does, in order.
+#[derive(Clone, Copy)]
+enum Saved {
+    Report(Report),
+    /// Checkpoint `userdata.db` (05).
+    Checkpoint,
 }
 
 impl std::fmt::Debug for App {
@@ -287,8 +297,28 @@ fn open_episode(
     })
 }
 
-/// Saves one of the player's reports (on the saver thread).
-fn save(library: &Library, report: Report) {
+/// Saves one of the player's reports, or checkpoints (on the saver thread). Playback
+/// stopping (a pause, switch or end) checkpoints too: the process may be killed in the
+/// background before anything else does, and a backup copies `userdata.db` alone (05).
+fn save(library: &Library, saved: Saved) {
+    let report = match saved {
+        Saved::Checkpoint => {
+            let _ = library.checkpoint();
+            return;
+        }
+        Saved::Report(report) => report,
+    };
+    let stopped = matches!(
+        report,
+        Report::Position { stopped: true, .. } | Report::Finished { .. }
+    );
+    save_report(library, report);
+    if stopped {
+        let _ = library.checkpoint();
+    }
+}
+
+fn save_report(library: &Library, report: Report) {
     let episode = |item: u64| i64::try_from(item).ok();
     match report {
         Report::Speed { item, speed } => {
@@ -491,6 +521,27 @@ impl App {
             Ok(library.set_skip_and_tail(podcast, skip_start_s, played_tail_s)?)
         })
         .await
+    }
+
+    /// Checkpoints `userdata.db` (when the app goes to the background), so a backup of it
+    /// alone has everything (05). Runs off the caller's thread.
+    pub fn checkpoint_db(&self) {
+        // After the saves already queued (the last position on a stop).
+        let saver = self
+            .saver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = saver.send(Saved::Checkpoint);
+    }
+
+    /// Whether any podcast has nothing cached, as after a backup is restored: refreshing
+    /// rebuilds the cache (03).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn cache_missing(&self) -> Result<bool, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.cache_missing()?)).await
     }
 
     /// Turns auto-play next on or off for the podcast (R5).
@@ -702,7 +753,8 @@ impl App {
         ));
         // The player's reports (speed, position) are saved in the order they happen, off
         // its thread.
-        let (reports, received) = std::sync::mpsc::channel::<Report>();
+        let (reports, received) = std::sync::mpsc::channel::<Saved>();
+        let saver = reports.clone();
         let store = Arc::clone(&library);
         std::thread::Builder::new()
             .name("podist-save".into())
@@ -738,7 +790,7 @@ impl App {
             make_sink,
             events,
             Box::new(move |report| {
-                let _ = reports.send(report);
+                let _ = reports.send(Saved::Report(report));
             }),
             next,
         ) {
@@ -756,6 +808,7 @@ impl App {
             library,
             search,
             player,
+            saver: std::sync::Mutex::new(saver),
         }))
     }
 
@@ -1883,6 +1936,8 @@ mod tests {
         let (one, two, three) = (eps[0].id, eps[1].id, eps[2].id);
         assert_eq!(app.episode_titles(two).await.unwrap().title, "Two");
         assert!(app.episode_titles(999).await.is_err());
+        assert!(!app.cache_missing().await.unwrap());
+        app.checkpoint_db();
         let item = |e: i64| u64::try_from(e).unwrap();
         app.load_episode(one, Some(0));
         app.play();
@@ -1929,6 +1984,24 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(*events.advanced.lock().unwrap(), [item(two)]);
         assert_ne!(app.player_state().item_id, Some(item(three)));
+    }
+
+    #[test]
+    fn a_checkpoint_empties_the_log_after_the_saves_queued() {
+        let config = config();
+        let app = App::build(
+            &config,
+            Arc::new(Recorder::default()),
+            Box::new(default_sink),
+        )
+        .unwrap();
+        let wal = std::path::Path::new(&config.data_dir).join("userdata.db-wal");
+        // Opening wrote the schema into the log.
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        app.checkpoint_db();
+        wait_until("the log is empty", || {
+            std::fs::metadata(&wal).unwrap().len() == 0
+        });
     }
 
     fn wav_opened(seconds: u32) -> Result<Opened, String> {

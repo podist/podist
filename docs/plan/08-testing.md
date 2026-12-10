@@ -58,7 +58,8 @@ C. Downloads
 
 D. Backup and Android Auto
 - [ ] `adb shell bmgr backupnow io.github.podist.app`, uninstall, reinstall, restore →
-      podcasts, positions and settings return; no audio files restored
+      podcasts, positions and settings return; no audio files restored (emulator, local transport:
+      passes in M3; device check pending)
 - [ ] Headset next/previous behave exactly like in-app forward/back (single and double)
 - [ ] (M10) Android Auto in DHU shows the browse tree after enabling Unknown sources
 - [ ] (M10) In-app Android Auto help matches the screens on a Pixel and a Samsung

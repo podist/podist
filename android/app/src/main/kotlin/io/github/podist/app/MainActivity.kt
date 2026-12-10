@@ -41,7 +41,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as PodistApplication
+        if (app.ready) app.library.rebuildIfRestored()
         setContent { Root(app) }
+    }
+
+    /** In the background a backup may copy userdata.db: its log goes into it first (05). */
+    override fun onStop() {
+        super.onStop()
+        val app = application as PodistApplication
+        if (app.ready) app.core.checkpointDb()
     }
 }
 

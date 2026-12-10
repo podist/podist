@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- API 28-30 rules. Back up nothing until M3, which includes only userdata.db (05, D25). -->
+<!-- API 28-30: userdata.db only (05, D10, D25); cache.db, downloads and artwork are rebuilt. -->
 <full-backup-content>
-    <exclude domain="root" path="." />
-    <exclude domain="file" path="." />
-    <exclude domain="database" path="." />
-    <exclude domain="sharedpref" path="." />
-    <exclude domain="external" path="." />
+    <include domain="file" path="userdata.db" />
 </full-backup-content>
