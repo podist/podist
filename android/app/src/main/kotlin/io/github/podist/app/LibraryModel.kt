@@ -170,14 +170,13 @@ class LibraryModel(
 
     init {
         scope.launch {
-            UserDownloads.running.collect { now ->
-                if ((downloading - now).isNotEmpty()) downloadsChanged++
-                downloading = now
-            }
+            UserDownloads.running.collect { downloading = it }
         }
         scope.launch {
-            UserDownloads.failures.collect { (episode, e) ->
-                podcastOf.remove(episode)?.let { podcastFailure = it to Notice.Failed(e.failure(), e.message.orEmpty()) }
+            UserDownloads.ended.collect { (episode, e) ->
+                downloadsChanged++
+                val podcast = podcastOf.remove(episode)
+                if (e != null && podcast != null) podcastFailure = podcast to Notice.Failed(e.failure(), e.message.orEmpty())
             }
         }
     }

@@ -40,13 +40,13 @@ private const val NAMESPACE = "user-downloads"
  */
 object UserDownloads {
     private val runningNow = MutableStateFlow(emptySet<Long>())
-    private val failed = MutableSharedFlow<Pair<Long, AppException>>(extraBufferCapacity = 16)
+    private val endedNow = MutableSharedFlow<Pair<Long, AppException?>>(extraBufferCapacity = 64)
 
     /** Episodes asked for and not finished yet (in this process). */
     val running: StateFlow<Set<Long>> = runningNow.asStateFlow()
 
-    /** A tapped download that failed, and why. */
-    val failures: SharedFlow<Pair<Long, AppException>> = failed.asSharedFlow()
+    /** Each tapped download that ended: with why, if it failed. */
+    val ended: SharedFlow<Pair<Long, AppException?>> = endedNow.asSharedFlow()
 
     /** Starts downloading [episode]; called while the app is visible (a user action). */
     fun start(
@@ -54,10 +54,14 @@ object UserDownloads {
         episode: Long,
     ) {
         if (episode in runningNow.value) return
-        runningNow.update { it + episode }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // Already scheduled (e.g. restarted after the process died): scheduling the same
+            // id again would replace it and start over.
+            if (scheduler(context).getPendingJob(jobId(episode)) != null) return
+            runningNow.update { it + episode }
             startJob(context, episode)
         } else {
+            runningNow.update { it + episode }
             val request =
                 OneTimeWorkRequestBuilder<UserDownloadWorker>()
                     .setInputData(workDataOf(EPISODE to episode))
@@ -80,24 +84,38 @@ object UserDownloads {
                 .setRequiredNetwork(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build())
                 .setExtras(PersistableBundle().apply { putLong(EPISODE, episode) })
                 .build()
-        val scheduled = scheduler(context).schedule(job) == JobScheduler.RESULT_SUCCESS
-        if (!scheduled) runningNow.update { it - episode }
+        if (scheduler(context).schedule(job) != JobScheduler.RESULT_SUCCESS) {
+            end(episode, AppException.Internal("the system refused the download job"))
+        }
     }
 
-    /** Downloads [episode] (from the job or the worker); false if it failed. */
+    /**
+     * Downloads [episode] (from the job or the worker); false if it failed. A failure is
+     * final: Rust has already retried (04). Cancelled (the system stopped the job, which
+     * comes back), it stays running.
+     */
     internal suspend fun run(
         podist: PodistCore,
         episode: Long,
-    ): Boolean =
-        try {
+    ): Boolean {
+        runningNow.update { it + episode }
+        return try {
             podist.core.downloadNow(episode)
+            end(episode, null)
             true
         } catch (e: AppException) {
-            failed.tryEmit(episode to e)
+            end(episode, e)
             false
-        } finally {
-            runningNow.update { it - episode }
         }
+    }
+
+    private fun end(
+        episode: Long,
+        error: AppException?,
+    ) {
+        runningNow.update { it - episode }
+        endedNow.tryEmit(episode to error)
+    }
 
     /** Our own job namespace, so ids can't collide with WorkManager's jobs. */
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -118,5 +136,5 @@ class UserDownloadWorker(
         return if (UserDownloads.run(podist, episode)) Result.success() else Result.failure()
     }
 
-    override suspend fun getForegroundInfo(): ForegroundInfo = downloadForegroundInfo(applicationContext)
+    override suspend fun getForegroundInfo(): ForegroundInfo = downloadForegroundInfo(applicationContext, USER_DOWNLOAD_NOTIFICATION_ID)
 }

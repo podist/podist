@@ -29,7 +29,7 @@ class UserDownloadJobService : JobService() {
         // Only scheduled on API 34+ (UserDownloads.start).
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         if (podist == null || !podist.ready || episode < 0) return false
-        setNotification(params, DOWNLOAD_NOTIFICATION_ID, downloadNotification(this), JOB_END_NOTIFICATION_POLICY_REMOVE)
+        setNotification(params, USER_DOWNLOAD_NOTIFICATION_ID, downloadNotification(this), JOB_END_NOTIFICATION_POLICY_REMOVE)
         jobs[params.jobId] =
             scope.launch {
                 UserDownloads.run(podist, episode)
