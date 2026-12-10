@@ -20,7 +20,9 @@ Covers R11, R12, L1, L4.
   stays one intact response.
 - A web page (`text/html`, XHTML) is never an episode: the download fails (`NotAudio`) at
   once, without writing anything or trying again, rather than recording a page as the file.
-- Max 2 concurrent downloads. Exponential backoff, 3 attempts, then `failed`.
+- Max 2 concurrent downloads; one waiting for a slot is `queued` (reset to `none` on
+  start, as nothing waits after a restart) and doesn't hold its episode's writer lock, so
+  playing the episode isn't held up. Exponential backoff, 3 attempts, then `failed`.
 - Downloads started by playback (streaming) on a metered network run at full speed until
   5 min of audio past the playback position, then stay 5 min ahead (D27). Unmetered: full speed.
 - The downloader is the only writer of the `.part` file, always in order from byte 0.

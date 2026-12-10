@@ -215,6 +215,8 @@ pub struct DownloadItem {
     pub bytes: Option<u64>,
     /// The file's length, if known.
     pub total: Option<u64>,
+    /// Where listening stopped; 0 if never started.
+    pub position_ms: u64,
 }
 
 /// How far an episode's download has got.
@@ -647,13 +649,23 @@ impl App {
                 .downloads()?
                 .into_iter()
                 .map(|d| {
-                    let running = library.download_progress(d.id);
+                    // Queued: waiting for a slot, not running (its frontier may already
+                    // exist, at 0 bytes).
+                    let running = (d.download != library::DownloadState::Queued)
+                        .then(|| library.download_progress(d.id))
+                        .flatten();
                     let complete = d.download == library::DownloadState::Complete;
                     DownloadItem {
                         id: d.id,
                         title: d.title,
                         podcast_title: d.podcast_title,
-                        download: d.download.into(),
+                        // Running is running, also over a finished file gone missing.
+                        download: if running.is_some() {
+                            DownloadState::Partial
+                        } else {
+                            d.download.into()
+                        },
+                        position_ms: d.position_ms,
                         bytes: running
                             .map(|(bytes, _)| bytes)
                             .or(d.bytes.filter(|_| complete)),

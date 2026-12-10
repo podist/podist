@@ -349,7 +349,7 @@ private fun PodcastSettingsSection(
 }
 
 @Composable
-private fun failureText(
+internal fun failureText(
     failure: Failure,
     detail: String,
 ): String =
@@ -501,6 +501,12 @@ fun PodcastScreen(
                         e.id,
                         e.id in model.downloading || e.download == DownloadState.PARTIAL,
                     )
+                // It ended (finished or failed): the row's state is stale until a reload.
+                var wasRunning by remember { mutableStateOf(false) }
+                LaunchedEffect(progress != null) {
+                    if (progress == null && wasRunning) model.downloadEnded()
+                    wasRunning = progress != null
+                }
                 when {
                     progress != null -> BasicText(downloadingText(progress), style = dim)
                     e.id in model.downloading -> BasicText(stringResource(R.string.episode_downloading), style = dim)

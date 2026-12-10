@@ -72,6 +72,11 @@ impl Db {
             "DELETE FROM cache.feed WHERE subscription_id NOT IN (SELECT id FROM main.subscription)",
             [],
         )?;
+        // Downloads waiting for a slot when the app last stopped aren't waiting any more.
+        conn.execute(
+            "UPDATE cache.episode SET download_state = 'none' WHERE download_state = 'queued'",
+            [],
+        )?;
         Ok(Self { conn })
     }
 
@@ -170,8 +175,9 @@ mod tests {
             c.execute_batch(
                 "INSERT INTO subscription (id, feed_url, added_at) VALUES (1, 'https://a/', 0);
                  INSERT INTO cache.feed (subscription_id, title) VALUES (1, 'A'), (2, 'gone');
-                 INSERT INTO cache.episode (subscription_id, guid, title, enclosure_url)
-                   VALUES (1, 'a1', 'A1', 'https://a/1.mp3'), (2, 'g1', 'G1', 'https://g/1.mp3');",
+                 INSERT INTO cache.episode (subscription_id, guid, title, enclosure_url, download_state)
+                   VALUES (1, 'a1', 'A1', 'https://a/1.mp3', 'queued'),
+                          (2, 'g1', 'G1', 'https://g/1.mp3', 'none');",
             )
             .unwrap();
         }
@@ -189,6 +195,14 @@ mod tests {
             .query_row("SELECT count(*) FROM cache.episode", [], |r| r.get(0))
             .unwrap();
         assert_eq!(episodes, 1, "the orphan's episodes go with it");
+        let queued: i64 = c
+            .query_row(
+                "SELECT count(*) FROM cache.episode WHERE download_state = 'queued'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(queued, 0, "nothing waits for a slot after a restart");
         let mode: String = c
             .pragma_query_value(Some("cache"), "journal_mode", |r| r.get(0))
             .unwrap();

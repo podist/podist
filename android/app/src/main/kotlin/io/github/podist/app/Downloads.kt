@@ -11,7 +11,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -42,17 +46,18 @@ fun DownloadsScreen(
     controller: MediaController?,
     style: TextStyle,
 ) {
+    var failure by remember { mutableStateOf<Notice.Failed?>(null) }
     val downloads =
         produceState<List<DownloadItem>?>(null, core) {
             while (true) {
                 // Only while frames are drawn: nothing runs with the screen off.
                 withFrameMillis { }
-                value =
-                    try {
-                        core.downloads()
-                    } catch (e: AppException) {
-                        value
-                    }
+                try {
+                    value = core.downloads()
+                    failure = null
+                } catch (e: AppException) {
+                    failure = Notice.Failed(e.failure(), e.message.orEmpty())
+                }
                 delay(REFRESH_MS)
             }
         }.value
@@ -64,6 +69,7 @@ fun DownloadsScreen(
         item(key = "header") {
             Column {
                 BasicText(stringResource(R.string.library_downloads), style = style.copy(fontSize = 28.sp))
+                failure?.let { BasicText(failureText(it.failure, it.detail), style = style, modifier = Modifier.padding(top = 16.dp)) }
                 if (downloads?.isEmpty() == true) {
                     BasicText(stringResource(R.string.downloads_empty), style = style, modifier = Modifier.padding(top = 16.dp))
                 }
@@ -77,7 +83,7 @@ fun DownloadsScreen(
                     modifier =
                         Modifier.clickable {
                             controller?.let { c ->
-                                playEpisode(c, d.id, d.title, d.podcastTitle, null)
+                                playEpisode(c, d.id, d.title, d.podcastTitle, d.positionMs.toLong())
                                 model.openNowPlaying()
                             }
                         },
@@ -89,7 +95,7 @@ fun DownloadsScreen(
     }
 }
 
-/** "downloaded · 34 MB", "downloading · 34%", "download stopped · 12 MB of 40 MB"… */
+/** "downloaded · 34 MB", "downloading · 34%", "download stopped · 40 MB file"… */
 @Composable
 private fun downloadStatus(d: DownloadItem): String {
     val context = LocalContext.current
@@ -104,9 +110,10 @@ private fun downloadStatus(d: DownloadItem): String {
         DownloadState.FAILED -> stringResource(R.string.download_failed)
         DownloadState.PARTIAL, DownloadState.NONE ->
             when {
+                // Bytes are only reported while it runs; otherwise it has stopped.
                 bytes != null -> downloadingText(DownloadProgress(bytes, total))
                 total != null -> stringResource(R.string.download_stopped_size, size(total))
-                else -> stringResource(R.string.episode_downloading)
+                else -> stringResource(R.string.download_stopped)
             }
     }
 }

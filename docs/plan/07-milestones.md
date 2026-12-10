@@ -121,8 +121,8 @@ Accept: search works with the key removed; now-playing artwork is the original r
       tritondigital, a TLS handshake each). Look at: warm connections, starting the request
       sooner, probing less before the first audio
 - [x] Download progress: on the podcast screen's episode rows, and a downloads view (06's
-      library pivot `downloads`; interim link on the library) listing what's downloading
-      and downloaded, with progress (user, 2026-12-10; emulator)
+      library pivot `downloads`; an interim link on the library, D49) listing what's
+      waiting, downloading and downloaded, with progress (user, 2026-12-10; emulator)
 - [ ] Metered pacing for playback-started downloads (D27)
 - [ ] Plan + cleanup pure functions with tests; reports in settings
 - [ ] WorkManager refresh/download workers; UIDT for user downloads

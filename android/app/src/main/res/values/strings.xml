@@ -21,6 +21,7 @@
     <string name="download_queued">waiting to download</string>
     <string name="download_failed">download failed</string>
     <string name="download_stopped_size">download stopped · %1$s file</string>
+    <string name="download_stopped">download stopped</string>
     <string name="download_progress">downloading · %1$d%%</string>
     <string name="download_progress_bytes">downloading · %1$s</string>
     <string name="library_search">search podcasts</string>

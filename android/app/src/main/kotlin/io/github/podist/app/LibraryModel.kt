@@ -166,6 +166,11 @@ class LibraryModel(
     var downloadsChanged by mutableStateOf(0)
         private set
 
+    /** A download seen running has ended (e.g. one started by playback): reload. */
+    fun downloadEnded() {
+        downloadsChanged++
+    }
+
     /** The last failure of a podcast-screen action and its podcast (shown only there). */
     var podcastFailure by mutableStateOf<Pair<Long, Notice.Failed>?>(null)
         private set
