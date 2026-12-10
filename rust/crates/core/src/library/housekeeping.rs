@@ -35,6 +35,8 @@ pub struct PlanReport {
     pub downloaded: Vec<(i64, Want)>,
     pub failed: Vec<(i64, Want, String)>,
     pub skipped: Vec<(i64, Want, Skip)>,
+    /// Planned downloads left for a later run (past `max`).
+    pub remaining: usize,
 }
 
 const CAP_KEY: &str = "download_cap_bytes";
@@ -249,8 +251,19 @@ impl Library {
         Ok(deleted)
     }
 
-    /// Downloads what the plan says (04), in priority order. Returns what was downloaded,
-    /// what failed, and what was skipped and why.
+    /// How many downloads the plan wants now (nothing is downloaded): whether a download
+    /// run is worth starting.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn planned_downloads(&self, free_bytes: u64, metered: bool) -> Result<usize, LibraryError> {
+        Ok(plan::plan(&self.plan_inputs(free_bytes, metered)?)
+            .download
+            .len())
+    }
+
+    /// Downloads what the plan says (04), in priority order, at most `max` of them. Returns
+    /// what was downloaded, what failed, what was skipped and why, and how many are left.
     ///
     /// # Errors
     /// If the database fails (a failed download is reported, not an error).
@@ -259,9 +272,13 @@ impl Library {
         free_bytes: u64,
         metered: bool,
         holding: &[i64],
+        max: usize,
     ) -> Result<PlanReport, LibraryError> {
         let inputs = self.plan_inputs(free_bytes, metered)?;
-        let decided = plan::plan(&inputs);
+        let mut decided = plan::plan(&inputs);
+        // At most `max` now (a bounded batch, 04); the rest is left for the next run.
+        let remaining = decided.download.len().saturating_sub(max);
+        decided.download.truncate(max);
         // Room for what's about to download: played downloads go first (04).
         let room: u64 = decided
             .download
@@ -280,6 +297,7 @@ impl Library {
         }
         let mut report = PlanReport {
             skipped: decided.skipped,
+            remaining,
             ..PlanReport::default()
         };
         for (episode, why) in decided.download {

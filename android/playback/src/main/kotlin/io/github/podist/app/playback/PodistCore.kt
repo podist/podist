@@ -2,6 +2,7 @@
 package io.github.podist.app.playback
 
 import io.github.podist.app.core.App
+import java.io.File
 
 /** What the playback service needs from the process; the `Application` provides it. */
 interface PodistCore {
@@ -13,4 +14,7 @@ interface PodistCore {
 
     /** Rust's callbacks as flows. */
     val events: PlayerEvents
+
+    /** Where episodes are downloaded (also where free space is measured, 04). */
+    val downloadDir: File
 }

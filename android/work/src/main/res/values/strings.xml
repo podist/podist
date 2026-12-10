@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- Shown while automatic downloads run in the background (04). -->
+    <string name="downloads_channel">Downloads</string>
+    <string name="downloads_running">Downloading episodes</string>
+</resources>

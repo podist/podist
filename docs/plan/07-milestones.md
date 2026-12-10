@@ -127,7 +127,10 @@ Accept: search works with the key removed; now-playing artwork is the original r
 - [ ] Plan + cleanup pure functions with tests; reports in settings (functions, library and
       FFI calls done, cleanup runs on start and on an episode's end; reports in settings
       come with the settings screen)
-- [ ] WorkManager refresh/download workers; UIDT for user downloads
+- [ ] WorkManager refresh/download workers; UIDT for user downloads (workers done, D57:
+      `RefreshWorker` every 6 h refreshes and starts `DownloadWorker`, one episode per run;
+      emulator: refresh → three runs → three downloads, then stopped. UIDT for tapped
+      downloads still to do)
 Accept: DAI test server (08) never produces a spliced file, including when seeking past the
 download frontier mid-stream; plan tests pass.
 

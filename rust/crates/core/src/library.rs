@@ -2038,8 +2038,18 @@ mod tests {
         assert!(lib.download_settings().unwrap().mobile_allowed);
         let id = lib.subscribe(&url).await.unwrap();
         let a = lib.episodes(id).unwrap()[0].id;
+        assert_eq!(lib.planned_downloads(10 << 30, false).unwrap(), 1);
+        // At most none now: it's left for later.
+        let later = lib
+            .run_download_plan(10 << 30, false, &[], 0)
+            .await
+            .unwrap();
+        assert_eq!((later.downloaded.len(), later.remaining), (0, 1));
         // Subscribed just now: active, so its next unplayed episode downloads.
-        let report = lib.run_download_plan(10 << 30, false, &[]).await.unwrap();
+        let report = lib
+            .run_download_plan(10 << 30, false, &[], usize::MAX)
+            .await
+            .unwrap();
         assert_eq!(report.downloaded, [(a, crate::plan::Want::Upcoming)]);
         assert_eq!(
             lib.episodes(id).unwrap()[0].download,
@@ -2049,7 +2059,9 @@ mod tests {
         assert_eq!(file, a);
         // Nothing more to do: it's there.
         assert_eq!(
-            lib.run_download_plan(10 << 30, false, &[]).await.unwrap(),
+            lib.run_download_plan(10 << 30, false, &[], usize::MAX)
+                .await
+                .unwrap(),
             PlanReport::default()
         );
         // Not played yet: kept.
