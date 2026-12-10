@@ -232,6 +232,8 @@ pub enum SkipReason {
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct PlanResult {
     pub downloaded: Vec<i64>,
+    /// Planned downloads left for a later run (past `max`).
+    pub remaining: u32,
     /// Episodes whose download failed, with why.
     pub failed: Vec<FailedDownload>,
     pub skipped: Vec<SkippedDownload>,
@@ -693,15 +695,17 @@ impl App {
         &self,
         free_bytes: u64,
         metered: bool,
+        max: u32,
     ) -> Result<PlanResult, AppError> {
         let library = Arc::clone(&self.library);
         // What the player has open is never deleted to make room.
         let holding: Vec<i64> = self.held_episode().into_iter().collect();
         self.run(async move {
             let report = library
-                .run_download_plan(free_bytes, metered, &holding)
+                .run_download_plan(free_bytes, metered, &holding, max as usize)
                 .await?;
             Ok(PlanResult {
+                remaining: u32::try_from(report.remaining).unwrap_or(u32::MAX),
                 downloaded: report.downloaded.into_iter().map(|(id, _)| id).collect(),
                 failed: report
                     .failed
@@ -721,6 +725,20 @@ impl App {
                     })
                     .collect(),
             })
+        })
+        .await
+    }
+
+    /// How many downloads the plan wants now, without downloading: whether a download run
+    /// is worth starting (04).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn planned_downloads(&self, free_bytes: u64, metered: bool) -> Result<u32, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let n = library.planned_downloads(free_bytes, metered)?;
+            Ok(u32::try_from(n).unwrap_or(u32::MAX))
         })
         .await
     }
@@ -1695,8 +1713,12 @@ mod tests {
         );
         assert_eq!(app.download_progress(episode), None, "finished");
         // A plan with nothing new to do, a cleanup with nothing to delete, the settings.
-        let plan = app.run_download_plan(10 << 30, true).await.unwrap();
+        let plan = app
+            .run_download_plan(10 << 30, true, u32::MAX)
+            .await
+            .unwrap();
         assert_eq!(plan.downloaded, Vec::<i64>::new());
+        assert_eq!(app.planned_downloads(10 << 30, true).await.unwrap(), 0);
         assert_eq!(app.run_cleanup().await.unwrap(), Vec::<i64>::new());
         let settings = DownloadSettings {
             cap_bytes: 5 << 30,

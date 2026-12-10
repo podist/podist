@@ -33,13 +33,15 @@ Covers R11, R12, L1, L4.
 ## Scheduling (Kotlin decides when, Rust decides what)
 | Trigger | Mechanism | Calls |
 |---------|-----------|-------|
-| Periodic refresh (every 6 h, network connected) | WorkManager periodic | `refresh_all()` then `run_download_plan()` |
-| Automatic downloads | WorkManager one-time; constraints: unmetered (setting), battery not low, storage not low | `run_download_plan()` |
+| Periodic refresh (every 6 h, network connected) | WorkManager periodic (`RefreshWorker`) | `refresh_all()`, then `planned_downloads()`: if > 0, starts the automatic downloads |
+| Automatic downloads | WorkManager one-time (`DownloadWorker`), one episode per run, the next run queued while more are planned; constraints: network connected, battery not low, storage not low (metered is the plan's rule, D57) | `run_download_plan(max = 1)` |
 | User taps download | UIDT job on API 34+; expedited work below 34 | `download_now()` |
 | Episode finished / app opened | Rust runs it (the saver; `App` start) | `run_cleanup()` |
 
 Long batches use a WorkManager foreground worker (`dataSync`). Android 15 added time limits
-to `dataSync` services, so keep each batch bounded and resumable.
+to `dataSync` services, so keep each batch bounded and resumable. Android 12+ often refuses
+the foreground promotion from the background; the run then continues as plain work (about
+10 min), which one episode fits, and a stopped run is retried with the `.part` resuming.
 
 ## Smart download policy v1 (pure function)
 `fn plan(state: &LibraryState, now, settings) -> Vec<Action>`
