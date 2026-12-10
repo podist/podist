@@ -173,6 +173,32 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   or a changed `Content-Length`, means the file changed (dynamic ads): discard the partial
   file, restart, seek by time. Never splice (L1).
 
+## Engine interface and who owns what (D52)
+The engine is driven like a small REST resource, not by remote procedure calls: the caller
+sets what it wants and reads back what is, and every change is answered.
+- **Engine** (MIT, knows no podcasts) owns what is in the audio path: the current entry,
+  the entry after it, the transition between them, positions. It is the only truth for
+  what plays and what follows; it never decides what should.
+- **Player** (`ffi`) owns library meaning: which episode should follow (the policy),
+  opening sources, positions and played marks, retries. It never mirrors the engine's
+  queue or infers what a request did: it reads the engine's status.
+- **`RustPlayer`** (Kotlin) maps the player's state to Media3; no playback logic.
+
+Resources and requests:
+- An *entry* is a decoder, a start position and a *key* chosen by the caller, unique per
+  entry for the engine's lifetime (an episode played twice is two entries).
+- `set_current(entry)`: replaces everything, current and next.
+- `set_next(after, Some(entry) | None)`: what follows entry `after` (`None`: stop after it).
+  Conditional on `after`, like `If-Match`: while `after` decodes, the queue is replaced;
+  if decoding moved past it but `after` is still heard, the unheard audio is discarded and
+  `after`'s rest decoded again; if `after` has ended (or its tail is all that's left), the
+  entry plays right after it; once `after` isn't heard any more, the request does nothing.
+- `seek`, `skip_by`, `set_speed`, `play`, `pause` change the same state.
+- Every request returns a *revision*. `Engine::update` returns a consistent `Status`:
+  `revision` (every request up to it is applied, nothing later shows), `current` (the key
+  heard, or set and not yet heard), `next` (the key the engine holds after it), play state,
+  position, speed; events (started, ended, failed) carry keys.
+
 ## Pipeline and engine (`audio-engine::pipeline`, `audio-engine::engine`)
 - `Pipeline` (synchronous, testable offline): items (decoder + opaque id + start ms) → channel
   map → resample → stretch → device-format blocks, plus events keyed by ring frame: clock
