@@ -116,6 +116,17 @@ pub struct EpisodeSummary {
     pub played: bool,
 }
 
+/// An episode with a download, for the downloads view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Downloaded {
+    pub id: i64,
+    pub title: String,
+    pub podcast_title: String,
+    pub download: DownloadState,
+    /// The file's length once known (the server's total).
+    pub bytes: Option<u64>,
+}
+
 /// The episode played last, for playback resumption (05).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastPlayed {
@@ -390,6 +401,38 @@ impl Library {
                 .entry(episode)
                 .or_default(),
         )
+    }
+
+    /// Every episode with a download: those under way (queued, partial, failed) first, then
+    /// the finished ones, newest first.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn downloads(&self) -> Result<Vec<Downloaded>, LibraryError> {
+        self.with_db(|db| {
+            let conn = db.conn();
+            let mut stmt = conn.prepare(
+                "SELECT e.id, e.title, coalesce(nullif(f.title, ''), sub.feed_url),
+                        e.download_state, e.file_bytes
+                 FROM cache.episode e
+                 JOIN subscription sub ON sub.id = e.subscription_id
+                 LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
+                 WHERE e.download_state != 'none'
+                 ORDER BY e.download_state = 'complete', e.downloaded_at DESC, e.id DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(Downloaded {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    podcast_title: r.get(2)?,
+                    download: DownloadState::from_stored(&r.get::<_, String>(3)?),
+                    bytes: r
+                        .get::<_, Option<i64>>(4)?
+                        .and_then(|n| u64::try_from(n).ok()),
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
     }
 
     /// How far a download of `episode` has got: bytes on disk, and the total if known.
@@ -2014,6 +2057,16 @@ mod tests {
         assert_eq!(lib.download_progress(episode), Some((0, None)));
         let file = lib.download(episode).await.unwrap();
         assert_eq!(lib.download_progress(episode), None, "finished");
+        assert_eq!(
+            lib.downloads().unwrap(),
+            [Downloaded {
+                id: episode,
+                title: "A".into(),
+                podcast_title: "Show".into(),
+                download: DownloadState::Complete,
+                bytes: Some(11),
+            }]
+        );
         assert_eq!(std::fs::read(&file).unwrap(), b"AUDIO BYTES");
         assert_eq!(file.extension().unwrap(), "mp3");
         assert!(!file.with_extension("part").exists());
@@ -2494,6 +2547,17 @@ mod tests {
         // Listened to back at 0:00, or finished and marked unplayed: not new.
         lib.save_position(a, 0).unwrap();
         assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
+        // Downloads: under way first, then finished; episodes without one aren't listed.
+        lib.with_db(|db| {
+            db.conn()
+                .execute_batch(&format!(
+                    "UPDATE cache.episode SET download_state = 'complete', downloaded_at = 5 WHERE id = {a};
+                     UPDATE cache.episode SET download_state = 'partial' WHERE id = {b};"
+                ))
+                .unwrap();
+        });
+        let downloads: Vec<i64> = lib.downloads().unwrap().iter().map(|d| d.id).collect();
+        assert_eq!(downloads, [b, a]);
         lib.checkpoint().unwrap();
         assert!(!lib.cache_missing().unwrap());
         lib.with_db(|db| db.conn().execute("DELETE FROM cache.feed", []).unwrap());

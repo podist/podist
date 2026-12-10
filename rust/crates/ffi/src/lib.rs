@@ -204,6 +204,19 @@ impl From<ArtworkSize> for podist_core::artwork::Size {
     }
 }
 
+/// An episode with a download (the downloads view).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DownloadItem {
+    pub id: i64,
+    pub title: String,
+    pub podcast_title: String,
+    pub download: DownloadState,
+    /// Bytes on disk: the running download's progress, or the finished file's length.
+    pub bytes: Option<u64>,
+    /// The file's length, if known.
+    pub total: Option<u64>,
+}
+
 /// How far an episode's download has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct DownloadProgress {
@@ -618,6 +631,36 @@ impl App {
         self.run(async move {
             let stored = library.episode_artwork(episode).await?;
             Ok(stored.map(|s| s.path(size.into()).to_string_lossy().into_owned()))
+        })
+        .await
+    }
+
+    /// Every episode with a download: under way first (with live progress), then finished,
+    /// newest first.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn downloads(&self) -> Result<Vec<DownloadItem>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library
+                .downloads()?
+                .into_iter()
+                .map(|d| {
+                    let running = library.download_progress(d.id);
+                    let complete = d.download == library::DownloadState::Complete;
+                    DownloadItem {
+                        id: d.id,
+                        title: d.title,
+                        podcast_title: d.podcast_title,
+                        download: d.download.into(),
+                        bytes: running
+                            .map(|(bytes, _)| bytes)
+                            .or(d.bytes.filter(|_| complete)),
+                        total: running.and_then(|(_, total)| total).or(d.bytes),
+                    }
+                })
+                .collect())
         })
         .await
     }
@@ -1490,6 +1533,11 @@ mod tests {
             DownloadState::Complete
         );
         assert_eq!(app.download_progress(episode), None, "finished");
+        let downloads = app.downloads().await.unwrap();
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].download, DownloadState::Complete);
+        assert_eq!(downloads[0].bytes, downloads[0].total);
+        assert!(downloads[0].bytes.is_some());
         assert_eq!(app.download_progress(999), None);
         let err = app.download_now(999).await.unwrap_err();
         assert!(matches!(err, AppError::Internal(_)), "{err:?}");

@@ -24,6 +24,8 @@ sealed interface Screen {
 
     data object Search : Screen
 
+    data object Downloads : Screen
+
     data object NowPlaying : Screen
 }
 

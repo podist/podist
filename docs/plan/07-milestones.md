@@ -120,9 +120,9 @@ Accept: search works with the key removed; now-playing artwork is the original r
       0:00: ~1–1.3 s, nearly all the first bytes through the ad redirects (podtrac → omny →
       tritondigital, a TLS handshake each). Look at: warm connections, starting the request
       sooner, probing less before the first audio
-- [ ] Download progress: on the podcast screen's episode rows, and a downloads view (06's
-      library pivot `downloads`) listing what's downloading and downloaded, with progress
-      (user, 2026-12-10)
+- [x] Download progress: on the podcast screen's episode rows, and a downloads view (06's
+      library pivot `downloads`; interim link on the library) listing what's downloading
+      and downloaded, with progress (user, 2026-12-10; emulator)
 - [ ] Metered pacing for playback-started downloads (D27)
 - [ ] Plan + cleanup pure functions with tests; reports in settings
 - [ ] WorkManager refresh/download workers; UIDT for user downloads
