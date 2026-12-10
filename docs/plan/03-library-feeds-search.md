@@ -126,7 +126,11 @@ state reattaches by `(subscription_id, guid)`.
   parsing (one empty `<itunes:summary>` fails the whole feed); a quick-xml scan reads
   `itunes:type` and `itunes:new-feed-url` (not modelled) and each item's `itunes:duration`,
   `season`, `episode` and `image` (dropped when the item has no other iTunes text; `MM:SS`
-  durations misread). Atom enclosures come from `rel="enclosure"` links.
+  durations misread). Atom enclosures come from `rel="enclosure"` links. The scan also reads
+  each item's RSS `<enclosure>`, which wins over feed-rs's media objects: feed-rs replaces a
+  `media:content` URL with a nested `media:player`'s web page (Omny/iHeart feeds, e.g.
+  X-Ray Vision). A refresh that changes an episode's enclosure URL resets its download (the
+  file is downloaded again).
 - Items without an audio or video enclosure (or an untyped one) are skipped. Episodes that
   leave the feed stay in the cache (they may be downloaded or in progress).
 - Subscribing to a URL already in the library returns that subscription; nothing is stored

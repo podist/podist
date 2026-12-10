@@ -1519,7 +1519,19 @@ fn write_cache(
                published_at = excluded.published_at, season = excluded.season,
                number = excluded.number, duration_ms = excluded.duration_ms,
                enclosure_url = excluded.enclosure_url, enclosure_type = excluded.enclosure_type,
-               enclosure_length = excluded.enclosure_length, artwork_url = excluded.artwork_url",
+               enclosure_length = excluded.enclosure_length, artwork_url = excluded.artwork_url,
+               -- A new file URL: what was downloaded is another file (or, from a misread
+               -- feed, not audio at all). Downloaded again; a leftover .part restarts.
+               download_state = CASE WHEN enclosure_url = excluded.enclosure_url
+                 THEN download_state ELSE 'none' END,
+               file_path = CASE WHEN enclosure_url = excluded.enclosure_url
+                 THEN file_path END,
+               file_etag = CASE WHEN enclosure_url = excluded.enclosure_url
+                 THEN file_etag END,
+               file_bytes = CASE WHEN enclosure_url = excluded.enclosure_url
+                 THEN file_bytes END,
+               downloaded_at = CASE WHEN enclosure_url = excluded.enclosure_url
+                 THEN downloaded_at END",
         )?;
         for e in release_order(feed) {
             insert.execute(params![
@@ -2492,6 +2504,46 @@ mod tests {
             lib.podcast_artwork(broken).await,
             Err(LibraryError::Artwork(ArtworkError::Unreadable(m))) if m.contains("recently")
         ));
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_url_is_downloaded_again() {
+        let item = |url: &str| {
+            format!(
+                "<rss version=\"2.0\"><channel><title>S</title><item><guid>a</guid><title>A</title>\
+                 <enclosure url=\"{url}\" type=\"audio/mpeg\"/></item></channel></rss>"
+            )
+        };
+        let (url, _s) = serve_seq(vec![
+            ok(&item("https://e/a.mp3")),
+            ok(&item("https://e/a.mp3")),
+            ok(&item("https://e/a-fixed.mp3")),
+        ])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&format!("{url}/feed")).await.unwrap();
+        let a = lib.episodes(id).unwrap()[0].id;
+        let done = PartInfo {
+            validator: Some("\"v1\"".into()),
+            total: Some(10),
+        };
+        lib.set_download(a, "complete", Some(Path::new("/x/a.audio")), &done)
+            .unwrap();
+        // The same URL: the download stands.
+        lib.refresh(id).await.unwrap();
+        assert_eq!(
+            lib.episodes(id).unwrap()[0].download,
+            DownloadState::Complete
+        );
+        // A new URL: downloaded again, with nothing of the old file kept.
+        lib.refresh(id).await.unwrap();
+        assert_eq!(lib.episodes(id).unwrap()[0].download, DownloadState::None);
+        let (url, state, path, info) = lib.download_row(a).unwrap();
+        assert_eq!(
+            (url.as_str(), state.as_str(), path),
+            ("https://e/a-fixed.mp3", "none", None)
+        );
+        assert_eq!(info, PartInfo::default());
     }
 
     #[tokio::test]

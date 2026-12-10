@@ -36,6 +36,9 @@ pub enum DownloadError {
     /// could otherwise be checked against the wrong response).
     #[error("can't record the download: {0}")]
     Record(String),
+    /// The server answered with a web page, not the episode's file (a wrong link).
+    #[error("the episode link leads to a web page, not audio")]
+    NotAudio,
 }
 
 /// Fetches `url` into `part`, resuming what's there if `known` allows it. `on_start` gets
@@ -71,6 +74,10 @@ pub async fn fetch(
             _ => None,
         };
         let mut response = http.get_download(url, resume).await?;
+        // Episode files are never web pages: nothing is written from one.
+        if is_html(&response) {
+            return Err(DownloadError::NotAudio);
+        }
         let (append, total) = if response.status().as_u16() == 206 {
             match content_range(&response) {
                 // The continuation of the same file: same start, same total length.
@@ -141,6 +148,19 @@ pub async fn fetch(
         }
         return Ok(written);
     }
+}
+
+/// Whether the response is a web page (`text/html`, any parameters).
+fn is_html(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| {
+            t.split(';')
+                .next()
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("text/html"))
+        })
 }
 
 /// `Content-Range: bytes <start>-<end>/<total>` → (start, total; `None` for `*`).
@@ -347,6 +367,22 @@ mod tests {
         assert_eq!(std::fs::read(&part).unwrap(), b"hello world");
         assert_eq!(started[0].validator, None);
         assert!(!server.await.unwrap()[0].contains("range:"));
+    }
+
+    #[tokio::test]
+    async fn a_web_page_is_not_an_episode() {
+        let (url, _s) = serve_seq(vec![response(
+            "200 OK",
+            "Content-Type: text/html; charset=utf-8\r\n",
+            "<!DOCTYPE html><html></html>",
+        )])
+        .await;
+        let part = part_path("page.part");
+        let err = fetch_t(&http(), &url, &part, &PartInfo::default(), |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DownloadError::NotAudio), "{err}");
+        assert!(!part.exists(), "nothing written");
     }
 
     #[tokio::test]

@@ -76,20 +76,23 @@ private fun Root(app: PodistApplication) {
             val base = if (screen == Screen.NowPlaying) model?.returnTo else screen
             // Each screen has its own scroll position.
             key(base) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
-                ) {
-                    when {
-                        error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
-                        model == null -> {}
-                        base is Screen.Podcast ->
-                            PodcastScreen(app.core, model, app.events, controller, base.podcast, style)
-                        base == Screen.Debug -> DebugScreen(app.core, app.events, style)
-                        base == Screen.Search -> SearchScreen(model, style)
-                        else -> LibraryScreen(model, style, app.core)
+                if (error == null && model != null && base is Screen.Podcast) {
+                    // A lazy list of its own (hundreds of episodes): not in the scrolling column.
+                    PodcastScreen(app.core, model, app.events, controller, base.podcast, style)
+                } else {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
+                    ) {
+                        when {
+                            error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
+                            model == null -> {}
+                            base == Screen.Debug -> DebugScreen(app.core, app.events, style)
+                            base == Screen.Search -> SearchScreen(model, style)
+                            else -> LibraryScreen(model, style, app.core)
+                        }
                     }
                 }
             }

@@ -260,7 +260,8 @@ impl From<LibraryError> for AppError {
             // Storage problems aren't the network's fault: show them as they are.
             LibraryError::Download(
                 e @ (podist_core::download::DownloadError::Io(_)
-                | podist_core::download::DownloadError::Record(_)),
+                | podist_core::download::DownloadError::Record(_)
+                | podist_core::download::DownloadError::NotAudio),
             ) => Self::Internal(e.to_string()),
             LibraryError::Download(e) => Self::Network(e.to_string()),
             LibraryError::Feed(e) => Self::NotAFeed(e.to_string()),
