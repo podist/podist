@@ -17,4 +17,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "podist"
-include(":app", ":bindings", ":playback")
+include(":app", ":bindings", ":playback", ":work")

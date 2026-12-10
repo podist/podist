@@ -158,6 +158,7 @@ this table if a later version is taken.
 | activity-compose | 1.13.0 | |
 | kotlinx-coroutines | 1.11.0 | used by generated bindings |
 | JNA | 5.19.1 | aar |
+| WorkManager | 2.12.0 | `work-runtime`; AndroidX only underneath |
 | Media3 (session) | 1.11.1 | `playback` module |
 | JUnit | 4.13.2 | Kotlin unit tests |
 | ktlint Gradle plugin | 15.0.0 | D31 |
