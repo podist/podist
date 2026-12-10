@@ -219,6 +219,43 @@ pub struct DownloadItem {
     pub position_ms: u64,
 }
 
+/// Why a wanted episode wasn't downloaded (04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SkipReason {
+    OverBudget,
+    Metered,
+}
+
+/// What a download plan did (04: shown in settings).
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct PlanResult {
+    pub downloaded: Vec<i64>,
+    /// Episodes whose download failed, with why.
+    pub failed: Vec<FailedDownload>,
+    pub skipped: Vec<SkippedDownload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FailedDownload {
+    pub episode: i64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct SkippedDownload {
+    pub episode: i64,
+    pub reason: SkipReason,
+}
+
+/// Settings for automatic downloads (04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct DownloadSettings {
+    /// The total size downloads may take.
+    pub cap_bytes: u64,
+    /// Automatic downloads may use mobile data (only the next episode).
+    pub mobile_allowed: bool,
+}
+
 /// How far an episode's download has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct DownloadProgress {
@@ -493,6 +530,8 @@ fn save_report(library: &Library, report: Report) {
             if let Some(e) = episode(item) {
                 let _ = library.mark_played(e, true);
             }
+            // An episode finished: a cleanup (04), e.g. downloads over the cap.
+            let _ = library.run_cleanup();
         }
         Report::Played { item } => {
             if let Some(e) = episode(item) {
@@ -633,6 +672,92 @@ impl App {
         self.run(async move {
             let stored = library.episode_artwork(episode).await?;
             Ok(stored.map(|s| s.path(size.into()).to_string_lossy().into_owned()))
+        })
+        .await
+    }
+
+    /// Downloads what the smart download plan says (04, R11): the next episode, recent
+    /// in-progress ones, active podcasts' next unplayed ones, within the size cap and the
+    /// device's free space (`free_bytes`, from Android). On mobile data (`metered`) only the
+    /// next episode, if allowed.
+    ///
+    /// # Errors
+    /// If the library fails (a failed download is reported, not an error).
+    pub async fn run_download_plan(
+        &self,
+        free_bytes: u64,
+        metered: bool,
+    ) -> Result<PlanResult, AppError> {
+        let library = Arc::clone(&self.library);
+        self.run(async move {
+            let report = library.run_download_plan(free_bytes, metered).await?;
+            Ok(PlanResult {
+                downloaded: report.downloaded.into_iter().map(|(id, _)| id).collect(),
+                failed: report
+                    .failed
+                    .into_iter()
+                    .map(|(episode, _, reason)| FailedDownload { episode, reason })
+                    .collect(),
+                skipped: report
+                    .skipped
+                    .into_iter()
+                    .map(|(episode, _, why)| SkippedDownload {
+                        episode,
+                        reason: match why {
+                            podist_core::plan::Skip::OverBudget => SkipReason::OverBudget,
+                            podist_core::plan::Skip::Metered => SkipReason::Metered,
+                        },
+                    })
+                    .collect(),
+            })
+        })
+        .await
+    }
+
+    /// Deletes played and stale downloads (04, R12); returns the episodes deleted. Also
+    /// runs by itself when the app starts and when an episode plays to its end.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn run_cleanup(&self) -> Result<Vec<i64>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library
+                .run_cleanup()?
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect())
+        })
+        .await
+    }
+
+    /// The settings for automatic downloads.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn download_settings(&self) -> Result<DownloadSettings, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let s = library.download_settings()?;
+            Ok(DownloadSettings {
+                cap_bytes: s.cap_bytes,
+                mobile_allowed: s.mobile_allowed,
+            })
+        })
+        .await
+    }
+
+    /// Stores the settings for automatic downloads.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn set_download_settings(&self, settings: DownloadSettings) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library.set_download_settings(library::DownloadSettings {
+                cap_bytes: settings.cap_bytes,
+                mobile_allowed: settings.mobile_allowed,
+            })?)
         })
         .await
     }
@@ -1044,6 +1169,11 @@ impl App {
                 return Err(AppError::Internal(format!("can't start player: {e}")));
             }
         };
+        // The app started: a cleanup (04), off the caller's thread.
+        let cleaner = Arc::clone(&library);
+        runtime
+            .handle()
+            .spawn_blocking(move || cleaner.run_cleanup());
         Ok(Arc::new(Self {
             handle: runtime.handle().clone(),
             runtime: Some(runtime),
@@ -1545,6 +1675,16 @@ mod tests {
             DownloadState::Complete
         );
         assert_eq!(app.download_progress(episode), None, "finished");
+        // A plan with nothing new to do, a cleanup with nothing to delete, the settings.
+        let plan = app.run_download_plan(10 << 30, true).await.unwrap();
+        assert_eq!(plan.downloaded, Vec::<i64>::new());
+        assert_eq!(app.run_cleanup().await.unwrap(), Vec::<i64>::new());
+        let settings = DownloadSettings {
+            cap_bytes: 5 << 30,
+            mobile_allowed: true,
+        };
+        app.set_download_settings(settings).await.unwrap();
+        assert_eq!(app.download_settings().await.unwrap(), settings);
         let downloads = app.downloads().await.unwrap();
         assert_eq!(downloads.len(), 1);
         assert_eq!(downloads[0].download, DownloadState::Complete);

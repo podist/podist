@@ -7,6 +7,7 @@ pub mod download;
 pub mod feed;
 pub mod library;
 pub mod net;
+pub mod plan;
 pub mod policy;
 pub mod search;
 pub mod stream;

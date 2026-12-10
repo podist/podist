@@ -56,6 +56,14 @@ to `dataSync` services, so keep each batch bounded and resumable.
 
 v2 ideas (not in v1): day-of-week listening patterns, completion ratio per podcast.
 
+Built in `core::plan` (pure) and `Library::{run_download_plan, run_cleanup}`. "Listened to"
+reads `episode_state.last_listened_at` (the same fact as a `listen_session`, which nothing
+writes yet). "Current" is the episode played last, "next" what auto-play would pick after
+it. An unknown episode size counts as 0 against the budget. Newest-first episodes without a
+publish date aren't "fresh". Cleanup runs when the app starts and when an episode plays to
+its end (from Rust); the download plan runs from WorkManager (next task). Settings: cap
+(default 2 GB) and mobile data (off), in `setting`.
+
 ## Cleanup policy v1 (pure function)
 Delete a downloaded file when any of:
 - Played more than 24 h ago, or immediately when over budget.

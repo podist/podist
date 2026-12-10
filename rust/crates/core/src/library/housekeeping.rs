@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Smart download and cleanup on the library (04, R11, R12): gathers the plan's inputs from
+//! the database and carries out what `plan` decides.
+
+use std::path::PathBuf;
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{DownloadState, EpisodeInfo, Library, LibraryError, in_order, now};
+use crate::plan::{self, Delete, Episode, Inputs, Podcast, Skip, Want};
+
+/// Settings for automatic downloads (04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DownloadSettings {
+    /// The total size downloads may take.
+    pub cap_bytes: u64,
+    /// Automatic downloads may use mobile data (only the next episode, 04).
+    pub mobile_allowed: bool,
+}
+
+impl Default for DownloadSettings {
+    fn default() -> Self {
+        Self {
+            cap_bytes: plan::DEFAULT_CAP_BYTES,
+            mobile_allowed: false,
+        }
+    }
+}
+
+/// What a download plan did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanReport {
+    pub downloaded: Vec<(i64, Want)>,
+    pub failed: Vec<(i64, Want, String)>,
+    pub skipped: Vec<(i64, Want, Skip)>,
+}
+
+const CAP_KEY: &str = "download_cap_bytes";
+const MOBILE_KEY: &str = "download_on_mobile";
+
+impl Library {
+    /// The settings for automatic downloads; the defaults (2 GB, no mobile data) until set.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn download_settings(&self) -> Result<DownloadSettings, LibraryError> {
+        let get = |key: &str| -> Result<Option<String>, LibraryError> {
+            Ok(self.with_db(|db| {
+                db.conn()
+                    .query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| {
+                        r.get(0)
+                    })
+                    .optional()
+            })?)
+        };
+        let defaults = DownloadSettings::default();
+        Ok(DownloadSettings {
+            cap_bytes: get(CAP_KEY)?
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(defaults.cap_bytes),
+            mobile_allowed: get(MOBILE_KEY)?.is_some_and(|v| v == "1"),
+        })
+    }
+
+    /// Stores the settings for automatic downloads.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn set_download_settings(&self, settings: DownloadSettings) -> Result<(), LibraryError> {
+        self.with_db(|db| {
+            let conn = db.conn();
+            let set = "INSERT INTO setting (key, value) VALUES (?1, ?2)
+                       ON CONFLICT (key) DO UPDATE SET value = excluded.value";
+            conn.execute(set, params![CAP_KEY, settings.cap_bytes.to_string()])?;
+            conn.execute(
+                set,
+                params![MOBILE_KEY, if settings.mobile_allowed { "1" } else { "0" }],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })?;
+        Ok(())
+    }
+
+    /// Everything the plan and the cleanup look at, from the database: every podcast with
+    /// its episodes in its order, the episode played last and the one that would follow it.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn plan_inputs(&self, free_bytes: u64, metered: bool) -> Result<Inputs, LibraryError> {
+        let settings = self.download_settings()?;
+        let subscriptions: Vec<(i64, i64, bool, u32)> = self.with_db(|db| {
+            let conn = db.conn();
+            let mut stmt = conn
+                .prepare("SELECT id, added_at, auto_download, keep_downloaded FROM subscription")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()
+        })?;
+        let mut podcasts = Vec::new();
+        for (id, subscribed_at, auto_download, keep_downloaded) in subscriptions {
+            let order = self.episode_order(id)?;
+            podcasts.push(Podcast {
+                id,
+                subscribed_at,
+                auto_download,
+                keep_downloaded,
+                order,
+                episodes: self.plan_episodes(id, order)?,
+            });
+        }
+        let current = self.last_played()?.map(|l| l.episode);
+        let next = match current {
+            Some(c) => self.next_episode(c)?,
+            None => None,
+        };
+        Ok(Inputs {
+            now: now(),
+            podcasts,
+            current,
+            next,
+            cap_bytes: settings.cap_bytes,
+            free_bytes,
+            metered,
+            mobile_allowed: settings.mobile_allowed,
+        })
+    }
+
+    /// A podcast's episodes as the plan sees them, in its order.
+    fn plan_episodes(
+        &self,
+        podcast: i64,
+        order: crate::policy::EpisodeOrder,
+    ) -> Result<Vec<Episode>, LibraryError> {
+        let rows: Vec<(Episode, EpisodeInfo)> = self.with_db(|db| {
+            let conn = db.conn();
+            let mut stmt = conn.prepare(
+                "SELECT e.id, e.published_at, e.season, e.number, coalesce(s.played, 0),
+                        s.played_at, coalesce(s.position_ms, 0), s.last_listened_at,
+                        coalesce(s.kept, 0), e.download_state, e.downloaded_at,
+                        CASE WHEN e.download_state = 'complete' THEN e.file_bytes
+                             ELSE e.enclosure_length END
+                 FROM cache.episode e
+                 LEFT JOIN episode_state s
+                   ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                 WHERE e.subscription_id = ?1",
+            )?;
+            let rows = stmt.query_map([podcast], |r| {
+                let complete =
+                    DownloadState::from_stored(&r.get::<_, String>(9)?) == DownloadState::Complete;
+                let episode = Episode {
+                    id: r.get(0)?,
+                    published_at: r.get(1)?,
+                    played: r.get(4)?,
+                    played_at: r.get(5)?,
+                    position_ms: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
+                    last_listened_at: r.get(7)?,
+                    kept: r.get(8)?,
+                    // A complete download without a time (from before it was recorded)
+                    // counts as downloaded long ago.
+                    downloaded_at: complete
+                        .then(|| r.get::<_, Option<i64>>(10))
+                        .transpose()?
+                        .map(|t| t.unwrap_or(0)),
+                    bytes: r
+                        .get::<_, Option<i64>>(11)?
+                        .and_then(|n| u64::try_from(n).ok()),
+                };
+                let info = EpisodeInfo {
+                    id: episode.id,
+                    season: r.get(2)?,
+                    number: r.get(3)?,
+                    published_at: episode.published_at,
+                    played: episode.played,
+                };
+                Ok((episode, info))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()
+        })?;
+        let infos: Vec<EpisodeInfo> = rows.iter().map(|(_, i)| i.clone()).collect();
+        let mut by_id: std::collections::HashMap<i64, Episode> =
+            rows.into_iter().map(|(e, _)| (e.id, e)).collect();
+        Ok(in_order(&infos, order)
+            .into_iter()
+            .filter_map(|i| by_id.remove(&i.id))
+            .collect())
+    }
+
+    /// Deletes what the cleanup policy says (04): each file goes and its episode is no
+    /// longer downloaded; listening state stays. Returns what was deleted, and why.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn run_cleanup(&self) -> Result<Vec<(i64, Delete)>, LibraryError> {
+        // The cleanup looks at the cap, not at free space.
+        let inputs = self.plan_inputs(u64::MAX, false)?;
+        let mut deleted = Vec::new();
+        for (episode, why) in plan::cleanup(&inputs) {
+            if let Some(path) = self.forget_download(episode)? {
+                let _ = std::fs::remove_file(&path);
+                deleted.push((episode, why));
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Marks a complete download as gone; returns its file to delete (`None` if it wasn't
+    /// complete any more, e.g. downloading again).
+    fn forget_download(&self, episode: i64) -> Result<Option<PathBuf>, LibraryError> {
+        Ok(self.with_db(|db| {
+            let tx = db.conn().transaction()?;
+            let path: Option<String> = tx
+                .query_row(
+                    "SELECT file_path FROM cache.episode
+                     WHERE id = ?1 AND download_state = 'complete'",
+                    [episode],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if path.is_some() {
+                tx.execute(
+                    "UPDATE cache.episode SET download_state = 'none', file_path = NULL,
+                       file_etag = NULL, file_bytes = NULL, downloaded_at = NULL
+                     WHERE id = ?1",
+                    [episode],
+                )?;
+            }
+            tx.commit()?;
+            Ok::<_, rusqlite::Error>(path.map(PathBuf::from))
+        })?)
+    }
+
+    /// Downloads what the plan says (04), in priority order. Returns what was downloaded,
+    /// what failed, and what was skipped and why.
+    ///
+    /// # Errors
+    /// If the database fails (a failed download is reported, not an error).
+    pub async fn run_download_plan(
+        &self,
+        free_bytes: u64,
+        metered: bool,
+    ) -> Result<PlanReport, LibraryError> {
+        let inputs = self.plan_inputs(free_bytes, metered)?;
+        let decided = plan::plan(&inputs);
+        let mut report = PlanReport {
+            skipped: decided.skipped,
+            ..PlanReport::default()
+        };
+        for (episode, why) in decided.download {
+            match self.download(episode).await {
+                Ok(_) => report.downloaded.push((episode, why)),
+                Err(e) => report.failed.push((episode, why, e.to_string())),
+            }
+        }
+        Ok(report)
+    }
+}
