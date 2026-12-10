@@ -42,7 +42,8 @@ which commands go in which slot, not their size. Up to 5 slots; collapsed view s
   nothing conflicts with Media3's notification provider.
 - Notification artwork: pass `artworkData` (bytes of the 512 px copy), not a file URI.
 - Tapping the notification (or the system's media controls) opens the app on now playing:
-  the session activity is the launch intent with `EXTRA_OPEN_PLAYER` (user, 2026-12-10).
+  the session activity is the launch intent with `EXTRA_OPEN_PLAYER` (D54). Only when
+  something is loaded, and not again when the task is relaunched from Recents.
 
 ## Service and manifest
 ```xml

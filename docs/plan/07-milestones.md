@@ -103,6 +103,8 @@ starting at its skip point. `am kill` and reboot resume the last episode; backup
 - [x] Artwork pipeline (original, 1080, 512, 192); notification bytes (emulator: library rows,
       podcast header, now playing at the original resolution, the media notification)
 - [ ] HTML page discovery and Apple link import via Podcast Index
+- [x] Tapping the notification or system media controls opens now playing, when something
+      is loaded (user, 2026-12-10; emulator)
 Accept: search works with the key removed; now-playing artwork is the original resolution.
 
 ## M5 — Downloads (R11, R12, L1, L4)

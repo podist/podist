@@ -51,12 +51,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         openPlayerIfAsked(intent)
     }
 
+    /**
+     * From the notification: now playing, if something is loaded. Once: the extra goes, and
+     * a relaunch from Recents (which replays the task's first intent) doesn't count.
+     */
     private fun openPlayerIfAsked(intent: Intent?) {
         val app = application as PodistApplication
-        if (app.ready && intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) {
+        if (intent == null || !intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) return
+        intent.removeExtra(EXTRA_OPEN_PLAYER)
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (app.ready &&
+            !fromRecents &&
+            app.events.playerState.value
+                ?.itemId != null
+        ) {
             app.library.openNowPlaying()
         }
     }
