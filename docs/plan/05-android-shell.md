@@ -85,6 +85,11 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
 - Include `userdata.db` only (03). Exclude `cache.db`, downloads, `.part` files, artwork cache, temp files.
 - Call `App.checkpoint_db()` when the app goes to the background so a backup never captures
   a half-written database. Auto Backup is capped at 25 MB per app; `userdata.db` stays far below it.
+  Implementation: checkpoints run on the saver thread, after the saves queued before them;
+  playback stopping (pause, switch, end) checkpoints too, since a backgrounded process can be
+  killed without `onDestroy`. Auto restore happens on install, so no stale `-wal` exists
+  then; a manual `bmgr restore` over a used install isn't supported. When the UI opens with
+  podcasts but an empty cache (a restore), the library refreshes once.
 
 ## Android Auto readiness (D15)
 - From M2 the service is a `MediaLibraryService`; from M3 a `MediaLibrarySession.Callback` serves a browse tree

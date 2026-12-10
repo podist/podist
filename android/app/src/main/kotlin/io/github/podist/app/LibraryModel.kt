@@ -191,6 +191,26 @@ class LibraryModel(
         scope.launch { load() }
     }
 
+    private var rebuildChecked = false
+
+    /**
+     * A restored backup brings podcasts without their episodes: refresh rebuilds them (03).
+     * Checked once per process, when the UI opens (not for a background playback start).
+     */
+    fun rebuildIfRestored() {
+        if (rebuildChecked) return
+        rebuildChecked = true
+        scope.launch {
+            val restored =
+                try {
+                    core.cacheMissing()
+                } catch (e: AppException) {
+                    false
+                }
+            if (restored) refresh()
+        }
+    }
+
     private suspend fun load() {
         try {
             podcasts = core.podcasts()

@@ -99,6 +99,9 @@ class PlaybackService : MediaLibraryService() {
         }
         session = null
         scope.cancel()
+        // Into userdata.db for a backup, after the last position is saved (05).
+        val podist = application as PodistCore
+        if (podist.ready) podist.core.checkpointDb()
         super.onDestroy()
     }
 

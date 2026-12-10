@@ -17,6 +17,9 @@ pub enum DbError {
     /// Written by a newer podist (e.g. a restored backup): this build can't read it.
     #[error("database: {schema} is version {version}, newer than this app knows")]
     TooNew { schema: String, version: i64 },
+    /// A checkpoint couldn't finish: another connection held the log.
+    #[error("database: checkpoint didn't finish")]
+    Busy,
 }
 
 /// `userdata.db` migrations: entry `n` takes the file from version `n` to `n + 1`.
@@ -70,6 +73,21 @@ impl Db {
             [],
         )?;
         Ok(Self { conn })
+    }
+
+    /// Moves `userdata.db`'s write-ahead log into the file and empties it, so a backup of
+    /// the file alone has everything (05).
+    ///
+    /// # Errors
+    /// If SQLite fails, or another connection kept it from finishing.
+    pub fn checkpoint(&mut self) -> Result<(), DbError> {
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if busy != 0 {
+            return Err(DbError::Busy);
+        }
+        Ok(())
     }
 
     pub(crate) fn conn(&mut self) -> &mut Connection {
@@ -175,6 +193,14 @@ mod tests {
             .pragma_query_value(Some("cache"), "journal_mode", |r| r.get(0))
             .unwrap();
         assert_eq!(mode, "wal");
+        // A checkpoint empties userdata.db's log into the file.
+        db.conn()
+            .execute("UPDATE subscription SET feed_url = 'https://b/'", [])
+            .unwrap();
+        let wal = dir.join("userdata.db-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        db.checkpoint().unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
         drop(db);
         std::fs::remove_dir_all(&dir).unwrap();
     }
