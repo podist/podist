@@ -2294,6 +2294,43 @@ mod tests {
     }
 
     #[test]
+    fn auto_play_off_late_stops_after_the_item_even_once_the_next_decodes() {
+        let events = Arc::new(Recorder::default());
+        let wanted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let still = Arc::clone(&wanted);
+        let next = player::NextProvider {
+            which: Arc::new(move |item| {
+                (item == 1 && still.load(std::sync::atomic::Ordering::SeqCst)).then_some(2)
+            }),
+            open: Arc::new(|_, _| wav_opened(8)),
+        };
+        let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
+        let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
+        p.load_with(
+            1,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| wav_opened(8)),
+        );
+        p.play();
+        // Item 2 is queued at once (8 s is under 30 s); the engine's ring runs 4 s ahead, so
+        // by 4 s it's decoding. Turned off then, the 5 s check finds it with 3 s to go.
+        wait_until("item 1 at 4 s", || {
+            p.state().position_ms.is_some_and(|ms| ms > 4_000)
+        });
+        wanted.store(false, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(4_500));
+        wait_until("item 1 ends", || p.state().state == PlaybackState::Ended);
+        assert_eq!(p.state().item_id, Some(1));
+        assert!(
+            events.advanced.lock().unwrap().is_empty(),
+            "item 2 never played"
+        );
+        assert_eq!(p.library_item(), Some(1));
+    }
+
+    #[test]
     fn an_item_of_unknown_duration_is_followed_at_its_end() {
         let events = Arc::new(Recorder::default());
         let p = player_with(&events, Box::new(|| odd_opened(1, false, None)));

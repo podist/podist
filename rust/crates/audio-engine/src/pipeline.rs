@@ -166,9 +166,16 @@ impl Pipeline {
         }
     }
 
-    /// Drops the item queued by [`Self::queue_next`], if it hasn't started decoding.
-    pub fn clear_next(&mut self) {
+    /// Drops every item waiting after the current one: queued, or rewound by a seek.
+    pub fn drop_queued(&mut self) {
         self.next = None;
+        self.rewound.clear();
+    }
+
+    /// The item decoding now, if any.
+    #[must_use]
+    pub fn current_id(&self) -> Option<SourceId> {
+        self.current.as_ref().map(|a| a.id)
     }
 
     /// Whether an item is playing or queued.

@@ -204,18 +204,51 @@ fn seek_lands_where_asked() {
 }
 
 #[test]
-fn a_cleared_next_item_does_not_play() {
+fn stopping_after_an_item_drops_the_next_even_once_it_decodes() {
     let (mut e, slot) = engine();
     e.load(item(1, "tone_48k_mono.wav")); // 0.5 s
     e.queue_next(item(2, "tone_48k_mono.wav"));
-    e.clear_next();
     settle();
     e.play();
-    render_realtime(&slot, 1100);
+    // The ring holds both items by now: the second is already decoding.
+    let first = render_realtime(&slot, 200);
+    e.stop_after(1);
+    settle();
+    let rest = render_realtime(&slot, 900);
     wait_for(&mut e, State::Ended);
     assert_eq!(
         e.take_events(),
         [EngineEvent::Started(1), EngineEvent::Ended(1)]
+    );
+    // Item 1 still plays to its end (about 0.3 s more), then silence.
+    let heard = |audio: &[f32]| audio.iter().filter(|s| s.abs() > 1e-3).count() / 2;
+    assert!(
+        heard(&first) + heard(&rest) > 20_000,
+        "item 1's rest was played"
+    );
+    assert!(heard(&rest[2 * 48_000 * 4 / 10..]) == 0, "nothing after it");
+}
+
+#[test]
+fn stopping_after_an_item_too_late_changes_nothing() {
+    let (mut e, slot) = engine();
+    e.load(item(1, "tone_48k_mono.wav"));
+    e.queue_next(item(2, "tone_48k_mono.wav"));
+    settle();
+    e.play();
+    render_realtime(&slot, 700); // into item 2
+    e.stop_after(1);
+    settle();
+    render_realtime(&slot, 500);
+    wait_for(&mut e, State::Ended);
+    assert_eq!(
+        e.take_events(),
+        [
+            EngineEvent::Started(1),
+            EngineEvent::Ended(1),
+            EngineEvent::Started(2),
+            EngineEvent::Ended(2)
+        ]
     );
 }
 

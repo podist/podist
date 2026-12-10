@@ -146,9 +146,6 @@ const QUEUE_BEFORE_END_MS: u64 = 30_000;
 /// How often, while an item nears its end, what follows it is checked again: settings and
 /// played marks may change, and a failed open is tried again.
 const NEXT_RECHECK: Duration = Duration::from_secs(5);
-/// Under this much before the end a queued item stays: it may be decoding already (the
-/// engine's 4 s ring, at up to 3x).
-const QUEUED_FIXED_MS: u64 = 15_000;
 
 /// How long after a skipped intro starts playing "from start" is offered (06).
 const FROM_START_FOR: Duration = Duration::from_secs(10);
@@ -390,6 +387,9 @@ struct QueuedNext {
     start_ms: u64,
     /// Where its skipped intro ends, if its start skipped one.
     skipped_intro: Option<u64>,
+    /// No longer wanted: the engine was asked to stop after the item before it. Released
+    /// once playback ends there, or adopted after all if it was already heard.
+    stopping: bool,
 }
 
 /// A load waiting for its opener.
@@ -579,7 +579,7 @@ impl Control {
             // Paused at the boundary: what follows doesn't start by itself after all.
             Command::Pause if self.waiting_at_end() => {
                 self.end_check = None;
-                self.drop_next();
+                self.discard_next();
                 self.with_engine(Engine::pause);
             }
             Command::SeekTo(ms) if self.pending.is_some() => self.with_pending(|p| {
@@ -674,7 +674,7 @@ impl Control {
             p.cancel.cancel();
         }
         // A load drops the engine's queued item; its source stops waiting too.
-        self.drop_next();
+        self.discard_next();
         self.next_checked = None;
         self.end_check = None;
         // The item whose source is cancelled fails as expected; nothing older is muted.
@@ -792,19 +792,14 @@ impl Control {
             .as_ref()
             .map(|q| q.item)
             .or(self.opening.as_ref().map(|&(_, item, _)| item));
-        let fixed = self.queued.is_some()
-            && self.heard.is_some_and(|p| {
-                p.source == after
-                    && self
-                        .durations
-                        .get(&after)
-                        .is_some_and(|&d| d.saturating_sub(p.ms) < QUEUED_FIXED_MS)
-            });
-        if target == next || fixed {
+        if target == next || self.queued.as_ref().is_some_and(|q| q.stopping) {
             return;
         }
-        self.drop_next();
-        let Some(item) = next else {
+        // Not wanted any more (auto-play off, played, another order): the engine stops after
+        // `after`, even if the next one is already decoding. A replacement waits until that's
+        // settled (the next check).
+        self.stop_next(after);
+        let Some(item) = next.filter(|_| self.queued.is_none()) else {
             return;
         };
         let cancel = Cancel::default();
@@ -830,14 +825,26 @@ impl Control {
         }
     }
 
-    /// Drops the next item, opening or queued; its source stops waiting.
-    fn drop_next(&mut self) {
+    /// Forgets the next item, opening or queued (a load or a failure dropped it from the
+    /// engine already); its source stops waiting.
+    fn discard_next(&mut self) {
         if let Some((_, _, cancel)) = self.opening.take() {
             cancel.cancel();
         }
         if let Some(q) = self.queued.take() {
             q.cancel.cancel();
-            self.with_engine(|e| e.clear_next());
+        }
+    }
+
+    /// The next item isn't wanted: one opening is dropped; a queued one is stopped in the
+    /// engine (playback ends after `after`) and released when it has.
+    fn stop_next(&mut self, after: u64) {
+        if let Some((_, _, cancel)) = self.opening.take() {
+            cancel.cancel();
+        }
+        if let Some(q) = self.queued.as_mut().filter(|q| !q.stopping) {
+            q.stopping = true;
+            self.with_engine(|e| e.stop_after(after));
         }
     }
 
@@ -877,6 +884,7 @@ impl Control {
             duration_ms,
             start_ms: start,
             skipped_intro: opened.skipped_intro.then_some(start),
+            stopping: false,
         };
         let next = Item {
             id: item,
@@ -1049,7 +1057,7 @@ impl Control {
                 EngineEvent::Failed { id, error } => {
                     // A failed stream is an error, never an end (02): nothing follows it.
                     if self.library_item == Some(id) {
-                        self.drop_next();
+                        self.discard_next();
                         self.with_engine(Engine::pause);
                     }
                     if self.muted.take_if(|&mut m| m == id).is_none() {
@@ -1091,6 +1099,10 @@ impl Control {
             if since.is_some_and(|t| t.elapsed() >= FROM_START_FOR) {
                 self.skipped_intro = None;
             }
+        }
+        // A stopped next item: playback ended before it, so it's done with.
+        if status.state == State::Ended && self.queued.as_ref().is_some_and(|q| q.stopping) {
+            self.discard_next();
         }
         let playing = status.state == State::Playing;
         let state = self.to_state(status, session);

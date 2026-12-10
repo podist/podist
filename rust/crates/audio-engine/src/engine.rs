@@ -88,7 +88,7 @@ enum Command {
     /// The item, and the load's generation (see `Published::load_gen`).
     Load(Item, u64),
     QueueNext(Item),
-    ClearNext,
+    StopAfter(SourceId),
     Seek {
         id: Option<SourceId>,
         ms: u64,
@@ -314,10 +314,12 @@ impl Engine {
         self.send(Command::QueueNext(item));
     }
 
-    /// Drops the queued item, unless it has already started decoding (the ring holds up to
-    /// `buffer_ms` ahead of what plays).
-    pub fn clear_next(&self) {
-        self.send(Command::ClearNext);
+    /// Makes playback stop at the end of item `id`: nothing queued after it plays. If the
+    /// next item already started decoding (the ring runs up to `buffer_ms` ahead), its unheard
+    /// audio is discarded and `id`'s rest decoded again. Too late once the next item is
+    /// heard: then nothing changes.
+    pub fn stop_after(&self, id: SourceId) {
+        self.send(Command::StopAfter(id));
     }
 
     pub fn play(&mut self) {
@@ -719,7 +721,19 @@ impl DecodeThread<'_> {
                 }
             }
             Command::QueueNext(item) => self.pipeline.queue_next(item),
-            Command::ClearNext => self.pipeline.clear_next(),
+            Command::StopAfter(id) => {
+                if self.pipeline.current_id() == Some(id) {
+                    self.pipeline.drop_queued();
+                } else if let Some(pos) = self.discard() {
+                    // Back to where hearing stopped: `id`'s rest, or the next item if it's
+                    // already heard (too late to stop it).
+                    self.pipeline
+                        .seek(Some(pos.source), pos.ms, &mut self.events);
+                    if pos.source == id {
+                        self.pipeline.drop_queued();
+                    }
+                }
+            }
             Command::Seek { id, ms, generation } => {
                 let before = self.events.len();
                 self.pipeline.seek(id, ms, &mut self.events);

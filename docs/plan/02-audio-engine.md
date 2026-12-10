@@ -77,8 +77,10 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - If the next episode is not downloaded and not buffered enough, pause at the boundary with
   state `Buffering` rather than playing a partial start.
   Implementation: the next episode is resolved again every 5 s until the end, so a changed
-  setting or played mark (or a failed open, retried) takes effect; under 15 s before the
-  end a queued episode stays (the 4 s ring may be decoding it at up to 3x). If it hasn't
+  setting or played mark (or a failed open, retried) takes effect up to the boundary:
+  `Engine::stop_after` drops a queued episode, and if the 4 s ring already holds its start,
+  discards that unheard audio and decodes the rest of the current one again. Only once
+  the next episode is heard is it too late (its download may carry on; that's fine). If it hasn't
   opened by the end, the player shows `Buffering` there and it becomes the current item
   once it opens; a pause before then drops it, and a failed open ends playback with the
   error. An episode of unknown duration has its next one resolved at its end (and waited
