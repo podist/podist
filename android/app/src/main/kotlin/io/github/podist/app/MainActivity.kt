@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.version
+import io.github.podist.app.playback.EXTRA_OPEN_PLAYER
 import io.github.podist.app.playback.PlayerEvents
 
 /** M0 check URL: the search API host the app will use (03). */
@@ -42,7 +44,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val app = application as PodistApplication
         if (app.ready) app.library.rebuildIfRestored()
+        // Opened from the notification: straight to now playing (not on a recreate).
+        if (savedInstanceState == null) openPlayerIfAsked(intent)
         setContent { Root(app) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openPlayerIfAsked(intent)
+    }
+
+    private fun openPlayerIfAsked(intent: Intent?) {
+        val app = application as PodistApplication
+        if (app.ready && intent?.getBooleanExtra(EXTRA_OPEN_PLAYER, false) == true) {
+            app.library.openNowPlaying()
+        }
     }
 
     /** In the background a backup may copy userdata.db: its log goes into it first (05). */
