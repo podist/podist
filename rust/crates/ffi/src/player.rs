@@ -979,6 +979,14 @@ impl Control {
         if let Some((_, cancel)) = self.want.opening.take() {
             cancel.cancel();
         }
+        // The entry set before isn't wanted: its source stops waiting (a stalled stream
+        // would otherwise hold the decode thread, and with it the request below), unless
+        // it's already the current one.
+        if let Some(key) = self.want.key.take().filter(|&k| self.current != Some(k))
+            && let Some(entry) = self.entries.remove(&key)
+        {
+            entry.cancel.cancel();
+        }
         let Some(item) = next else {
             // Nothing follows: if the engine holds something after `after`, it goes.
             if let Some(e) = self.engine.as_mut() {
@@ -1153,7 +1161,8 @@ impl Control {
                 // The current entry failed: an error, never an end (02); nothing follows it
                 // (the engine plays nothing after a failure).
                 EngineEvent::Failed { id, error }
-                    if Some(id) == current || Some(id) == self.current =>
+                    if (Some(id) == current || Some(id) == self.current)
+                        && self.entries.contains_key(&id) =>
                 {
                     self.with_engine(|e| {
                         e.pause();

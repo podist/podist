@@ -103,7 +103,11 @@ pub fn check_all(files: &[PathBuf]) -> Result<Vec<Option<u64>>, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Load(usize),
-    Queue(usize),
+    /// File `n` follows file `after` (D52: the engine's keys are file indexes).
+    Queue {
+        after: usize,
+        n: usize,
+    },
 }
 
 /// Which file plays when. Pure, so it is tested without audio.
@@ -129,10 +133,10 @@ impl Playlist {
         self.current
     }
 
-    fn queue(&mut self, n: usize, steps: &mut Vec<Step>) {
+    fn queue(&mut self, after: usize, n: usize, steps: &mut Vec<Step>) {
         if n < self.len && self.queued != Some(n) {
             self.queued = Some(n);
-            steps.push(Step::Queue(n));
+            steps.push(Step::Queue { after, n });
         }
     }
 
@@ -141,7 +145,7 @@ impl Playlist {
         let mut steps = Vec::new();
         if self.len > 0 {
             steps.push(Step::Load(0));
-            self.queue(1, &mut steps);
+            self.queue(0, 1, &mut steps);
         }
         steps
     }
@@ -150,20 +154,26 @@ impl Playlist {
     pub fn started(&mut self, n: usize) -> Vec<Step> {
         self.current = n;
         let mut steps = Vec::new();
-        self.queue(n + 1, &mut steps);
+        self.queue(n, n + 1, &mut steps);
         steps
     }
 
-    /// File `n` failed (perhaps before it ever started): the one after it must still play.
-    /// Nothing follows a failure in the engine (02), so it's loaded, not queued.
+    /// File `n` failed: the one after it must still play. The file playing failed: nothing
+    /// follows a failure in the engine (02), so the next is loaded. A queued file failed to
+    /// open: the next is queued after the one playing instead.
     pub fn failed(&mut self, n: usize) -> Vec<Step> {
+        let mut steps = Vec::new();
         if n + 1 >= self.len {
-            return Vec::new();
+            return steps;
         }
-        self.current = n + 1;
-        self.queued = None;
-        let mut steps = vec![Step::Load(n + 1)];
-        self.queue(n + 2, &mut steps);
+        if n == self.current {
+            self.current = n + 1;
+            self.queued = None;
+            steps.push(Step::Load(n + 1));
+            self.queue(n + 1, n + 2, &mut steps);
+        } else {
+            self.queue(self.current, n + 1, &mut steps);
+        }
         steps
     }
 
@@ -175,7 +185,7 @@ impl Playlist {
         self.current += 1;
         self.queued = None;
         let mut steps = vec![Step::Load(self.current)];
-        self.queue(self.current + 1, &mut steps);
+        self.queue(self.current, self.current + 1, &mut steps);
         steps
     }
 }
@@ -203,7 +213,7 @@ impl Drop for RawMode {
 fn apply(engine: &mut Engine, playlist: &mut Playlist, files: &[PathBuf], mut steps: Vec<Step>) {
     while let Some(step) = steps.pop() {
         let n = match step {
-            Step::Load(n) | Step::Queue(n) => n,
+            Step::Load(n) | Step::Queue { n, .. } => n,
         };
         match open(&files[n]) {
             Ok(decoder) => {
@@ -212,15 +222,15 @@ fn apply(engine: &mut Engine, playlist: &mut Playlist, files: &[PathBuf], mut st
                     decoder,
                     start_ms: 0,
                 };
-                // A queued file follows the one before it (D52: keys are file indexes).
                 match step {
                     Step::Load(_) => engine.set_current(item),
-                    Step::Queue(_) => engine.set_next(n.saturating_sub(1) as u64, Some(item)),
+                    Step::Queue { after, .. } => engine.set_next(after as u64, Some(item)),
                 };
             }
             Err(e) => {
                 print!("\r\n{e}\r\n");
-                steps.extend(playlist.failed(n));
+                // Popped from the end: in reverse, so they run in order.
+                steps.extend(playlist.failed(n).into_iter().rev());
             }
         }
     }
@@ -441,9 +451,9 @@ mod tests {
     #[test]
     fn playlist_runs_through_in_order() {
         let mut p = Playlist::new(3);
-        assert_eq!(p.start(), [Step::Load(0), Step::Queue(1)]);
+        assert_eq!(p.start(), [Step::Load(0), Step::Queue { after: 0, n: 1 }]);
         assert_eq!(p.started(0), [], "1 is already queued");
-        assert_eq!(p.started(1), [Step::Queue(2)]);
+        assert_eq!(p.started(1), [Step::Queue { after: 1, n: 2 }]);
         assert_eq!(p.current(), 1);
         assert_eq!(p.started(2), [], "nothing after the last");
     }
@@ -452,7 +462,7 @@ mod tests {
     fn skipping_loads_the_next_and_queues_the_one_after() {
         let mut p = Playlist::new(3);
         p.start();
-        assert_eq!(p.skip(), [Step::Load(1), Step::Queue(2)]);
+        assert_eq!(p.skip(), [Step::Load(1), Step::Queue { after: 1, n: 2 }]);
         assert_eq!(p.skip(), [Step::Load(2)]);
         assert_eq!(p.skip(), [], "no next after the last");
         assert_eq!(p.current(), 2);
@@ -462,10 +472,15 @@ mod tests {
     fn a_failed_file_does_not_stop_the_playlist() {
         let mut p = Playlist::new(3);
         p.start();
-        // File 1 fails before it ever starts: file 2 still plays (loaded: nothing follows a
-        // failure in the engine), and the last one failing ends the list.
-        assert_eq!(p.failed(1), [Step::Load(2)]);
-        assert_eq!(p.current(), 2);
+        // File 1, queued behind file 0, fails to open: file 2 is queued behind file 0.
+        assert_eq!(p.failed(1), [Step::Queue { after: 0, n: 2 }]);
+        assert_eq!(p.current(), 0);
+        // File 0, playing, fails: file 1 is loaded (nothing follows a failure in the
+        // engine), file 2 queued behind it; the last one failing ends the list.
+        let mut p = Playlist::new(3);
+        p.start();
+        assert_eq!(p.failed(0), [Step::Load(1), Step::Queue { after: 1, n: 2 }]);
+        assert_eq!(p.current(), 1);
         assert_eq!(p.failed(2), []);
         assert_eq!(Playlist::new(0).start(), []);
     }

@@ -178,6 +178,12 @@ impl Pipeline {
         self.current.as_ref().map(|a| a.id)
     }
 
+    /// Whether item `id` is held: current, or ended and still returnable to.
+    #[must_use]
+    pub fn holds(&self, id: SourceId) -> bool {
+        self.current_id() == Some(id) || self.history.iter().any(|a| a.id == id)
+    }
+
     /// The item that ended last (it may still be audible), if any.
     #[must_use]
     pub fn last_ended(&self) -> Option<SourceId> {

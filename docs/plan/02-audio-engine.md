@@ -211,8 +211,9 @@ Resources and requests:
   the front of the queue, rewound to their starts, ahead of anything queued with
   `queue_next`. A seek naming an unknown item does nothing.
 - `Engine`: opens the sink, runs the decode thread (pipeline → ring), and gives the caller
-  load / queue_next / play / pause / seek / set_speed plus `update()` (state, position, speed,
-  underruns) and events: `Started`, `Ended` (last frame heard), `Failed`. Events come from the
+  `set_current` / `set_next` / `play` / `pause` / `seek` / `skip_by` / `set_speed` (each
+  returning its revision, D52) plus `update()` (revision, state, position, current and next
+  entries, speed, underruns) and events: `Started`, `Ended` (last frame heard), `Failed`. Events come from the
   segment boundaries and item ends crossed since the last update, in time order, so nothing is
   missed between polls. States: Idle, Playing, Paused, Buffering, Ended.
 - Every discard (load, seek, speed) truncates what the decode thread had published at the

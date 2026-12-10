@@ -70,7 +70,9 @@ pub enum State {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Status {
-    /// Every request up to this revision is applied, none after it shows.
+    /// Every request up to this revision is applied, and nothing a later one changes in
+    /// what's decoded (current, next, position after a seek, speed) shows. Play and pause
+    /// apply at once: the play state is always the latest.
     pub revision: u64,
     pub state: State,
     /// What is audible and where. `None` before anything has played.
@@ -342,8 +344,9 @@ impl Engine {
     /// Sets what follows entry `after`: `item` without a gap (R2), or `None` to stop after
     /// it. Conditional on `after` (02, D52): while it decodes, the queue is replaced; if
     /// decoding moved past it while it's still heard, the unheard audio is discarded and its
-    /// rest decoded again; if it has ended, `item` plays right after it. Once `after` isn't
-    /// heard any more, nothing changes. [`Status::next`] shows the outcome.
+    /// rest decoded again; if it has ended, `item` plays right after it. Too late, nothing
+    /// changes: once audio after `after` has gone to the device (up to the output latency
+    /// before it's audible), it can't be recalled. [`Status::next`] shows the outcome.
     pub fn set_next(&mut self, after: SourceId, item: Option<Item>) -> u64 {
         self.wake();
         self.send(Command::SetNext { after, item })
@@ -775,7 +778,7 @@ impl DecodeThread<'_> {
             self.pipeline
                 .next_block(&mut self.pending, &mut self.events);
             self.offset = 0;
-            self.publish(None);
+            self.publish(None, None);
         }
     }
 
@@ -831,8 +834,7 @@ impl DecodeThread<'_> {
             } => self.reconfigure(feeder, rate, channels),
             Command::Shutdown => return false,
         }
-        lock(self.published).applied = revision;
-        self.publish(load_gen);
+        self.publish(load_gen, Some(revision));
         true
     }
 
@@ -861,9 +863,9 @@ impl DecodeThread<'_> {
         {
             return queue(&mut self.pipeline, item);
         }
-        // Decoding moved past `after`, still heard: discard what's unheard and decode its
-        // rest again, then what follows.
-        if heard == Some(after) {
+        // Decoding moved past `after`, still heard (and still held, so it can be returned to):
+        // discard what's unheard and decode its rest again, then what follows.
+        if heard == Some(after) && self.pipeline.holds(after) {
             match self.discard() {
                 Some(pos) if pos.source == after => {
                     self.pipeline.return_to(after, pos.ms, &mut self.events);
@@ -944,8 +946,13 @@ impl DecodeThread<'_> {
     }
 
     /// Hands pipeline events to the control side, in ring frames.
-    fn publish(&mut self, load_gen: Option<u64>) {
+    /// `applied`: the request just carried out, published with its results (so `update`
+    /// never sees it applied without them).
+    fn publish(&mut self, load_gen: Option<u64>, applied: Option<u64>) {
         let mut p = lock(self.published);
+        if let Some(revision) = applied {
+            p.applied = revision;
+        }
         // Under the same lock as `active`, so `update` never sees the new generation with the
         // previous item's state.
         if let Some(generation) = load_gen {

@@ -2511,6 +2511,88 @@ mod tests {
         assert_eq!(p.state().state, PlaybackState::Ended);
     }
 
+    /// A decoder that stalls after `chunks` chunks, like a stream short of data, until its
+    /// source is cancelled.
+    struct Stall {
+        inner: Box<dyn Decoder>,
+        chunks: usize,
+        cancel: Cancel,
+    }
+
+    impl Decoder for Stall {
+        fn format(&self) -> audio_engine::decode::Format {
+            self.inner.format()
+        }
+        fn duration_ms(&self) -> Option<u64> {
+            self.inner.duration_ms()
+        }
+        fn next_chunk(
+            &mut self,
+            out: &mut Vec<f32>,
+        ) -> Result<bool, audio_engine::decode::DecodeError> {
+            if self.chunks == 0 {
+                while !self.cancel.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                return Err(std::io::Error::other("cancelled").into());
+            }
+            self.chunks -= 1;
+            self.inner.next_chunk(out)
+        }
+        fn seek(&mut self, ms: u64) -> Result<u64, audio_engine::decode::DecodeError> {
+            self.inner.seek(ms)
+        }
+    }
+
+    #[test]
+    fn leaving_a_stalled_stream_reports_no_error() {
+        let events = Arc::new(Recorder::default());
+        // The source's cancel is its entry's: a load cancels it.
+        let cancel = Cancel::default();
+        let stalled = cancel.clone();
+        let next = player::NextProvider {
+            which: Arc::new(|_| None),
+            open: Arc::new(|_, _| wav_opened(2)),
+        };
+        let recorder: Arc<dyn AppEvents> = Arc::clone(&events) as _;
+        let p = Player::start(Box::new(default_sink), recorder, Box::new(|_| {}), next).unwrap();
+        p.load_with(
+            1,
+            Some(0),
+            cancel,
+            true,
+            Box::new(move || {
+                let mut opened = wav_opened(10)?;
+                opened.decoder = Box::new(Stall {
+                    inner: opened.decoder,
+                    chunks: 3,
+                    cancel: stalled,
+                });
+                Ok(opened)
+            }),
+        );
+        p.play();
+        wait_until("it stalls", || p.state().state == PlaybackState::Buffering);
+        std::thread::sleep(Duration::from_millis(300));
+        // The other one opens slowly: the stalled one's failure arrives meanwhile.
+        p.load_with(
+            3,
+            Some(0),
+            Cancel::default(),
+            true,
+            Box::new(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                wav_opened(2)
+            }),
+        );
+        wait_until("the other one plays", || {
+            let s = p.state();
+            s.item_id == Some(3) && s.state == PlaybackState::Playing
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(*events.errors.lock().unwrap(), []);
+    }
+
     #[test]
     fn an_item_of_unknown_duration_is_followed_at_its_end() {
         let events = Arc::new(Recorder::default());
