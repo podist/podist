@@ -44,9 +44,8 @@ A 10 ms fade (02) prevents clicks.
   thread, never the playback decode thread. No charging requirement: it takes seconds per
   episode, and waiting would leave fresh downloads without smart skip (D24).
 - Audio past the analysed region has no silence data, so skips there use the fixed step.
-  This covers `RangeSource` playback (02), which only happens after a long seek or a
-  mid-file resume with no file on disk. It heals itself: once the download passes the
-  playback position, the next skip lands in analysed audio and moves playback onto the file.
+  Since playback never runs ahead of the download (D55), this only happens while analysis
+  lags the download; the next skip into analysed audio uses silences again.
 - The reference level comes from everything analysed so far.
 - Results are tied to the exact file version (`file_etag` + byte length, L1). A new fetch
   invalidates them and re-runs analysis.

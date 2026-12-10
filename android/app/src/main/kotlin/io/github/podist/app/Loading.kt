@@ -3,6 +3,7 @@ package io.github.podist.app
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.res.stringResource
 import io.github.podist.app.core.App
 import io.github.podist.app.core.DownloadProgress
@@ -25,6 +26,8 @@ fun rememberLoadingProgress(
         value = null
         if (episode == null || !waiting) return@produceState
         while (true) {
+            // Only while frames are drawn: nothing runs with the screen off.
+            withFrameMillis { }
             value = core.downloadProgress(episode)
             delay(POLL_MS)
         }

@@ -97,13 +97,13 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - Otherwise always applies, also with the duration unknown; only an episode no longer than
   `skip_start_s` plays from 0 (D42).
 - The seek happens before any audio is output; no fragment of the intro is heard.
-  For streams, a target past the download frontier uses a `RangeSource` (see Sources).
+  For streams, a target past the download frontier waits for the download (D55).
 - With `skip_start_snap`, the target moves to the end of the nearest silence within ±5 s of
   `skip_start_s` when silence data covers that region; otherwise the plain value (10).
   On an episode that isn't downloaded, its download already runs from byte 0 (D23):
   playback shows `Buffering` until the frontier passes `skip_start_s` + 5 s (at most ~3 s),
   core analyses the audio downloaded so far, then snaps. If the frontier doesn't get there
-  in time, use the plain value via a `RangeSource`.
+  in time, use the plain value.
 - Emits `PlayerState.skipped_intro_ms` so the UI can offer "from start".
 
 ## Speed (R10)
@@ -160,9 +160,9 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
     chunk; `PartFileSource` reads behind it and waits at it. A reader that has read from one
     generation fails if the file starts over (L1). Opening runs on its own thread
     (`Player::load_with`), and a newer load cancels a waiting source, so a stalled stream
-    never holds up the next item. Until `RangeSource` lands, a read past the frontier waits
-    for the download: MP3 probes from the start (plays at once), but M4A with its index at
-    the end and Ogg (whose reader seeks to the end for the duration) wait for the whole file.
+    never holds up the next item. A read past the frontier waits for the download (D55):
+    MP3 probes from the start (plays at once), but M4A with its index at the end and Ogg
+    (whose reader seeks to the end for the duration) wait for the whole file.
   - A resume or seek past the frontier waits for the download (D55): the position is
     exact, and the player shows how far the download has got (`App::download_progress`)
     and where playback starts. A `RangeSource` (a separate, unsaved range request) is set
@@ -265,7 +265,7 @@ Resources and requests:
 ## Analysis hooks
 - No analysis on the playback decode thread. Silence analysis reads the download file
   (complete or `.part` behind the frontier) with its own decoder on a separate low-priority
-  thread (10, D26). `RangeSource` audio is never analysed.
+  thread (10, D26).
 
 ## Route changes and errors
 AAudio error callback (headphones out, Bluetooth switch) → signal the control thread →

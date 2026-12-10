@@ -33,12 +33,13 @@
   Releases tagged `vX.Y.Z` for F-Droid builds.
 - **D22 Skip tap counting lives in core**, not audio-engine. The engine only receives seeks.
 - **D23 The downloader is the only writer of a `.part` file**, filling it in order from byte 0.
-  Streaming reads behind it; seeks past it use a separate range request kept out of the file.
+  Streaming reads behind it; a seek past it waits for it (D55; a separate range request
+  was planned and set aside).
 - **D24 Silence analysis runs right after a download completes**, low priority, no charging requirement.
 - **D25 Two databases:** `userdata.db` (subscriptions, settings, listening state; backed up) and
   `cache.db` (feed metadata, downloads, silences, artwork; rebuildable, never backed up).
 - **D26 Silence analysis reads the download file only**, incrementally behind the frontier.
-  No analysis tap on the decode thread; `RangeSource` audio is never analysed.
+  No analysis tap on the decode thread.
 - **D27 Metered pacing:** playback-started downloads on metered networks stay 5 min ahead
   of playback instead of fetching the whole file.
 - **D28 Package names `podist-core`, `podist-ffi`, `podist-cli`** (directories unchanged).
@@ -100,9 +101,8 @@
 - **D46 Playing an episode streams it through its own download.** Media3 media id
   `episode:<id>`; Rust opens the file or a `PartFileSource` (02). Its download starts at once,
   outside the two-download limit. While it opens, the item before goes quiet and controls
-  (play/pause/seek/skip) apply to the new one. Interim until `RangeSource`: reads past the
-  download frontier wait, so M4A with its index at the end and Ogg start once fully
-  downloaded; MP3 starts at once. Debug-player files use item ids from 2^40 up.
+  (play/pause/seek/skip) apply to the new one. Reads past the download frontier wait (D55),
+  so M4A with its index at the end and Ogg start once fully downloaded; MP3 starts at once. Debug-player files use item ids from 2^40 up.
 - **D47 Keyless search ships before the rest of M4**, at the user's request, so device
   testing can find podcasts by name. Its own screen from the library; results without a feed
   URL are left out. The keyed Podcast Index API follows once a read-only key is registered.

@@ -160,7 +160,7 @@ fun MiniPlayer(
                 )
                 // While a stream catches up with where it plays: how far it has got (D55).
                 val second =
-                    if (now.buffering) {
+                    if (now.buffering && loading != null) {
                         listOf(loadingText(loading, now.positionMs, now.durationMs.takeIf { it != C.TIME_UNSET }))
                     } else {
                         listOf(now.podcast, formatClock(now.positionMs))
