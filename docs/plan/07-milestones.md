@@ -114,9 +114,12 @@ Accept: search works with the key removed; now-playing artwork is the original r
       Streaming from the `.part` done: an episode tapped on the podcast screen plays while it
       downloads (emulator: playing at 9.7 of ~40 MB). Reads past the frontier wait (D55; no
       `RangeSource`): M4A and Ogg, whose readers look at the end, wait for the whole file.
-      DAI test server (08): 40 seeded runs, new body and length per request, If-Range
-      honoured or ignored, cut connections; no downloaded, kept or streamed bytes ever mix
-      versions (a 206 whose validator differs is now refused too)
+      DAI test server (08): 40 seeded runs; a new file per request, sometimes the same
+      length; If-Range honoured (real continuations, which must be appended) or ignored;
+      cut connections. No downloaded, kept or streamed bytes ever mix versions, and a stream
+      the file restarted under opens again whole (D59: a 206 needs the same validator).
+      "No early played": a failed download never ends its stream as complete; the played
+      rule (tested in policy) never counts a short stream
 - [ ] Streaming starts faster (user, 2026-12-10: noticeably slow). The slow case is a resume
       or seek past the download, which waits for it (D55): now shown as "loading · 58%
       downloaded, playing from 89%" in now playing and the mini player (done). A start from
