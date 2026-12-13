@@ -11,8 +11,9 @@ Covers R11, R12, L1, L4.
   good files. A `.part` already as long as its recorded total completes without a request.
   One writer per episode, enforced in core.
 - Resume with `Range` + `If-Range`. `200` instead of `206` → file changed: truncate and
-  restart. Never splice responses (L1). A `206` must start at the file's length and report
-  the same total as the response that began the file, else restart. The validator is a
+  restart. Never splice responses (L1). A `206` must start at the file's length, report
+  the same total as the response that began the file, and carry the same validator of the
+  same kind (strong `ETag` or `Last-Modified`), else restart (D59). The validator is a
   strong `ETag`, else `Last-Modified`; without one a partial file restarts from 0. It and the
   total are stored (`file_etag`, `file_bytes`) before the first byte is written, so a resume
   after a crash is checked against the right response. Seen on a real DAI host (Serial via

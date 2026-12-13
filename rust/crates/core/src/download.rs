@@ -107,7 +107,10 @@ pub async fn fetch(
                 Some((start, total))
                     if resume.is_some()
                         && start == have
-                        && (known.total.is_none() || total == known.total) =>
+                        && (known.total.is_none() || total == known.total)
+                        // A server that ignores If-Range may send another file's bytes:
+                        // only one that says it's the same file is appended (L1, D59).
+                        && continues(&response, known.validator.as_deref()) =>
                 {
                     (true, total)
                 }
@@ -231,6 +234,28 @@ fn validator(response: &reqwest::Response) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// Whether a 206 says it's the file `stored` validated (D59): the same strong `ETag`, or
+/// the same `Last-Modified` if that's what was stored. Without that, a continuation could be
+/// another file of the same length.
+fn continues(response: &reqwest::Response, stored: Option<&str>) -> bool {
+    let Some(stored) = stored else {
+        return false;
+    };
+    let header = |name| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v: &reqwest::header::HeaderValue| v.to_str().ok())
+    };
+    // A stored ETag is always a strong one, quoted (`validator`).
+    let name = if stored.starts_with('"') {
+        reqwest::header::ETAG
+    } else {
+        reqwest::header::LAST_MODIFIED
+    };
+    header(name) == Some(stored)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,7 +313,7 @@ mod tests {
     async fn a_resume_appends_the_continuation() {
         let (url, server) = serve_seq(vec![response(
             "206 Partial Content",
-            "Content-Range: bytes 5-10/11\r\n",
+            "ETag: \"e1\"\r\nContent-Range: bytes 5-10/11\r\n",
             " world",
         )])
         .await;
@@ -390,6 +415,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_continuation_of_another_file_is_not_appended() {
+        // Same length, but the 206 says it's another file: start over, never splice.
+        let (url, _s) = serve_seq(vec![
+            response(
+                "206 Partial Content",
+                "ETag: \"e2\"\r\nContent-Range: bytes 5-10/11\r\n",
+                " WORLD",
+            ),
+            response("200 OK", "ETag: \"e2\"\r\n", "HELLO WORLD"),
+        ])
+        .await;
+        let part = part_path("other.part");
+        std::fs::write(&part, b"hello").unwrap();
+        let known = PartInfo {
+            validator: Some("\"e1\"".into()),
+            total: Some(11),
+        };
+        fetch_t(&http(), &url, &part, &known, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), b"HELLO WORLD");
+    }
+
+    #[tokio::test]
+    async fn a_continuation_needs_the_same_validator_of_the_same_kind() {
+        // (stored, the 206's headers, appended?)
+        let lm = "Tue, 01 Dec 2026 10:00:00 GMT";
+        let cases = [
+            ("\"e1\"".to_string(), String::new(), false),
+            (
+                "\"e1\"".to_string(),
+                "ETag: W/\"e1\"\r\n".to_string(),
+                false,
+            ),
+            (
+                "\"e1\"".to_string(),
+                format!("Last-Modified: {lm}\r\n"),
+                false,
+            ),
+            (lm.to_string(), format!("Last-Modified: {lm}\r\n"), true),
+            (lm.to_string(), "ETag: \"e1\"\r\n".to_string(), false),
+        ];
+        for (i, (stored, headers, appended)) in cases.into_iter().enumerate() {
+            let (url, server) = serve_seq(vec![
+                response(
+                    "206 Partial Content",
+                    &format!("{headers}Content-Range: bytes 5-10/11\r\n"),
+                    " WORLD",
+                ),
+                response("200 OK", "ETag: \"e2\"\r\n", "HELLO WORLD"),
+            ])
+            .await;
+            let part = part_path(&format!("kind{i}.part"));
+            std::fs::write(&part, b"hello").unwrap();
+            let known = PartInfo {
+                validator: Some(stored),
+                total: Some(11),
+            };
+            fetch_t(&http(), &url, &part, &known, |_| Ok(()))
+                .await
+                .unwrap();
+            let want: &[u8] = if appended {
+                b"hello WORLD"
+            } else {
+                b"HELLO WORLD"
+            };
+            assert_eq!(std::fs::read(&part).unwrap(), want, "case {i}");
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn no_validator_means_no_resume() {
         let (url, server) = serve_seq(vec![response("200 OK", "", "hello world")]).await;
         let part = part_path("novalidator.part");
@@ -459,7 +556,7 @@ mod tests {
         // A well-formed 206 for bytes 5-10, but the file is said to be 20 bytes long.
         let (url, _s) = serve_seq(vec![response(
             "206 Partial Content",
-            "Content-Range: bytes 5-10/20\r\n",
+            "ETag: \"e1\"\r\nContent-Range: bytes 5-10/20\r\n",
             " world",
         )])
         .await;
@@ -483,7 +580,7 @@ mod tests {
     async fn progress_follows_the_file_on_disk() {
         let (url, _s) = serve_seq(vec![response(
             "206 Partial Content",
-            "Content-Range: bytes 5-10/11\r\n",
+            "ETag: \"e1\"\r\nContent-Range: bytes 5-10/11\r\n",
             " world",
         )])
         .await;
@@ -662,7 +759,7 @@ mod tests {
             response("404 Not Found", "", ""),
             response(
                 "206 Partial Content",
-                "Content-Range: bytes 5-10/*\r\n",
+                "ETag: \"e1\"\r\nContent-Range: bytes 5-10/*\r\n",
                 " world",
             ),
         ])

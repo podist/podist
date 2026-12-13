@@ -2389,7 +2389,11 @@ mod tests {
                 ok(&feed_with_audio(base)),
                 // Promises 11 bytes, sends 5.
                 "HTTP/1.1 200 OK\r\nETag: \"a1\"\r\nContent-Length: 11\r\nConnection: close\r\n\r\nAUDIO".into(),
-                response("206 Partial Content", "Content-Range: bytes 5-10/11\r\n", " BYTES"),
+                response(
+                    "206 Partial Content",
+                    "ETag: \"a1\"\r\nContent-Range: bytes 5-10/11\r\n",
+                    " BYTES",
+                ),
             ]
         })
         .await;
@@ -2418,6 +2422,91 @@ mod tests {
         let file = lib.download(lib.episodes(id).unwrap()[0].id).await.unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"DIFFERENT AD-FILLED AUDIO");
         assert_eq!(download_state(&lib).2.as_deref(), Some("\"a2\""));
+    }
+
+    /// Whether `bytes` is a prefix of one version of the DAI episode (never a mix).
+    fn one_version(bytes: &[u8]) -> bool {
+        (1..=60).any(|v| crate::test_http::dai_body(v).starts_with(bytes))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_dai_test_server_never_gets_a_spliced_file() {
+        // 08: a new body and length on every request, If-Range honoured or ignored, cut
+        // connections. Downloaded and streamed bytes always come from one version; a
+        // stream that can't go on fails cleanly.
+        let (mut completed, mut failed, mut appended) = (0, 0, 0);
+        for seed in 0..40 {
+            let (url, log) = crate::test_http::serve_dai(feed_with_audio, seed).await;
+            let lib = Arc::new(library());
+            let id = lib.subscribe(&url).await.unwrap();
+            let episode = lib.episodes(id).unwrap()[0].id;
+            let mut source = lib.source(episode, Cancel::default()).unwrap();
+            let reader = std::thread::spawn(move || {
+                let mut out = Vec::new();
+                let mut buf = [0; 4096];
+                loop {
+                    match std::io::Read::read(&mut source, &mut buf) {
+                        Ok(0) => return (out, true),
+                        Ok(n) => out.extend_from_slice(&buf[..n]),
+                        Err(_) => return (out, false),
+                    }
+                }
+            });
+            let result = lib.download_for_playback(episode).await;
+            let (streamed, ended) = reader.join().unwrap();
+            // An honoured continuation of the same file is appended: nothing follows it.
+            let log = log.lock().unwrap().clone();
+            for (i, honoured) in log.iter().enumerate() {
+                if *honoured {
+                    assert_eq!(
+                        i + 1,
+                        log.len(),
+                        "seed {seed}: a good continuation was refused"
+                    );
+                    appended += 1;
+                }
+            }
+            assert!(
+                one_version(&streamed),
+                "seed {seed}: the stream mixed versions"
+            );
+            if let Ok(file) = result {
+                completed += 1;
+                let bytes = std::fs::read(file).unwrap();
+                assert!(
+                    (1..=60).any(|v| crate::test_http::dai_body(v) == bytes),
+                    "seed {seed}: the file isn't one whole version"
+                );
+                // A stream that read to its end read that same whole file; one that failed
+                // (the file started over under it) can open again and read it whole.
+                if ended {
+                    assert_eq!(streamed, bytes, "seed {seed}");
+                } else {
+                    let mut again = lib.source(episode, Cancel::default()).unwrap();
+                    let mut out = Vec::new();
+                    std::io::Read::read_to_end(&mut again, &mut out).unwrap();
+                    assert_eq!(out, bytes, "seed {seed}: restarted stream");
+                }
+            } else {
+                failed += 1;
+                assert!(
+                    !ended,
+                    "seed {seed}: a failed download ended the stream as complete"
+                );
+                let (state, path, _) = download_state(&lib);
+                assert_eq!(state, "failed", "seed {seed}");
+                let part = std::fs::read(path.unwrap()).unwrap_or_default();
+                assert!(
+                    one_version(&part),
+                    "seed {seed}: the kept part mixed versions"
+                );
+            }
+        }
+        // Both ways were exercised.
+        assert!(
+            completed > 0 && failed > 0 && appended > 0,
+            "{completed} completed, {failed} failed, {appended} continuations appended"
+        );
     }
 
     #[tokio::test]
