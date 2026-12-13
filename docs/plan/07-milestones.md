@@ -145,7 +145,11 @@ Accept: DAI test server (08) never produces a spliced file, including when seeki
 download frontier mid-stream; plan tests pass.
 
 ## M6 — Playback polish (R1, R10)
-- [ ] Speed quality review on speech at 1.2/1.5/2.0x; decide O6
+- [ ] Speed quality review on speech at 1.2/1.5/2.0x; decide O6. Prepared 2026-12-13,
+      waiting on the user's listen (asked to be reminded): Serial S01E01 from 2:30, 60 s,
+      through wsola and Signalsmith Stretch 0.1.3 at each speed, in `build/o6/` (gitignored;
+      `build/o6/tool` re-renders them). Measured on the Mac: wsola 14–24× real time,
+      Signalsmith 147–243×. Signalsmith needs a C++ build and bindgen (libclang on F-Droid)
 - [ ] MediaCodec fallback for HE-AAC/Opus
 - [ ] Long-run test: 8 h continuous playback, screen off, no underruns
 Accept: zero underruns logged in the long-run test on both devices.
