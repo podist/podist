@@ -110,13 +110,15 @@ pub async fn serve_audio(
 /// and a different length each time.
 pub fn dai_body(v: usize) -> Vec<u8> {
     let len = 40_000 + v * 997;
-    (0..len).map(|i| ((i * 7 + v * 31) % 251) as u8).collect()
+    (0..len)
+        .map(|i| u8::try_from((i * 7 + v * 31) % 251).unwrap_or(0))
+        .collect()
 }
 
 /// The DAI test server (08, L1): serves `feed` for any path but `/ep.mp3`; there every
 /// request gets a new version (`dai_body`, `ETag: "v<n>"`). A `Range` request is, at
 /// random, answered whole (If-Range honoured: the file changed) or with a 206 from the new
-/// version (If-Range ignored), with its own ETag or none; any response may be cut short.
+/// version (If-Range ignored), with its own `ETag` or none; any response may be cut short.
 /// `seed` makes a run repeatable.
 pub async fn serve_dai(feed: impl Fn(&str) -> String, seed: u64) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -176,14 +178,14 @@ pub async fn serve_dai(feed: impl Fn(&str) -> String, seed: u64) -> String {
                 total - from
             )
             .into_bytes();
-            let send = &body[from..];
+            let payload = &body[from..];
             // Half the responses end early, anywhere in the body.
             let cut = if next() % 2 == 0 {
-                usize::try_from(next()).unwrap_or(0) % send.len().max(1)
+                usize::try_from(next()).unwrap_or(0) % payload.len().max(1)
             } else {
-                send.len()
+                payload.len()
             };
-            reply.extend_from_slice(&send[..cut]);
+            reply.extend_from_slice(&payload[..cut]);
             let _ = sock.write_all(&reply).await;
         }
     });

@@ -2454,33 +2454,30 @@ mod tests {
                 one_version(&streamed),
                 "seed {seed}: the stream mixed versions"
             );
-            match result {
-                Ok(file) => {
-                    completed += 1;
-                    let bytes = std::fs::read(file).unwrap();
-                    assert!(
-                        (1..=40).any(|v| crate::test_http::dai_body(v) == bytes),
-                        "seed {seed}: the file isn't one whole version"
-                    );
-                    // A stream that read to its end read that same whole file.
-                    if ended {
-                        assert_eq!(streamed, bytes, "seed {seed}");
-                    }
+            if let Ok(file) = result {
+                completed += 1;
+                let bytes = std::fs::read(file).unwrap();
+                assert!(
+                    (1..=40).any(|v| crate::test_http::dai_body(v) == bytes),
+                    "seed {seed}: the file isn't one whole version"
+                );
+                // A stream that read to its end read that same whole file.
+                if ended {
+                    assert_eq!(streamed, bytes, "seed {seed}");
                 }
-                Err(_) => {
-                    failed += 1;
-                    assert!(
-                        !ended,
-                        "seed {seed}: a failed download ended the stream as complete"
-                    );
-                    let (state, path, _) = download_state(&lib);
-                    assert_eq!(state, "failed", "seed {seed}");
-                    let part = std::fs::read(path.unwrap()).unwrap_or_default();
-                    assert!(
-                        one_version(&part),
-                        "seed {seed}: the kept part mixed versions"
-                    );
-                }
+            } else {
+                failed += 1;
+                assert!(
+                    !ended,
+                    "seed {seed}: a failed download ended the stream as complete"
+                );
+                let (state, path, _) = download_state(&lib);
+                assert_eq!(state, "failed", "seed {seed}");
+                let part = std::fs::read(path.unwrap()).unwrap_or_default();
+                assert!(
+                    one_version(&part),
+                    "seed {seed}: the kept part mixed versions"
+                );
             }
         }
         // Both ways were exercised.
