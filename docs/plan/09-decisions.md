@@ -168,7 +168,7 @@ this table if a later version is taken.
 ## Open (decide at the listed milestone)
 | ID | Question | Options | Decide by |
 |----|----------|---------|-----------|
-| O6 | Time-stretch engine | wsola / Signalsmith Stretch (`signalsmith-stretch`, `ssstretch`) | M6 (M1 listen passed: speech clear at 2.0x) |
+| O6 | Time-stretch engine | wsola / Signalsmith Stretch (`signalsmith-stretch`, `ssstretch`) | M6 (M1 listen passed: speech clear at 2.0x). Comparison clips ready, user to listen (07) |
 | O7 | Font and default accent | Selawik / alternative; magenta / other | M7 |
 | O11 | Automatic skipping | opt-in per podcast / never | after M8 |
 | O12 | Extra break sources: chapter edges, repeated-audio fingerprints, transcripts | add / skip | after M8 |
