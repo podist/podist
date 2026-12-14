@@ -260,8 +260,14 @@ fun NowPlayingScreen(
                     modifier = Modifier.padding(start = Space.margin).clearAndSetSemantics {},
                 )
                 // Centered, standing on its reflection (D69).
+                // A double tap on the artwork plays or pauses (06).
+                val now1 by rememberUpdatedState(now)
                 BoxWithConstraints(
-                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = Space.margin),
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = Space.margin)
+                        .pointerInput(controller) { detectTapGestures(onDoubleTap = { togglePlay(now1, controller) }) },
                     contentAlignment = Alignment.Center,
                 ) {
                     ReflectedArtwork(art, minOf(maxWidth, maxHeight / (1 + REFLECTION) - 4.dp).coerceAtLeast(0.dp), Reflection.FLOOR)
@@ -425,17 +431,21 @@ private fun PlayPause(
     ring: Dp? = null,
 ) {
     val label = stringResource(if (now.playing) R.string.player_pause else R.string.player_play)
-    val toggle = {
-        if (now.playing) {
-            controller.pause()
-        } else {
-            // Restored but not loaded yet (D72): load it now.
-            if (controller.playbackState == Player.STATE_IDLE && controller.playerError == null) controller.prepare()
-            controller.play()
-        }
-    }
-    Control(label, target, toggle, glyph = glyph, ring = ring) {
+    Control(label, target, { togglePlay(now, controller) }, glyph = glyph, ring = ring) {
         if (now.playing) drawPause() else drawPlay()
+    }
+}
+
+/** Play or pause; a restored item not loaded yet (D72) loads first. */
+private fun togglePlay(
+    now: NowPlaying,
+    controller: MediaController,
+) {
+    if (now.playing) {
+        controller.pause()
+    } else {
+        if (controller.playbackState == Player.STATE_IDLE && controller.playerError == null) controller.prepare()
+        controller.play()
     }
 }
 
