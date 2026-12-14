@@ -35,8 +35,8 @@ import io.github.podist.app.core.ArtworkSize
 import io.github.podist.app.core.NewEpisode
 import io.github.podist.app.playback.EPISODE_PREFIX
 
-/** How many the `new` page lists. */
-private const val NEW_LIMIT = 100u
+/** How many the `new` page lists: as many as Android Auto's "New" (D66, Rust's NEW_LISTED). */
+private const val NEW_LIMIT = 30u
 
 /**
  * The library's `new` page (06, user 2026-12-10): episodes never listened to across every
@@ -85,7 +85,13 @@ fun NewPage(
             }
         }
         items(shown.orEmpty(), key = { it.id }) { e ->
-            NewRow(core, e) { controller?.let { playEpisode(it, e.id, e.title, e.podcastTitle, null) } }
+            // Plays it and opens now playing (D67, the user 2026-12-14).
+            NewRow(core, e) {
+                controller?.let {
+                    playEpisode(it, e.id, e.title, e.podcastTitle, null)
+                    model.openNowPlaying()
+                }
+            }
         }
     }
 }

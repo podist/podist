@@ -2,13 +2,27 @@
 package io.github.podist.app
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import io.github.podist.app.core.AppException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -67,4 +81,40 @@ fun Artwork(
     scale: ContentScale = ContentScale.Crop,
 ) {
     if (bitmap != null) Image(bitmap, contentDescription = null, modifier = modifier, contentScale = scale)
+}
+
+/** How wide the reflection beside [ReflectedArtwork] is, against the artwork's size. */
+private const val REFLECTION = 0.3f
+
+/** How strong the reflection starts (it fades to nothing). */
+private const val REFLECTION_ALPHA = 0.25f
+
+/**
+ * Artwork with a little depth (D66, the user 2026-12-14): beside its right edge, that edge
+ * mirrored, fading out. Nothing while there's no artwork.
+ */
+@Composable
+fun ReflectedArtwork(
+    bitmap: ImageBitmap?,
+    size: Dp,
+) {
+    Row {
+        Box(Modifier.size(size)) { Artwork(bitmap, Modifier.size(size)) }
+        val image = bitmap ?: return@Row
+        Canvas(
+            Modifier
+                .size(size * REFLECTION, size)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+        ) {
+            val edge = this.size.height.toInt()
+            // Mirrored around the strip's left edge: the artwork's right edge comes first.
+            withTransform({ scale(-1f, 1f, pivot = Offset.Zero) }) {
+                drawImage(image, dstOffset = IntOffset(-edge, 0), dstSize = IntSize(edge, edge))
+            }
+            drawRect(
+                Brush.horizontalGradient(listOf(Color.Black.copy(alpha = REFLECTION_ALPHA), Color.Transparent)),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+    }
 }

@@ -125,6 +125,7 @@ private fun Root(app: PodistApplication) {
                             model == null -> {}
                             base == Screen.Debug -> DebugScreen(app.core, app.events, style)
                             base is Screen.SearchDetails -> SearchDetailsScreen(app.core, model, base.result)
+                            base is Screen.EpisodeDetails -> EpisodeDetailsScreen(app.core, model, controller, base.episode)
                             base == Screen.More -> MoreScreen(model, style)
                         }
                     }
@@ -142,7 +143,15 @@ private fun Root(app: PodistApplication) {
                         .padding(start = Space.margin, top = 20.dp, bottom = 20.dp),
                 ) {
                     val rust by app.events.playerState.collectAsState()
-                    NowPlayingScreen(now, controller, style, skippedIntro = rust?.skippedIntroMs != null, core = app.core)
+                    NowPlayingScreen(
+                        now,
+                        controller,
+                        style,
+                        skippedIntro = rust?.skippedIntroMs != null,
+                        core = app.core,
+                        openPodcast = { episode -> model?.openPodcastOf(episode) },
+                        openEpisode = { episode -> model?.screen = Screen.EpisodeDetails(episode, Screen.NowPlaying) },
+                    )
                 }
             }
         }
@@ -220,12 +229,17 @@ private fun LibraryPivot(
     PivotScreen(labels, state, Modifier.fillMaxSize().padding(top = 8.dp)) { page ->
         when (page) {
             0 ->
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(podcastsScroll)
-                        .padding(start = Space.margin, top = 8.dp, bottom = 20.dp),
-                ) { LibraryScreen(model, style, core) }
+                Box(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .pullToRefresh { model.refresh() }
+                            .verticalScroll(podcastsScroll)
+                            .padding(start = Space.margin, top = 8.dp, bottom = 20.dp),
+                    ) { LibraryScreen(model, style, core) }
+                    // A refresh under way (pulled, or the empty `new` page's action).
+                    if (model.notice == Notice.Busy) ProgressDots(Modifier.padding(top = 2.dp))
+                }
             1 -> NewPage(core, model, controller, playing, newList)
             else -> DownloadsScreen(core, model, controller, style, downloadsList)
         }

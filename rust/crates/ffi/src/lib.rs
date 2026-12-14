@@ -97,6 +97,23 @@ pub struct PreviewEpisode {
     pub duration_ms: Option<i64>,
 }
 
+/// What an episode's details page shows (D67).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EpisodeDetails {
+    pub id: i64,
+    pub podcast: i64,
+    pub podcast_title: String,
+    pub title: String,
+    /// Plain text.
+    pub description: Option<String>,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub download: DownloadState,
+    pub position_ms: u64,
+    pub played: bool,
+}
+
 /// An episode across podcasts, for the library's `new` page (06).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NewEpisode {
@@ -209,8 +226,11 @@ pub enum BrowseItem {
     },
 }
 
-/// How many episodes "in progress" and "new" list.
-const LISTED: u32 = 50;
+/// How many episodes "in progress" lists.
+const IN_PROGRESS_LISTED: u32 = 50;
+
+/// How many episodes "new" lists, in the car and on the library's `new` page (D66).
+const NEW_LISTED: u32 = 30;
 
 /// Which artwork file (03): the original, or a size derived from it by its long edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -465,9 +485,9 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
         node,
         title: String::new(),
     };
-    let listed = |listing| -> Result<_, LibraryError> {
+    let listed = |listing, limit| -> Result<_, LibraryError> {
         Ok(library
-            .listed(listing, LISTED)?
+            .listed(listing, limit)?
             .into_iter()
             .map(|e| BrowseItem::Episode {
                 id: e.id,
@@ -489,8 +509,8 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
             folder(BrowseNode::New),
             folder(BrowseNode::Podcasts),
         ],
-        BrowseNode::InProgress => listed(library::Listing::InProgress)?,
-        BrowseNode::New => listed(library::Listing::New)?,
+        BrowseNode::InProgress => listed(library::Listing::InProgress, IN_PROGRESS_LISTED)?,
+        BrowseNode::New => listed(library::Listing::New, NEW_LISTED)?,
         BrowseNode::Podcasts => library
             .podcasts()?
             .iter()
@@ -840,6 +860,30 @@ impl App {
                 cap_bytes: settings.cap_bytes,
                 mobile_allowed: settings.mobile_allowed,
             })?)
+        })
+        .await
+    }
+
+    /// An episode's details (D67): its podcast, description and where you are with it.
+    ///
+    /// # Errors
+    /// [`AppError::Internal`] if it doesn't exist or the library fails.
+    pub async fn episode_details(&self, episode: i64) -> Result<EpisodeDetails, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let d = library.episode_details(episode)?;
+            Ok(EpisodeDetails {
+                id: d.id,
+                podcast: d.podcast,
+                podcast_title: d.podcast_title,
+                title: d.title,
+                description: d.description,
+                published_at: d.published_at,
+                duration_ms: d.duration_ms,
+                download: d.download.into(),
+                position_ms: d.position_ms,
+                played: d.played,
+            })
         })
         .await
     }
@@ -1844,17 +1888,57 @@ mod tests {
         );
     }
 
+    /// `days` days ago, in Unix seconds and as an RSS date (RFC 2822, GMT): `new` lists only
+    /// the last 14 days (D66), so fixtures date themselves from now.
+    fn days_ago(days: i64) -> (i64, String) {
+        let unix = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap()
+            - days * 86_400;
+        let unix = unix - unix.rem_euclid(60); // whole minutes, as RSS dates are written
+        let (day, secs) = (unix.div_euclid(86_400), unix.rem_euclid(86_400));
+        // Civil date from days since 1970 (Howard Hinnant's algorithm).
+        let z = day + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + i64::from(m <= 2);
+        let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+            [usize::try_from(day.rem_euclid(7)).unwrap()];
+        let month = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ][usize::try_from(m - 1).unwrap()];
+        let text = format!(
+            "{weekday}, {d:02} {month} {y} {:02}:{:02}:00 GMT",
+            secs / 3600,
+            secs % 3600 / 60
+        );
+        (unix, text)
+    }
+
     #[tokio::test]
     async fn new_episodes_are_newest_first_with_date_and_length() {
-        let url = serve_with(|base| {
+        let ((new_at, new_date), (old_at, old_date), (_, stale_date)) =
+            (days_ago(1), days_ago(10), days_ago(20));
+        let url = serve_with(move |base| {
             vec![format!(
                 "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
                  <channel><title>S</title>\
+                 <item><guid>stale</guid><title>Stale</title><pubDate>{stale_date}</pubDate>\
+                 <enclosure url=\"{base}/stale.mp3\" type=\"audio/mpeg\"/></item>\
                  <item><guid>old</guid><title>Old</title>\
-                 <pubDate>Mon, 01 Dec 2025 10:00:00 GMT</pubDate><itunes:duration>600</itunes:duration>\
+                 <pubDate>{old_date}</pubDate><itunes:duration>600</itunes:duration>\
                  <enclosure url=\"{base}/old.mp3\" type=\"audio/mpeg\"/></item>\
                  <item><guid>new</guid><title>New</title>\
-                 <pubDate>Mon, 01 Dec 2026 10:00:00 GMT</pubDate><itunes:duration>1:00:00</itunes:duration>\
+                 <pubDate>{new_date}</pubDate><itunes:duration>1:00:00</itunes:duration>\
                  <enclosure url=\"{base}/new.mp3\" type=\"audio/mpeg\"/></item>\
                  </channel></rss>"
             )]
@@ -1870,9 +1954,10 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("New", Some(1_796_119_200), Some(3_600_000)),
-                ("Old", Some(1_764_583_200), Some(600_000)),
-            ]
+                ("New", Some(new_at), Some(3_600_000)),
+                ("Old", Some(old_at), Some(600_000)),
+            ],
+            "the 20-day-old one isn't new"
         );
     }
 
@@ -2522,17 +2607,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_next_episode_follows_without_a_gap() {
         let audio = silence_wav(40);
+        let recent = days_ago(1).1;
         let base = serve_raw(move |base| {
-            let feed = format!(
-                "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
-                 <channel><title>S</title><itunes:type>serial</itunes:type>\
-                 <item><guid>e3</guid><title>Three</title><itunes:episode>3</itunes:episode>\
-                 <enclosure url=\"{base}/3.wav\" type=\"audio/wav\"/></item>\
-                 <item><guid>e2</guid><title>Two</title><itunes:episode>2</itunes:episode>\
-                 <enclosure url=\"{base}/2.wav\" type=\"audio/wav\"/></item>\
-                 <item><guid>e1</guid><title>One</title><itunes:episode>1</itunes:episode>\
-                 <enclosure url=\"{base}/1.wav\" type=\"audio/wav\"/></item></channel></rss>"
-            );
+            let feed = serial_feed(base, &recent);
             let file = |audio: &[u8]| {
                 let mut f = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -2645,7 +2722,26 @@ mod tests {
     }
 
     /// The browse tree of a library with one podcast `id` ("S", 3 episodes, none heard).
+    /// A serial of three episodes (Three, Two, One in the feed), dated `recent`, with their
+    /// audio at `<base>/<n>.wav`.
+    fn serial_feed(base: &str, recent: &str) -> String {
+        format!(
+            "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
+                 <channel><title>S</title><itunes:type>serial</itunes:type>\
+                 <item><guid>e3</guid><title>Three</title><itunes:episode>3</itunes:episode>\
+                 <pubDate>{recent}</pubDate>\
+                 <enclosure url=\"{base}/3.wav\" type=\"audio/wav\"/></item>\
+                 <item><guid>e2</guid><title>Two</title><itunes:episode>2</itunes:episode>\
+                 <pubDate>{recent}</pubDate>\
+                 <enclosure url=\"{base}/2.wav\" type=\"audio/wav\"/></item>\
+                 <item><guid>e1</guid><title>One</title><itunes:episode>1</itunes:episode>\
+                 <pubDate>{recent}</pubDate>\
+                 <enclosure url=\"{base}/1.wav\" type=\"audio/wav\"/></item></channel></rss>"
+        )
+    }
+
     async fn check_browse(app: &App, id: i64) {
+        // (The fixture's episodes are dated yesterday: new, D66.)
         // The browse tree.
         let root = app
             .browse_children(BrowseNode::Root)
@@ -2677,6 +2773,12 @@ mod tests {
         let new = app.browse_children(BrowseNode::New).await.unwrap().unwrap();
         assert_eq!(new.len(), 3, "nothing listened to yet");
         // The library's `new` page: the same list, with what a row shows.
+        let BrowseItem::Episode { id: first, .. } = &new[0] else {
+            panic!("an episode: {:?}", new[0]);
+        };
+        let details = app.episode_details(*first).await.unwrap();
+        assert_eq!(details.podcast, id);
+        assert!(app.episode_details(999).await.is_err());
         let page = app.new_episodes(2).await.unwrap();
         assert_eq!(page.len(), 2, "limited");
         assert!(page.iter().all(|e| e.podcast_title == "S"));

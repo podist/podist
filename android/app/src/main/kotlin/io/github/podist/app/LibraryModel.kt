@@ -27,6 +27,12 @@ sealed interface Screen {
 
     data object Search : Screen
 
+    /** An episode's details (D67); back returns to [from]. */
+    data class EpisodeDetails(
+        val episode: Long,
+        val from: Screen,
+    ) : Screen
+
     /** A search result's details (D65): what the podcast is, its newest episodes. */
     data class SearchDetails(
         val result: SearchResult,
@@ -86,16 +92,22 @@ class LibraryModel(
         private set
 
     fun openNowPlaying() {
-        if (screen != Screen.NowPlaying) returnTo = screen
+        val s = screen
+        // Details opened from now playing go back to it: keep where now playing returns to,
+        // or back would bounce between the two.
+        val fromNowPlaying = s is Screen.EpisodeDetails && s.from == Screen.NowPlaying
+        if (s != Screen.NowPlaying && !fromNowPlaying) returnTo = s
         screen = Screen.NowPlaying
     }
 
     /** Back: from now playing to where it was opened, from anything else to the library. */
     fun back() {
+        val s = screen
         screen =
-            when (screen) {
+            when (s) {
                 Screen.NowPlaying -> returnTo
                 is Screen.SearchDetails -> Screen.Search
+                is Screen.EpisodeDetails -> s.from
                 else -> Screen.Library
             }
     }
@@ -124,6 +136,32 @@ class LibraryModel(
 
     /** Set when search is opened: it then focuses its field with the keyboard up (D64). */
     var focusSearch = false
+
+    /** Opens the page of [episode]'s podcast (from now playing, D67). */
+    fun openPodcastOf(episode: Long) {
+        scope.launch {
+            try {
+                openPodcastNow(core.episodeDetails(episode).podcast)
+            } catch (e: AppException) {
+                notice = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+        }
+    }
+
+    /** Opens [podcast]'s page (from an episode's details, D67). */
+    fun openPodcast(podcast: Long) {
+        scope.launch {
+            try {
+                openPodcastNow(podcast)
+            } catch (e: AppException) {
+                notice = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+        }
+    }
+
+    private suspend fun openPodcastNow(podcast: Long) {
+        (podcasts ?: core.podcasts()).firstOrNull { it.id == podcast }?.let { screen = Screen.Podcast(it) }
+    }
 
     /** Opens search, ready to type. */
     fun openSearch() {

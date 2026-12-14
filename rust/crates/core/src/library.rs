@@ -234,7 +234,8 @@ pub struct Listed {
 pub enum Listing {
     /// Started and not played, most recently listened first.
     InProgress,
-    /// Never listened to and not played, newest first.
+    /// Published in the last [`NEW_DAYS`] days, never listened to and not played, newest
+    /// first (D66).
     New,
 }
 
@@ -258,6 +259,26 @@ pub struct PreviewEpisode {
     pub published_at: Option<i64>,
     pub duration_ms: Option<i64>,
 }
+
+/// What an episode's details page shows (D67).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeDetails {
+    pub id: i64,
+    pub podcast: SubscriptionId,
+    pub podcast_title: String,
+    pub title: String,
+    /// Plain text (feeds put HTML here).
+    pub description: Option<String>,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub download: DownloadState,
+    pub position_ms: u64,
+    pub played: bool,
+}
+
+/// How recent an episode is to count as new (D66).
+pub const NEW_DAYS: i64 = 14;
 
 /// A podcast in the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1328,6 +1349,47 @@ impl Library {
         .ok_or(LibraryError::NotFound)
     }
 
+    /// An episode's details (D67): its podcast, description and where you are with it.
+    ///
+    /// # Errors
+    /// [`LibraryError::NotFound`] if it doesn't exist; if the database fails.
+    pub fn episode_details(&self, episode: i64) -> Result<EpisodeDetails, LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT e.id, e.subscription_id, coalesce(nullif(f.title, ''), sub.feed_url),
+                            e.title, e.description, e.published_at, e.duration_ms,
+                            e.download_state, coalesce(s.position_ms, 0), coalesce(s.played, 0)
+                     FROM cache.episode e
+                     JOIN subscription sub ON sub.id = e.subscription_id
+                     LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
+                     LEFT JOIN episode_state s
+                       ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                     WHERE e.id = ?1",
+                    [episode],
+                    |r| {
+                        Ok(EpisodeDetails {
+                            id: r.get(0)?,
+                            podcast: r.get(1)?,
+                            podcast_title: r.get(2)?,
+                            title: r.get(3)?,
+                            description: r
+                                .get::<_, Option<String>>(4)?
+                                .map(|d| crate::text::plain_text(&d))
+                                .filter(|d| !d.is_empty()),
+                            published_at: r.get(5)?,
+                            duration_ms: r.get(6)?,
+                            download: DownloadState::from_stored(&r.get::<_, String>(7)?),
+                            position_ms: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(0),
+                            played: r.get(9)?,
+                        })
+                    },
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
     /// Checkpoints `userdata.db` before a backup could copy it (05).
     ///
     /// # Errors
@@ -1361,12 +1423,17 @@ impl Library {
     pub fn listed(&self, listing: Listing, limit: u32) -> Result<Vec<Listed>, LibraryError> {
         let (filter, order) = match listing {
             Listing::InProgress => (
-                "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) > 0",
+                "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) > 0".to_owned(),
                 "s.last_listened_at DESC",
             ),
             Listing::New => (
-                "coalesce(s.played, 0) = 0 AND s.last_listened_at IS NULL",
-                "e.published_at DESC",
+                // An integer of our own: no injection. Undated: when first seen (D67).
+                format!(
+                    "coalesce(s.played, 0) = 0 AND s.last_listened_at IS NULL
+                     AND coalesce(e.published_at, e.first_seen_at) >= {}",
+                    now() - NEW_DAYS * 86_400
+                ),
+                "coalesce(e.published_at, e.first_seen_at) DESC",
             ),
         };
         self.with_db(|db| {
@@ -1937,8 +2004,8 @@ fn write_cache(
         let mut insert = tx.prepare(
             "INSERT INTO cache.episode (subscription_id, guid, title, description, published_at,
                  season, number, duration_ms, enclosure_url, enclosure_type, enclosure_length,
-                 artwork_url)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 artwork_url, first_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT (subscription_id, guid) DO UPDATE SET
                title = excluded.title, description = excluded.description,
                published_at = excluded.published_at, season = excluded.season,
@@ -1959,7 +2026,9 @@ fn write_cache(
                 e.enclosure_url,
                 e.enclosure_type,
                 e.enclosure_length,
-                e.artwork_url
+                e.artwork_url,
+                // Kept on conflict: when it first appeared (D67).
+                now()
             ])?;
         }
     }
@@ -3116,7 +3185,25 @@ mod tests {
         assert_eq!(lib.next_episode(a).unwrap(), None, "auto-play off");
         assert!(matches!(lib.next_episode(999), Err(LibraryError::NotFound)));
         assert_eq!(lib.titles(a).unwrap(), ("A".into(), "Show".into()));
-        // Listings: b is played; a and c are new. A start makes a in progress.
+        let d = lib.episode_details(a).unwrap();
+        assert_eq!(
+            (d.id, d.podcast, d.title.as_str(), d.podcast_title.as_str()),
+            (a, id, "A", "Show")
+        );
+        assert!(!d.played && d.position_ms == 0 && d.download == DownloadState::None);
+        assert!(matches!(
+            lib.episode_details(999),
+            Err(LibraryError::NotFound)
+        ));
+        // Listings: b is played; a and c are new (published within NEW_DAYS). A start makes
+        // a in progress.
+        lib.with_db(|db| {
+            db.conn().execute(
+                "UPDATE cache.episode SET published_at = ?1",
+                [now() - 3 * 86_400],
+            )
+        })
+        .unwrap();
         let ids = |l: Vec<Listed>| {
             let mut ids: Vec<i64> = l.into_iter().map(|e| e.id).collect();
             ids.sort_unstable();
@@ -3133,6 +3220,30 @@ mod tests {
         // Listened to back at 0:00, or finished and marked unplayed: not new.
         lib.save_position(a, 0).unwrap();
         assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
+        // Published before the window: not new any more.
+        let date_c = |days: i64| {
+            lib.with_db(|db| {
+                db.conn().execute(
+                    "UPDATE cache.episode SET published_at = ?1 WHERE id = ?2",
+                    [now() - days * 86_400, c],
+                )
+            })
+            .unwrap();
+        };
+        date_c(NEW_DAYS + 1);
+        assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
+        // Undated: new while first seen within the window (refresh set it to now, D67).
+        let sql = |q: String| lib.with_db(|db| db.conn().execute_batch(&q)).unwrap();
+        sql(format!(
+            "UPDATE cache.episode SET published_at = NULL WHERE id = {c}"
+        ));
+        assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
+        sql(format!(
+            "UPDATE cache.episode SET first_seen_at = {} WHERE id = {c}",
+            now() - (NEW_DAYS + 1) * 86_400
+        ));
+        assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
+        date_c(3);
         // Downloads: under way first, then finished; episodes without one aren't listed.
         lib.with_db(|db| {
             db.conn()
