@@ -174,6 +174,8 @@ Accept: zero underruns logged in the long-run test on both devices.
       session-only, in its own folder)
 - [x] The podcast screen's actions on the shared `Action` (with its restyle; D67 first pass:
       pivot, list picker, episode details; emulator: each screen, tap → now playing)
+- [x] Now playing redesign (D68): ghost title, reflected artwork, circled controls, speed
+      picker (emulator: layout and picker)
 - [ ] Developer README and a top-level justfile with the common commands (user, 2026-12-14)
 - [ ] Bug to reproduce (emulator, 2026-12-14): an unsubscribe did nothing (no error) while
       automatic downloads ran for that podcast; after restarting the app it worked at once

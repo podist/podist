@@ -139,8 +139,7 @@ private fun Root(app: PodistApplication) {
                         // composed for back). It only watches, consuming nothing, so its own
                         // controls work as before.
                         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-                        .background(Palette.background)
-                        .padding(start = Space.margin, top = 20.dp, bottom = 20.dp),
+                        .background(Palette.background),
                 ) {
                     val rust by app.events.playerState.collectAsState()
                     NowPlayingScreen(

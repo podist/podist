@@ -28,6 +28,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 
 /**
@@ -120,3 +122,26 @@ fun ListPicker(
         }
     }
 }
+
+/** The speeds the speed pickers offer (D68, the user's pick: the common ones, 0.8–2.5x). */
+val SPEED_CHOICES = listOf(0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 2.0f, 2.2f, 2.5f)
+
+/** [speed] as "1.4x", or "1.25x" for the notification's quarter steps. */
+@Composable
+fun speedText(speed: Float): String {
+    val number =
+        String.format(LocalConfiguration.current.locales[0], "%.2f", speed).trimEnd('0').let {
+            if (it.last().isDigit()) {
+                it
+            } else {
+                it +
+                    "0"
+            }
+        }
+    return stringResource(R.string.value_speed, number)
+}
+
+/** Where [speed] is in [SPEED_CHOICES]; -1 for one between them (nothing highlighted). */
+fun speedIndex(speed: Float): Int = SPEED_CHOICES.indexOfFirst { kotlin.math.abs(it - speed) < SPEED_MATCH }
+
+private const val SPEED_MATCH = 0.01f

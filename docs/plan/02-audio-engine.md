@@ -107,7 +107,7 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
 - Emits `PlayerState.skipped_intro_ms` so the UI can offer "from start".
 
 ## Speed (R10)
-- `wsola` crate, range 0.5–3.0x (the app's control steps 0.1x; the notification cycles
+- `wsola` crate, range 0.5–3.0x (the app offers common speeds, D68; the notification cycles
   presets, D44). Exactly 1.0x bypasses the stretcher (R1).
 - A speed change takes effect at once (D33): buffered audio is discarded and refilled from the
   audible position at the new speed, with the usual 10 ms fade, and a new clock segment

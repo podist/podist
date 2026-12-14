@@ -84,7 +84,7 @@ fun Artwork(
 }
 
 /** How wide the reflection beside [ReflectedArtwork] is, against the artwork's size. */
-private const val REFLECTION = 0.3f
+internal const val REFLECTION = 0.3f
 
 /** How strong the reflection starts (it fades to nothing). */
 private const val REFLECTION_ALPHA = 0.25f
