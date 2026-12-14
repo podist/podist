@@ -12,14 +12,48 @@ use std::path::PathBuf;
 
 use audio_engine::decode::{DecodeError, Decoder, Format, SymphoniaDecoder};
 
+/// `AUDIO_FIXTURES` points elsewhere when the tests run on a device (the platform decoder,
+/// 02), where the source tree isn't.
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
+    std::env::var_os("AUDIO_FIXTURES")
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"),
+            PathBuf::from,
+        )
         .join(name)
 }
 
 fn open(name: &str) -> SymphoniaDecoder {
+    #[cfg(target_os = "android")]
+    binder_threads();
     SymphoniaDecoder::open(Box::new(File::open(fixture(name)).unwrap())).unwrap()
+}
+
+/// A bare test executable has no binder threads, which the platform decoder (`MediaCodec`)
+/// needs to get its buffers back; an app always has them. Started once.
+#[cfg(target_os = "android")]
+fn binder_threads() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // Not in the NDK's public stubs: looked up at run time.
+        unsafe extern "C" {
+            fn dlopen(name: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
+            fn dlsym(
+                lib: *mut std::ffi::c_void,
+                name: *const std::ffi::c_char,
+            ) -> *mut std::ffi::c_void;
+        }
+        // SAFETY: plain C strings; the symbol, if found, is
+        // `void ABinderProcess_startThreadPool()`, called once per process.
+        unsafe {
+            let lib = dlopen(c"libbinder_ndk.so".as_ptr(), 2);
+            assert!(!lib.is_null(), "libbinder_ndk");
+            let start = dlsym(lib, c"ABinderProcess_startThreadPool".as_ptr());
+            assert!(!start.is_null(), "ABinderProcess_startThreadPool");
+            let start: extern "C" fn() = std::mem::transmute(start);
+            start();
+        }
+    });
 }
 
 /// Decodes everything; returns interleaved samples.
@@ -201,11 +235,66 @@ fn debug_output_names_the_format() {
 }
 
 /// Opus has no symphonia decoder (the Android MediaCodec fallback handles it, 02).
+#[cfg(not(target_os = "android"))]
 #[test]
 fn opus_is_unsupported() {
     let err =
         SymphoniaDecoder::open(Box::new(File::open(fixture("opus.ogg")).unwrap())).unwrap_err();
     assert!(matches!(err, DecodeError::Unsupported(_)), "{err:?}");
+}
+
+/// On Android the platform decoder takes Opus and HE-AAC (02): the whole tone at the full
+/// output rate (HE-AAC's SBR included, not just its half-rate core), 440 Hz left, 660 Hz right.
+#[cfg(target_os = "android")]
+#[test]
+fn opus_and_he_aac_decode_on_the_platform() {
+    for (name, rate, seconds) in [
+        ("opus.ogg", 48_000, 0.2),
+        ("he_aac.m4a", 44_100, 1.0),
+        ("he_aac.aac", 44_100, 1.0),
+    ] {
+        let mut d = open(name);
+        let pcm = decode_all(&mut d);
+        let f = d.format();
+        assert_eq!((f.sample_rate, f.channels), (rate, 2), "{name}");
+        let secs = pcm.len() as f64 / 2.0 / f64::from(rate);
+        if name == "opus.ogg" {
+            // Opus: pre-skip and end padding both trimmed (from the container).
+            assert!((secs - seconds).abs() < 0.005, "{name}: {secs} s");
+        } else {
+            // AAC keeps its priming and padding (02): longer, never shorter.
+            assert!(
+                secs > seconds - 0.02 && secs < seconds + 0.25,
+                "{name}: {secs} s"
+            );
+        }
+        let left = frequency(&pcm, 2, 0, rate);
+        let right = frequency(&pcm, 2, 1, rate);
+        assert!(
+            (left - 440.0).abs() < 10.0 && (right - 660.0).abs() < 10.0,
+            "{name}: {left}/{right} Hz"
+        );
+        // A seek, fresh and after the end, plays the rest from there.
+        let rest = secs - 0.1;
+        let mut fresh = open(name);
+        assert_eq!(fresh.seek(100).unwrap(), 100, "{name}");
+        let after = decode_all(&mut fresh).len() as f64 / 2.0 / f64::from(rate);
+        assert_eq!(d.seek(100).unwrap(), 100, "{name}");
+        let again = decode_all(&mut d).len() as f64 / 2.0 / f64::from(rate);
+        assert!(
+            (after - rest).abs() < 0.03,
+            "{name}: {after} s after the seek, want {rest}"
+        );
+        // After the end the decoder starts over: it lands as a fresh one does. The platform's
+        // Opus decoder isn't sample-exact after a seek (measured on the emulator: a fresh
+        // seek leaves 0.1 or 0.1065 s, its pre-skip applied again or not; after the end
+        // 0.12 s, one frame more), which is fine for a seek; AAC is exact.
+        let exact = if name == "opus.ogg" { 0.03 } else { 0.001 };
+        assert!(
+            (again - after).abs() < exact,
+            "{name}: {again} s, a fresh seek {after} s"
+        );
+    }
 }
 
 #[test]
@@ -312,6 +401,64 @@ fn read_error_while_seeking_is_an_io_error() {
     let mut d = SymphoniaDecoder::open(Box::new(failing("tone_44k_stereo.mp3", 8_000))).unwrap();
     let err = d.seek(900).unwrap_err();
     assert!(matches!(err, DecodeError::Io(_)), "{err:?}");
+}
+
+/// A source that works until `broken` is set, then fails every read and seek.
+struct Breakable {
+    inner: Cursor<Vec<u8>>,
+    broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Breakable {
+    fn check(&self) -> std::io::Result<()> {
+        if self.broken.load(std::sync::atomic::Ordering::Relaxed) {
+            Err(std::io::Error::other("connection reset"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl std::io::Read for Breakable {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.check()?;
+        self.inner.read(buf)
+    }
+}
+
+impl std::io::Seek for Breakable {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.check()?;
+        self.inner.seek(pos)
+    }
+}
+
+impl symphonia::core::io::MediaSource for Breakable {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.inner.get_ref().len() as u64)
+    }
+}
+
+/// A seek after the end that can't reopen the reader (the connection dropped) is a read
+/// error, not a broken decoder: the player's retry then opens the episode again.
+#[test]
+fn a_failed_reopen_is_a_read_error() {
+    let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let source = Breakable {
+        inner: Cursor::new(std::fs::read(fixture("tone_44k_stereo.m4a")).unwrap()),
+        broken: std::sync::Arc::clone(&broken),
+    };
+    let mut d = SymphoniaDecoder::open(Box::new(source)).unwrap();
+    decode_all(&mut d);
+    broken.store(true, std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..2 {
+        let err = d.seek(300).unwrap_err();
+        assert!(matches!(err, DecodeError::Io(_)), "{err:?}");
+    }
 }
 
 /// Damaged packets are skipped; decoding carries on.
@@ -434,4 +581,41 @@ fn unseekable_stream_has_no_duration() {
     let mut d = SymphoniaDecoder::open(Box::new(source)).unwrap();
     assert_eq!(d.duration_ms(), None);
     assert!(decode_all(&mut d).len() / 2 >= 22_050);
+}
+
+/// A seek after playing to the end plays again, as from a fresh start (symphonia's MP4
+/// reader can't seek once at its end; the decoder reopens it).
+#[test]
+fn a_seek_after_the_end_plays_again() {
+    for name in [
+        "tone_44k_stereo.m4a",
+        "tone_44k_stereo.mp3",
+        "tone_44k_stereo.flac",
+        "tone_44k_stereo.ogg",
+        "tone_48k_mono.wav",
+        "adts.aac",
+    ] {
+        let mut d = open(name);
+        decode_all(&mut d);
+        let landed = d.seek(300).unwrap();
+        let again = decode_all(&mut d);
+        let mut fresh = open(name);
+        assert_eq!(fresh.seek(300).unwrap(), landed, "{name}");
+        let want = decode_all(&mut fresh);
+        assert!(!want.is_empty(), "{name}");
+        if name.contains("aac") || name.contains(".m4a") {
+            // symphonia's AAC decoder keeps some state through a reset (not traced: perhaps its
+            // noise-substitution generator), so the audio differs slightly from a fresh decoder
+            // throughout (measured: at most 0.0025, under -50 dBFS). Same length, same audio.
+            assert_eq!(again.len(), want.len(), "{name}");
+            let worst = again
+                .iter()
+                .zip(&want)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0_f32, f32::max);
+            assert!(worst < 0.005, "{name}: {worst}");
+            continue;
+        }
+        assert_eq!(again, want, "{name}");
+    }
 }

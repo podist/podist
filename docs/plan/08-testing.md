@@ -13,6 +13,10 @@
   no run of zero samples longer than 10 ms that isn't in the source, and output length matches
   expected within 1 frame per transition.
 - Clock: at 1.0x and 1.5x, reported position after N output frames equals expected ±20 ms.
+- Platform decoder (02): `scripts/device-decode-tests.sh` runs audio-engine's decoder
+  tests on the connected device or emulator (the test binary starts binder threads itself,
+  which `MediaCodec` needs and an app always has): Opus and HE-AAC decode at the full
+  output rate, and seeks, fresh and after the end, land right.
 - DAI test server (L1): local HTTP server returning a different body and length on every
   request, honouring or ignoring `If-Range` at random. Assert: no spliced file, no early
   played, streaming restarts cleanly.

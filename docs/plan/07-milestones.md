@@ -150,7 +150,11 @@ download frontier mid-stream; plan tests pass.
       through wsola and Signalsmith Stretch 0.1.3 at each speed, in `build/o6/` (gitignored;
       `build/o6/tool` re-renders them). Measured on the Mac: wsola 14–24× real time,
       Signalsmith 147–243×. Signalsmith needs a C++ build and bindgen (libclang on F-Droid)
-- [ ] MediaCodec fallback for HE-AAC/Opus
+- [x] MediaCodec fallback for HE-AAC/Opus (symphonia demuxes, `AMediaCodec` decodes;
+      `scripts/device-decode-tests.sh` on the arm64 API 37 emulator: 26 passed, Opus and
+      HE-AAC at 48/44.1 kHz with the right tones and seeks. Found on the way: a seek back in
+      an M4A that played to its end played nothing (symphonia's MP4 reader); fixed by
+      reopening the reader)
 - [ ] Long-run test: 8 h continuous playback, screen off, no underruns
 Accept: zero underruns logged in the long-run test on both devices.
 
