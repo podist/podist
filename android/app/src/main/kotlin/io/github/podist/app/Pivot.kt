@@ -160,7 +160,7 @@ private fun PivotHeader(
 /**
  * Places the header's labels, looping: slot j shows the label `j - n` pages from the one
  * at the margin, using copy j / n. [place] gets each one, its x, and its distance from the
- * margin in its own widths (0 there, 1 a whole label away).
+ * margin in pages (0 there, 1 a whole swipe away).
  */
 private fun placeLabels(
     placeables: List<Placeable>,
@@ -182,7 +182,9 @@ private fun placeLabels(
     for (j in n - 1 downTo 0) xs[j] = xs[j + 1] - step((first + j - n).mod(n))
     for (j in 0 until COPIES * n) {
         val label = (first + j - n).mod(n)
-        val distance = abs(xs[j] - margin).toFloat() / step(label)
+        // In pages from where the pager is: 0 at the margin, 1 a whole swipe away, whatever
+        // the labels' widths.
+        val distance = abs(first + j - n - at)
         place(placeables[(j / n) * n + label], xs[j], distance)
     }
 }

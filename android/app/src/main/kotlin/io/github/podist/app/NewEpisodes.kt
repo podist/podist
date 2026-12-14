@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
@@ -110,17 +111,17 @@ private fun NewRow(
         Modifier
             .fillMaxWidth()
             .tiltPressable(onClick = play)
-            .padding(vertical = Space.rowGap / 2),
+            .padding(vertical = NEW_GAP / 2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val px = with(LocalDensity.current) { Space.rowArt.roundToPx() }
+        val px = with(LocalDensity.current) { NEW_ART.roundToPx() }
         val art = rememberArtwork(e.id, px) { core.episodeArtwork(e.id, ArtworkSize.SMALL) }
-        Box(Modifier.size(Space.rowArt)) { Artwork(art, Modifier.size(Space.rowArt)) }
+        Box(Modifier.size(NEW_ART)) { Artwork(art, Modifier.size(NEW_ART)) }
         Spacer(Modifier.width(Space.rowGap))
         Column {
             BasicText(
                 e.title.ifBlank { stringResource(R.string.podcast_untitled) },
-                style = Type.item,
+                style = Type.item.copy(fontSize = NEW_TITLE),
                 // One line (D71, the user: the page was crowded).
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -128,10 +129,16 @@ private fun NewRow(
             val meta = listOfNotNull(e.podcastTitle, formatDate(e.publishedAt), durationText(e.durationMs))
             BasicText(
                 meta.joinToString(stringResource(R.string.list_separator)),
-                style = Type.meta,
+                style = Type.meta.copy(fontSize = NEW_META),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
+
+/** `new`'s rows: a little larger and further apart than other lists (D73, the user). */
+private val NEW_ART = 52.dp
+private val NEW_GAP = 24.dp
+private val NEW_TITLE = 21.sp
+private val NEW_META = 14.sp
