@@ -2,7 +2,8 @@
 
 Only these live in Kotlin: UI, the Media3 library service and session, notification,
 audio focus, becoming-noisy, EQ broadcast, WorkManager/JobScheduler, network observation,
-backup configuration, the JNI init shim, and Android-only settings intents.
+backup configuration, the JNI init shim, Android-only settings intents, and logcat lines
+for counters Rust reports (the underrun and xrun counts, 08; D61).
 
 ## Modules
 - `app`: `Application` runs `NativeInit` then creates `App` (Rust); Compose UI.

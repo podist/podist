@@ -62,10 +62,16 @@ class PlayerEvents : AppEvents {
     }
 
     override fun playerState(state: PlayerState) {
-        val before = this.state.value?.underruns ?: 0uL
-        if (state.underruns > before) {
-            // For the long-run test (08): `adb logcat -s podist` shows each one.
-            Log.w(TAG, "underrun: ${state.underruns} in total, item ${state.itemId} at ${state.positionMs} ms")
+        val before = this.state.value
+        // For the long-run test (08): `adb logcat -s podist` shows each rise, by how much.
+        val underruns = state.underruns - (before?.underruns ?: 0uL)
+        val xruns = state.xruns - (before?.xruns ?: 0uL)
+        if (state.underruns > (before?.underruns ?: 0uL) || state.xruns > (before?.xruns ?: 0uL)) {
+            Log.w(
+                TAG,
+                "underruns +$underruns (${state.underruns} in total), xruns +$xruns (${state.xruns}), " +
+                    "item ${state.itemId} at ${state.positionMs} ms",
+            )
         }
         this.state.value = state
     }

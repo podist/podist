@@ -73,9 +73,12 @@ At least one recent Pixel and one Samsung mid-range; one device on minSdk.
 
 ## Performance targets
 Cold start to library <600 ms; CPU while playing at 1.0x <3% on mid-range;
-no underruns in an 8 h run. The count since the player started is on the debug screen
-(`underruns N`), and each one is logged: `adb logcat -s podist` shows
-`underrun: N in total, item … at … ms`.
+no underruns in an 8 h run. Two counts since the player started, on the debug screen
+(`underruns N · xruns M`) and in logcat at each rise (`adb logcat -s podist`: by how
+much, the totals, the item and position): underruns are the engine running dry while audio
+was still to come (a late decoder, or a stream waiting for its download; not the end of the
+queue); xruns are AAudio's, a callback that came late (CPU throttled with the screen off).
+A run of downloaded episodes should show 0 of both.
 
 ## CI
 In CI now (`.github/workflows/ci.yml`): `cargo test`, `clippy -D warnings`, `cargo deny check`,

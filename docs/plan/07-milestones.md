@@ -155,8 +155,9 @@ download frontier mid-stream; plan tests pass.
       HE-AAC at 48/44.1 kHz with the right tones and seeks. Found on the way: a seek back in
       an M4A that played to its end played nothing (symphonia's MP4 reader); fixed by
       reopening the reader)
-- [ ] Long-run test: 8 h continuous playback, screen off, no underruns (the count is on
-      the debug screen and logged per underrun, 08; the run itself is on the user's phones)
+- [ ] Long-run test: 8 h continuous playback, screen off, no underruns (underruns and
+      AAudio xruns are on the debug screen and logged at each rise, 08; the run itself is on
+      the user's phones)
 Accept: zero underruns logged in the long-run test on both devices.
 
 ## M7 — Design pass (06, R13)

@@ -294,6 +294,27 @@ fn gapless_next_item_and_end_events() {
     );
 }
 
+/// Reaching the end of the queue isn't an underrun (08: the long-run test counts them),
+/// with the player's ticks updating the engine as it plays.
+#[test]
+fn the_end_of_the_queue_is_not_an_underrun() {
+    let (mut e, slot) = engine();
+    e.set_current(item(1, "tone_48k_mono.wav")); // 0.5 s
+    settle();
+    e.play();
+    let start = Instant::now();
+    let status = loop {
+        render(&slot, 10);
+        let status = e.update();
+        if status.state == State::Ended {
+            break status;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "never ended");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!((status.underruns, status.xruns), (0, 0));
+}
+
 #[test]
 fn speed_change_applies_at_once() {
     let (mut e, slot) = engine();
