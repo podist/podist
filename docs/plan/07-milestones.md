@@ -172,7 +172,8 @@ Accept: zero underruns logged in the long-run test on both devices.
       2026-12-14; D65; emulator: results with artwork and subscribe/open beside the name;
       details show the artwork, description and 5 recent episodes; search artwork is
       session-only, in its own folder)
-- [ ] The podcast screen's actions on the shared `Action` (with its restyle)
+- [x] The podcast screen's actions on the shared `Action` (with its restyle; D67 first pass:
+      pivot, list picker, episode details; emulator: each screen, tap → now playing)
 - [ ] Developer README and a top-level justfile with the common commands (user, 2026-12-14)
 - [ ] Bug to reproduce (emulator, 2026-12-14): an unsubscribe did nothing (no error) while
       automatic downloads ran for that podcast; after restarting the app it worked at once

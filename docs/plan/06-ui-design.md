@@ -66,12 +66,21 @@ no rounded corners. Touch targets ≥48 dp.
    listened to, across every podcast, newest first, at most 30 (D66), with artwork (44 dp),
    title and podcast · date · length; a tap plays (the same list as Android Auto's "New"). The page last open is kept while a podcast or now
    playing is open.
-2. Podcast: header art + title, episode list, settings section:
+2. Podcast (D67 first pass): header art (72 dp, reflected) + title over an `episodes · settings`
+   pivot. An episode's row: title (accent while it plays) and one status line (playing / resume /
+   played, downloading / downloaded, date, length); a tap plays and opens now playing, its
+   chevron opens the episode's details. Settings are name-over-value rows; several values open
+   a full-screen list picker (one tap picks). Settings:
    order (oldest/newest first), auto-play next, auto-download, keep N, speed (the last speed
    used for this podcast, D39; changing it here or while playing is the same value),
-   "count as played when this much is left", skip intro (off · 15 · 30 · 45 · 60 · 90 s · custom),
+   "count as played when this much is left", skip intro (off · 15 · 30 · 45 s · 1 · 1:30 · 2 ·
+   2:30 · 3 · 4 · 5 min, D67),
    snap to nearest pause (only when skip intro is on), smart single tap (default / on / off).
 3. Now playing: ghost title, full-bleed artwork, title, progress, speed, back/forward, play/pause.
+   The podcast name opens its page, the episode title its details (D67).
+   Episode details (D67): artwork, title, podcast (a tap opens it), date · length, play or
+   resume (opens now playing), download, mark played, the description. The mini player shows
+   the episode's artwork (56 dp).
    `SpeedControl` steps 0.1x across 0.5–3.0x (02); the value is saved for the podcast (D39).
    When an intro was skipped, a small "from start" text button shows for the first 10 s
    (no accent color).

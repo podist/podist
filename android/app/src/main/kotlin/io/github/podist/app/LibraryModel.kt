@@ -27,6 +27,12 @@ sealed interface Screen {
 
     data object Search : Screen
 
+    /** An episode's details (D67); back returns to [from]. */
+    data class EpisodeDetails(
+        val episode: Long,
+        val from: Screen,
+    ) : Screen
+
     /** A search result's details (D65): what the podcast is, its newest episodes. */
     data class SearchDetails(
         val result: SearchResult,
@@ -92,10 +98,12 @@ class LibraryModel(
 
     /** Back: from now playing to where it was opened, from anything else to the library. */
     fun back() {
+        val s = screen
         screen =
-            when (screen) {
+            when (s) {
                 Screen.NowPlaying -> returnTo
                 is Screen.SearchDetails -> Screen.Search
+                is Screen.EpisodeDetails -> s.from
                 else -> Screen.Library
             }
     }

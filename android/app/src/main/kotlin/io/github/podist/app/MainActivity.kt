@@ -125,6 +125,7 @@ private fun Root(app: PodistApplication) {
                             model == null -> {}
                             base == Screen.Debug -> DebugScreen(app.core, app.events, style)
                             base is Screen.SearchDetails -> SearchDetailsScreen(app.core, model, base.result)
+                            base is Screen.EpisodeDetails -> EpisodeDetailsScreen(app.core, model, controller, base.episode)
                             base == Screen.More -> MoreScreen(model, style)
                         }
                     }
@@ -149,6 +150,7 @@ private fun Root(app: PodistApplication) {
                         skippedIntro = rust?.skippedIntroMs != null,
                         core = app.core,
                         openPodcast = { episode -> model?.openPodcastOf(app.core, episode) },
+                        openEpisode = { episode -> model?.screen = Screen.EpisodeDetails(episode, Screen.NowPlaying) },
                     )
                 }
             }

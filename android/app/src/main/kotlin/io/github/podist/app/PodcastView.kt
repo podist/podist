@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.podist.app
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.media3.session.MediaController
+import io.github.podist.app.core.App
+import io.github.podist.app.core.AppException
+import io.github.podist.app.core.ArtworkSize
+import io.github.podist.app.core.DownloadState
+import io.github.podist.app.core.EpisodeOrder
+import io.github.podist.app.core.EpisodeSummary
+import io.github.podist.app.core.PlaybackState
+import io.github.podist.app.core.PodcastSettings
+import io.github.podist.app.core.PodcastSummary
+import io.github.podist.app.playback.PlayerEvents
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Skip intro's choices, in seconds (D67: up to 5 min). */
+private val SKIPS = listOf(0u, 15u, 30u, 45u, 60u, 90u, 120u, 150u, 180u, 240u, 300u)
+
+/** Count as played's choices: seconds before the end. */
+private val TAILS = listOf(0u, 15u, 30u, 60u, 120u)
+
+/** A setting's list picker while it's open. */
+private class Picking(
+    val title: String,
+    val options: List<String>,
+    val selected: Int,
+    val pick: (Int) -> Unit,
+)
+
+/**
+ * A podcast (06, D67 first pass): its artwork and name over an `episodes · settings` pivot.
+ * An episode's row plays it and opens now playing; its chevron opens its details. Settings
+ * with several values open a list picker.
+ */
+@Composable
+fun PodcastScreen(
+    core: App,
+    model: LibraryModel,
+    events: PlayerEvents,
+    controller: MediaController?,
+    podcast: PodcastSummary,
+    style: TextStyle,
+) {
+    val player by events.playerState.collectAsState()
+    var episodes by remember { mutableStateOf<List<EpisodeSummary>?>(null) }
+    var error by remember { mutableStateOf<Notice.Failed?>(null) }
+    var settings by remember { mutableStateOf<PodcastSettings?>(null) }
+    var picking by remember { mutableStateOf<Picking?>(null) }
+    val scope = rememberCoroutineScope()
+    var changing by remember { mutableStateOf(false) }
+
+    /**
+     * Runs a settings change, then reloads the settings (and with them the episode order).
+     * One at a time: each change steps from the settings the last one left.
+     */
+    fun change(action: suspend () -> Unit) {
+        if (changing) return
+        changing = true
+        scope.launch {
+            try {
+                action()
+                settings = core.podcastSettings(podcast.id)
+            } catch (e: AppException) {
+                error = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+            changing = false
+        }
+    }
+
+    /** Plays through the playback service, like every other control (05), and opens it. */
+    fun play(e: EpisodeSummary) {
+        val c = controller ?: return
+        playEpisode(c, e.id, e.title, podcast.title, e.positionMs.toLong())
+        model.openNowPlaying()
+    }
+    // Also when the player's speed changes: D39 saves it from the notification too.
+    LaunchedEffect(podcast.id, player?.speed) {
+        try {
+            settings = core.podcastSettings(podcast.id)
+        } catch (e: AppException) {
+            error = Notice.Failed(e.failure(), e.message.orEmpty())
+        }
+    }
+    // Also when playback pauses or stops: the "resume" positions change then.
+    LaunchedEffect(podcast.id, model.downloadsChanged, settings?.effectiveOrder, player?.state) {
+        try {
+            episodes = core.episodes(podcast.id)
+            // Positions are saved off the player's thread: read once more after that lands.
+            delay(SAVE_SETTLE_MS)
+            episodes = core.episodes(podcast.id)
+        } catch (e: AppException) {
+            error = Notice.Failed(e.failure(), e.message.orEmpty())
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            PodcastHeader(core, podcast)
+            val podcastFailure = model.podcastFailure?.takeIf { it.first == podcast.id }?.second
+            (error ?: podcastFailure)?.let {
+                BasicText(failureText(it.failure, it.detail), style = style, modifier = Modifier.padding(start = Space.margin))
+            }
+            val labels = listOf(stringResource(R.string.podcast_episodes), stringResource(R.string.podcast_settings))
+            PivotScreen(labels, rememberPivotState(labels.size, 0), Modifier.weight(1f)) { page ->
+                if (page == 0) {
+                    EpisodesPage(core, model, player, podcast, episodes, style, ::play)
+                } else {
+                    settings?.let { s ->
+                        SettingsPage(s, core, model, podcast.id, ::change) { picking = it }
+                    }
+                }
+            }
+        }
+        picking?.let { p ->
+            ListPicker(p.title, p.options, p.selected, pick = {
+                p.pick(it)
+                picking = null
+            }) { picking = null }
+        }
+    }
+}
+
+private const val SAVE_SETTLE_MS = 700L
+
+@Composable
+private fun PodcastHeader(
+    core: App,
+    podcast: PodcastSummary,
+) {
+    Row(
+        Modifier.padding(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val px = with(LocalDensity.current) { HEADER_ART.roundToPx() }
+        val art = rememberArtwork(podcast.id, px) { core.podcastArtwork(podcast.id, ArtworkSize.SMALL) }
+        ReflectedArtwork(art, HEADER_ART)
+        Spacer(Modifier.width(Space.rowGap / 2))
+        BasicText(
+            podcast.title.ifBlank { podcast.feedUrl },
+            style = Type.title,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private val HEADER_ART = 72.dp
+
+@Composable
+private fun EpisodesPage(
+    core: App,
+    model: LibraryModel,
+    player: io.github.podist.app.core.PlayerState?,
+    podcast: PodcastSummary,
+    episodes: List<EpisodeSummary>?,
+    style: TextStyle,
+    play: (EpisodeSummary) -> Unit,
+) {
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = Space.margin, top = 8.dp, bottom = 20.dp),
+    ) {
+        if (episodes?.isEmpty() == true) {
+            item(key = "empty") { BasicText(stringResource(R.string.podcast_no_episodes), style = style) }
+        }
+        items(episodes.orEmpty(), key = { it.id }) { e ->
+            EpisodeRow(core, model, player, podcast, e, play)
+        }
+    }
+}
+
+@Composable
+private fun EpisodeRow(
+    core: App,
+    model: LibraryModel,
+    player: io.github.podist.app.core.PlayerState?,
+    podcast: PodcastSummary,
+    e: EpisodeSummary,
+    play: (EpisodeSummary) -> Unit,
+) {
+    val current = player?.itemId == e.id.toULong()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .tiltPressable { play(e) }
+            .padding(top = Space.rowGap / 2, bottom = Space.rowGap / 2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            BasicText(
+                e.title.ifBlank { stringResource(R.string.podcast_untitled) },
+                // The one playing, in the accent (06: selection).
+                style = if (current) Type.item.copy(color = accent) else Type.item,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            BasicText(
+                episodeStatus(core, model, player, e).joinToString(stringResource(R.string.list_separator)),
+                style = Type.meta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val details = stringResource(R.string.episode_details)
+        Box(
+            Modifier
+                .size(Space.touch)
+                .semantics { contentDescription = details }
+                .tiltPressable { model.screen = Screen.EpisodeDetails(e.id, Screen.Podcast(podcast)) },
+            contentAlignment = Alignment.Center,
+        ) { Chevron() }
+    }
+}
+
+/** An episode's one status line: where it is with you, then its date and length. */
+@Composable
+private fun episodeStatus(
+    core: App,
+    model: LibraryModel,
+    player: io.github.podist.app.core.PlayerState?,
+    e: EpisodeSummary,
+): List<String> {
+    // A download running (started here, or by playing it): how far it has got.
+    val progress = rememberLoadingProgress(core, e.id, e.id in model.downloading || e.download == DownloadState.PARTIAL)
+    // It ended (finished or failed): the row's state is stale until a reload.
+    var wasRunning by remember { mutableStateOf(false) }
+    LaunchedEffect(progress != null) {
+        if (progress == null && wasRunning) model.downloadEnded()
+        wasRunning = progress != null
+    }
+    val now = player?.takeIf { it.itemId == e.id.toULong() }
+    val state =
+        when {
+            now != null ->
+                when (now.state) {
+                    PlaybackState.PLAYING -> stringResource(R.string.episode_playing, formatPosition(now.positionMs))
+                    PlaybackState.PAUSED -> stringResource(R.string.episode_paused, formatPosition(now.positionMs))
+                    PlaybackState.BUFFERING -> stringResource(R.string.episode_loading)
+                    PlaybackState.ENDED -> stringResource(R.string.episode_finished)
+                    PlaybackState.IDLE -> null
+                }
+            e.played -> stringResource(R.string.episode_played)
+            e.positionMs > 0uL -> stringResource(R.string.episode_resume, formatPosition(e.positionMs))
+            else -> null
+        }
+    val download =
+        when {
+            progress != null -> downloadingText(progress)
+            e.id in model.downloading -> stringResource(R.string.episode_downloading)
+            e.download == DownloadState.COMPLETE -> stringResource(R.string.episode_downloaded)
+            else -> null
+        }
+    return listOfNotNull(state, download, formatDate(e.publishedAt), durationText(e.durationMs))
+}
+
+/** A small chevron: "more about this". */
+@Composable
+private fun Chevron() {
+    Canvas(Modifier.size(16.dp)) {
+        val w = 2.dp.toPx()
+        drawLine(Palette.secondary, Offset(size.width * 0.3f, 0f), Offset(size.width * 0.75f, size.height / 2), w)
+        drawLine(Palette.secondary, Offset(size.width * 0.75f, size.height / 2), Offset(size.width * 0.3f, size.height), w)
+    }
+}
+
+@Composable
+private fun SettingsPage(
+    s: PodcastSettings,
+    core: App,
+    model: LibraryModel,
+    podcast: Long,
+    change: (suspend () -> Unit) -> Unit,
+    open: (Picking) -> Unit,
+) {
+    var confirming by remember(podcast) { mutableStateOf(false) }
+    // A second tap confirms only soon after the first.
+    LaunchedEffect(confirming) {
+        if (confirming) {
+            delay(CONFIRM_MS)
+            confirming = false
+        }
+    }
+    val oldest = stringResource(R.string.order_oldest_first)
+    val newest = stringResource(R.string.order_newest_first)
+    val effective = if (s.effectiveOrder == EpisodeOrder.OLDEST_FIRST) oldest else newest
+    val fromFeed = stringResource(R.string.order_from_feed, effective)
+    val orders = listOf(null, EpisodeOrder.OLDEST_FIRST, EpisodeOrder.NEWEST_FIRST)
+    val orderNames = listOf(fromFeed, oldest, newest)
+    val skipNames = SKIPS.map { secondsText(it) }
+    val tailNames = TAILS.map { tailText(it) }
+    val orderTitle = stringResource(R.string.setting_order)
+    val skipTitle = stringResource(R.string.setting_skip)
+    val tailTitle = stringResource(R.string.setting_tail)
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = Space.margin, end = Space.margin, top = 8.dp, bottom = 20.dp),
+    ) {
+        SettingRow(orderTitle, orderNames[orders.indexOf(s.order)]) {
+            open(Picking(orderTitle, orderNames, orders.indexOf(s.order)) { i -> change { core.setPodcastOrder(podcast, orders[i]) } })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.weight(1f),
+            ) { SettingRow(stringResource(R.string.setting_speed), stringResource(R.string.value_speed, s.speed)) {} }
+            for ((label, step) in listOf(R.string.settings_slower to -0.1f, R.string.settings_faster to 0.1f)) {
+                Action(stringResource(label), fill = false) {
+                    // Steps of 0.1x within 0.5–3.0x (06); rounded so steps don't drift.
+                    val next = (Math.round((s.speed + step) * 10) / 10f).coerceIn(0.5f, 3.0f)
+                    change { core.setPodcastSpeed(podcast, next) }
+                }
+            }
+        }
+        SettingRow(
+            stringResource(R.string.setting_auto_play),
+            stringResource(if (s.autoPlayNext) R.string.value_on else R.string.value_off),
+        ) { change { core.setPodcastAutoPlay(podcast, !s.autoPlayNext) } }
+        SettingRow(skipTitle, secondsText(s.skipStartS)) {
+            open(
+                Picking(skipTitle, skipNames, SKIPS.indexOf(s.skipStartS).coerceAtLeast(0)) { i ->
+                    change { core.setPodcastSkipAndTail(podcast, SKIPS[i], s.playedTailS) }
+                },
+            )
+        }
+        SettingRow(tailTitle, tailText(s.playedTailS)) {
+            open(
+                Picking(tailTitle, tailNames, TAILS.indexOf(s.playedTailS).coerceAtLeast(0)) { i ->
+                    change { core.setPodcastSkipAndTail(podcast, s.skipStartS, TAILS[i]) }
+                },
+            )
+        }
+        Spacer(Modifier.height(Space.sectionGap))
+        Action(stringResource(if (confirming) R.string.settings_unsubscribe_confirm else R.string.settings_unsubscribe)) {
+            if (confirming) model.unsubscribe(podcast) else confirming = true
+        }
+    }
+}
+
+private const val CONFIRM_MS = 4_000L
+
+/** A setting: its name, its value under it; a tap changes it. */
+@Composable
+private fun SettingRow(
+    name: String,
+    value: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = Space.actionRow)
+            .tiltPressable(onClick = onClick)
+            .padding(vertical = 8.dp),
+    ) {
+        BasicText(name, style = Type.listTitle)
+        BasicText(value, style = Type.body.copy(color = Palette.secondary))
+    }
+}
+
+/** A length in seconds as off, "45 s", "2 min" or "1 min 30 s". */
+@Composable
+private fun secondsText(seconds: UInt): String {
+    val s = seconds.toInt()
+    return when {
+        s == 0 -> stringResource(R.string.value_off)
+        s < 60 -> stringResource(R.string.value_seconds, s)
+        s % 60 == 0 -> stringResource(R.string.value_minutes, s / 60)
+        else -> stringResource(R.string.value_minutes_seconds, s / 60, s % 60)
+    }
+}
+
+@Composable
+private fun tailText(seconds: UInt): String =
+    if (seconds == 0u) {
+        stringResource(R.string.value_at_end)
+    } else {
+        stringResource(R.string.value_before_end, secondsText(seconds))
+    }

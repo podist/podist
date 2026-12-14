@@ -85,7 +85,13 @@ fun NewPage(
             }
         }
         items(shown.orEmpty(), key = { it.id }) { e ->
-            NewRow(core, e) { controller?.let { playEpisode(it, e.id, e.title, e.podcastTitle, null) } }
+            // Plays it and opens now playing (D67, the user 2026-12-14).
+            NewRow(core, e) {
+                controller?.let {
+                    playEpisode(it, e.id, e.title, e.podcastTitle, null)
+                    model.openNowPlaying()
+                }
+            }
         }
     }
 }

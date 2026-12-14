@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -21,6 +27,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 
 /**
@@ -78,3 +85,38 @@ fun LineField(
 }
 
 private val LINE = 2.dp
+
+/**
+ * Windows Phone's list picker (D67): a full-screen list of a setting's choices under its
+ * name, the current one in the accent color. One tap picks and closes; back closes.
+ */
+@Composable
+fun ListPicker(
+    title: String,
+    options: List<String>,
+    selected: Int,
+    pick: (Int) -> Unit,
+    dismiss: () -> Unit,
+) {
+    BackHandler(onBack = dismiss)
+    val color = accent
+    LazyColumn(
+        Modifier
+            .fillMaxSize()
+            .background(Palette.background)
+            // Takes every touch: nothing reaches the screen underneath.
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+        contentPadding = PaddingValues(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
+    ) {
+        item(key = "title") { BasicText(title, style = Type.title, modifier = Modifier.padding(bottom = Space.rowGap)) }
+        itemsIndexed(options) { i, option ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = Space.actionRow)
+                    .tiltPressable { pick(i) },
+                contentAlignment = Alignment.CenterStart,
+            ) { BasicText(option, style = Type.action.copy(color = if (i == selected) color else Palette.primary)) }
+        }
+    }
+}
