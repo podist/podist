@@ -529,7 +529,7 @@ fn a_seek_after_the_end_plays_again() {
         assert_eq!(fresh.seek(300).unwrap(), landed, "{name}");
         let want = decode_all(&mut fresh);
         assert!(!want.is_empty(), "{name}");
-        if name.contains("aac") || name.ends_with(".m4a") {
+        if name.contains("aac") || name.contains(".m4a") {
             // symphonia's AAC decoder keeps some state through a reset (not traced: perhaps its
             // noise-substitution generator), so the audio differs slightly from a fresh decoder
             // throughout (measured: at most 0.0025, under -50 dBFS). Same length, same audio.
