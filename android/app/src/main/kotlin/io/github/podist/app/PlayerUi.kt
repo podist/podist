@@ -214,8 +214,9 @@ fun NowPlayingScreen(
     val linked = { open: ((Long) -> Unit)? ->
         if (episode != null && open != null) Modifier.tiltPressable { open(episode) } else Modifier
     }
-    // Decoded once at the screen's width (stable while the layout shifts), shown smaller.
-    val px = LocalWindowInfo.current.containerSize.width
+    // Decoded once at the window's short edge (stable while the layout shifts; the artwork
+    // is never larger), shown smaller.
+    val px = LocalWindowInfo.current.containerSize.let { minOf(it.width, it.height) }
     val art = rememberArtwork(episode, px) { episode?.let { core.episodeArtwork(it, ArtworkSize.ORIGINAL) } }
     Box(Modifier.fillMaxSize()) {
         BlurredBackdrop(art, Modifier.fillMaxSize())
@@ -282,7 +283,7 @@ fun NowPlayingScreen(
                     BasicText(formatClock(now.positionMs), style = meta, modifier = Modifier.weight(1f))
                     // The speed, in the accent (06); a tap offers the others.
                     // Read out with its value: "speed 1.4x".
-                    val speedLabel = stringResource(R.string.setting_speed) + " " + speedText(now.speed)
+                    val speedLabel = stringResource(R.string.player_speed_label, speedText(now.speed))
                     Box(
                         Modifier
                             .heightIn(min = Space.touch)

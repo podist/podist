@@ -21,7 +21,7 @@ object Palette {
     val primary = Color(0xFFFFFFFF)
     val secondary = Color(0xFF8A8A8A)
 
-    /** The ghost header behind now playing, and the progress line's track. */
+    /** The progress line's track (now playing's ghost title is white at low alpha over its backdrop, D69). */
     val ghost = Color(0xFF2C2C2C)
 }
 

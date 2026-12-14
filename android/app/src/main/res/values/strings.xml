@@ -63,6 +63,7 @@
     <string name="setting_skip">skip intro</string>
     <string name="setting_tail">count as played</string>
     <string name="value_speed">%1$sx</string>
+    <string name="player_speed_label">speed %1$s</string>
     <string name="value_on">on</string>
     <string name="value_off">off</string>
     <string name="value_seconds">%1$d s</string>

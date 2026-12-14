@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -122,27 +122,26 @@ fun ReflectedArtwork(
     size: Dp,
     reflection: Reflection = Reflection.SIDE,
 ) {
-    // While loading or with none: its space, so the layout doesn't jump when it arrives.
-    val image =
-        bitmap ?: return Spacer(
-            if (reflection ==
-                Reflection.SIDE
-            ) {
-                Modifier.size(size * (1 + REFLECTION), size)
-            } else {
-                Modifier.size(size, size * (1 + REFLECTION))
-            },
-        )
+    // Fixed slots, loaded or not: the layout doesn't jump when artwork arrives, and text
+    // beside it lines up from row to row whatever the artwork's shape.
+    val slot =
+        if (reflection == Reflection.SIDE) {
+            Modifier.size(size * (1 + REFLECTION), size)
+        } else {
+            Modifier.size(size, size * (1 + REFLECTION) + FLOOR_GAP)
+        }
+    val image = bitmap ?: return Spacer(slot)
     // Fitted, not cropped: a wide or tall original shows whole (R9).
     val wide = image.width >= image.height
     val w = if (wide) size else size * image.width / image.height
     val h = if (wide) size * image.height / image.width else size
     val art = @Composable { Image(image, null, Modifier.size(w, h), contentScale = ContentScale.FillBounds) }
     if (reflection == Reflection.SIDE) {
-        Row {
+        // Against the reflection: the artwork's right edge meets its mirror image.
+        Row(slot, horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             art()
-            Canvas(Modifier.size(w * REFLECTION, h).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-                val artW = (this.size.width / REFLECTION).toInt()
+            Canvas(Modifier.size(size * REFLECTION, h).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+                val artW = with(this) { w.toPx() }.toInt()
                 // Mirrored around the strip's left edge: the artwork's right edge comes first.
                 withTransform({ scale(-1f, 1f, pivot = Offset.Zero) }) {
                     drawImage(image, dstOffset = IntOffset(-artW, 0), dstSize = IntSize(artW, this.size.height.toInt()))
@@ -154,7 +153,7 @@ fun ReflectedArtwork(
             }
         }
     } else {
-        Column {
+        Column(slot, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
             art()
             Spacer(Modifier.height(FLOOR_GAP))
             Canvas(Modifier.size(w, h * REFLECTION).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
@@ -173,30 +172,28 @@ fun ReflectedArtwork(
 }
 
 /**
- * [bitmap] blurred for a backdrop (D69): shrunk to a few pixels in two steps (each averaging
- * what it drops), then drawn large with bilinear filtering. Works on every API level, unlike
- * `Modifier.blur` (31+).
+ * [bitmap] blurred for a backdrop (D69): halved step by step (bilinear filtering averages
+ * each 2x2 block, so every source pixel counts) down to a few pixels, then drawn large with
+ * bilinear filtering. Off the main thread. Works on every API level, unlike `Modifier.blur`
+ * (31+).
  */
 @Composable
 fun rememberBlurred(
     bitmap: ImageBitmap?,
     edge: Int = BLUR_EDGE,
 ): ImageBitmap? =
-    remember(bitmap, edge) {
-        bitmap?.asAndroidBitmap()?.let { b ->
-            fun scaled(
-                from: Bitmap,
-                edge: Int,
-            ): Bitmap {
-                val w = if (from.width >= from.height) edge else (edge * from.width / from.height).coerceAtLeast(1)
-                val h = if (from.width >= from.height) (edge * from.height / from.width).coerceAtLeast(1) else edge
-                return from.scale(w, h)
+    produceState<ImageBitmap?>(null, bitmap, edge) {
+        value =
+            bitmap?.let {
+                withContext(Dispatchers.Default) {
+                    var b = it.asAndroidBitmap()
+                    while (maxOf(b.width, b.height) > edge * 2) b = b.scale((b.width / 2).coerceAtLeast(1), (b.height / 2).coerceAtLeast(1))
+                    val long = maxOf(b.width, b.height)
+                    b.scale((b.width * edge / long).coerceAtLeast(1), (b.height * edge / long).coerceAtLeast(1)).asImageBitmap()
+                }
             }
-            scaled(scaled(b, BLUR_STEP), edge).asImageBitmap()
-        }
-    }
+    }.value
 
-private const val BLUR_STEP = 64
 private const val BLUR_EDGE = 10
 
 /**
