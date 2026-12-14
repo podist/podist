@@ -5,10 +5,12 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Voice search ("play … on podist") is M10 (05, 07): until then no search intent. -->
+    <!-- Voice search ("play … on podist") is M10 (05, 07): until then no search intent. The
+         browser service and its intent filter are in playback's manifest (merged), which
+         this module's lint doesn't read. -->
     <application
         android:name=".PodistApplication"
-        tools:ignore="MissingIntentFilterForMediaSearch"
+        tools:ignore="MissingIntentFilterForMediaSearch,MissingMediaBrowserServiceIntentFilter"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
