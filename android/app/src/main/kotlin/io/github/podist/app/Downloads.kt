@@ -62,11 +62,10 @@ fun DownloadsScreen(
     val dim = Type.body.copy(color = Palette.secondary)
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = Space.margin, top = 20.dp, bottom = 20.dp),
+        contentPadding = PaddingValues(start = Space.margin, top = 8.dp, bottom = 20.dp),
     ) {
         item(key = "header") {
             Column {
-                BasicText(stringResource(R.string.library_downloads), style = Type.title)
                 failure?.let { BasicText(failureText(it.failure, it.detail), style = style, modifier = Modifier.padding(top = 16.dp)) }
                 if (downloads?.isEmpty() == true) {
                     BasicText(stringResource(R.string.downloads_empty), style = style, modifier = Modifier.padding(top = 16.dp))

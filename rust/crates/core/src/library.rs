@@ -224,6 +224,9 @@ pub struct Listed {
     pub id: i64,
     pub title: String,
     pub podcast_title: String,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
 }
 
 /// Lists of episodes across podcasts (the browse tree, 05).
@@ -1345,7 +1348,9 @@ impl Library {
         self.with_db(|db| {
             let conn = db.conn();
             let mut stmt = conn.prepare(&format!(
-                "SELECT e.id, e.title, coalesce(nullif(f.title, ''), sub.feed_url) FROM cache.episode e
+                "SELECT e.id, e.title, coalesce(nullif(f.title, ''), sub.feed_url), e.published_at,
+                        e.duration_ms
+                 FROM cache.episode e
                  JOIN subscription sub ON sub.id = e.subscription_id
                  LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
                  LEFT JOIN episode_state s ON s.subscription_id = e.subscription_id AND s.guid = e.guid
@@ -1356,6 +1361,8 @@ impl Library {
                     id: r.get(0)?,
                     title: r.get(1)?,
                     podcast_title: r.get(2)?,
+                    published_at: r.get(3)?,
+                    duration_ms: r.get(4)?,
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)

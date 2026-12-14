@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -24,10 +25,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.version
@@ -79,7 +82,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** The app's screens until the pivot UI (06, M7): library, a podcast, the debug player. */
+/** The app's screens (06): the library pivot as home, a podcast, search, the debug player, now playing over them. */
 @Composable
 private fun Root(app: PodistApplication) {
     val style = Type.item
@@ -105,8 +108,8 @@ private fun Root(app: PodistApplication) {
                 if (error == null && model != null && base is Screen.Podcast) {
                     // A lazy list of its own (hundreds of episodes): not in the scrolling column.
                     PodcastScreen(app.core, model, app.events, controller, base.podcast, style)
-                } else if (error == null && model != null && base == Screen.Downloads) {
-                    DownloadsScreen(app.core, model, controller, style)
+                } else if (error == null && model != null && base == Screen.Library) {
+                    LibraryPivot(app.core, model, controller, now?.mediaId, style)
                 } else {
                     Column(
                         Modifier
@@ -119,7 +122,6 @@ private fun Root(app: PodistApplication) {
                             model == null -> {}
                             base == Screen.Debug -> DebugScreen(app.core, app.events, style)
                             base == Screen.Search -> SearchScreen(model, style)
-                            else -> LibraryScreen(model, style, app.core)
                         }
                     }
                 }
@@ -128,6 +130,10 @@ private fun Root(app: PodistApplication) {
                 Column(
                     Modifier
                         .fillMaxSize()
+                        // Takes every touch, so none reaches the screen underneath (still
+                        // composed for back). It only watches, consuming nothing, so its own
+                        // controls work as before.
+                        .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                         .background(Palette.background)
                         .padding(start = Space.margin, top = 20.dp, bottom = 20.dp),
                 ) {
@@ -180,5 +186,39 @@ private fun DebugScreen(
             }
         BasicText(line, style = style)
         DebugPlayer(events, style)
+    }
+}
+
+/** 06 library pivot: `podcasts` · `new` · `downloads`, on the page last open. */
+@Composable
+private fun LibraryPivot(
+    core: App,
+    model: LibraryModel,
+    controller: MediaController?,
+    playing: String?,
+    style: TextStyle,
+) {
+    val labels =
+        listOf(
+            stringResource(R.string.library_title),
+            stringResource(R.string.library_new),
+            stringResource(R.string.library_downloads),
+        )
+    val state = rememberPagerState(initialPage = model.pivotPage) { labels.size }
+    // Once per entry to the library, not per page shown.
+    LaunchedEffect(Unit) { model.reload() }
+    LaunchedEffect(state.currentPage) { model.pivotPage = state.currentPage }
+    PivotScreen(labels, state, Modifier.fillMaxSize().padding(top = 8.dp)) { page ->
+        when (page) {
+            0 ->
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = Space.margin, top = 8.dp, bottom = 20.dp),
+                ) { LibraryScreen(model, style, core) }
+            1 -> NewPage(core, model, controller, playing)
+            else -> DownloadsScreen(core, model, controller, style)
+        }
     }
 }

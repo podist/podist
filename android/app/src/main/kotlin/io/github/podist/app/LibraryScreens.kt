@@ -80,11 +80,9 @@ fun LibraryScreen(
     core: App,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(Unit) { model.reload() }
 
     val link = style.copy(color = LINK)
     Column {
-        BasicText(stringResource(R.string.library_title), style = Type.title)
         Action(stringResource(R.string.library_search), link) { model.screen = Screen.Search }
         Spacer(Modifier.height(8.dp))
         BasicText(stringResource(R.string.library_feed_url), style = Type.body)
@@ -142,7 +140,6 @@ fun LibraryScreen(
                 }
         }
         Spacer(Modifier.height(24.dp))
-        Action(stringResource(R.string.library_downloads), link) { model.screen = Screen.Downloads }
         Action(stringResource(R.string.library_debug_player), link.copy(fontSize = Type.body.fontSize)) {
             model.screen = Screen.Debug
         }
@@ -557,7 +554,7 @@ private fun formatPosition(ms: ULong?): String {
     return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, sec) else String.format(Locale.ROOT, "%d:%02d", m, sec)
 }
 
-private fun formatDate(seconds: Long?): String? =
+internal fun formatDate(seconds: Long?): String? =
     seconds?.let {
         Instant
             .ofEpochSecond(it)
@@ -567,7 +564,7 @@ private fun formatDate(seconds: Long?): String? =
     }
 
 @Composable
-private fun durationText(ms: Long?): String? {
+internal fun durationText(ms: Long?): String? {
     if (ms == null || ms <= 0) return null
     val minutes = ((ms + 30_000) / 60_000).toInt()
     return if (minutes < 60) {
