@@ -12,7 +12,6 @@
     <string name="library_subscribe">subscribe</string>
     <string name="library_refresh">refresh</string>
     <string name="library_busy">working…</string>
-    <string name="library_refreshed">updated: %1$d · new episodes: %2$d · failed: %3$d</string>
     <string name="library_empty">no podcasts yet: paste a feed URL above</string>
     <string name="library_debug_player">debug player</string>
     <string name="library_downloads">downloads</string>
@@ -69,6 +68,20 @@
         <item quantity="one">%1$d kept: playing or in use</item>
         <item quantity="other">%1$d kept: playing or in use</item>
     </plurals>
+    <plurals name="refresh_failed">
+        <item quantity="one">couldn\'t refresh %1$d podcast</item>
+        <item quantity="other">couldn\'t refresh %1$d podcasts</item>
+    </plurals>
+    <plurals name="podcast_show_played">
+        <item quantity="one">show %1$d played</item>
+        <item quantity="other">show %1$d played</item>
+    </plurals>
+    <string name="podcast_hide_played">hide played</string>
+    <string name="select_all">select all</string>
+    <string name="select_none">select none</string>
+    <string name="select_download">download</string>
+    <string name="select_mark_played">mark played</string>
+    <string name="select_mark_unplayed">mark unplayed</string>
     <string name="podcast_episodes">episodes</string>
     <string name="podcast_settings">settings</string>
     <string name="setting_order">episode order</string>

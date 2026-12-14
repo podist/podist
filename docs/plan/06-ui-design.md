@@ -62,7 +62,9 @@ no rounded corners. Touch targets ≥48 dp.
 1. Library pivot: `podcasts` · `new` · `downloads`; podcasts filter: all / downloaded / in progress.
    Under the header, 96 dp of space (D71: tall phones put the first rows out of reach) holding
    the current page's label mirrored, faint (14%) and fading out within 40% of the space, so only
-   the letters' feet show (the user: legible upside-down text distracts), like a floor reflection. `new` rows
+   the letters' feet show (the user: legible upside-down text distracts), like a floor reflection.
+   It slides with its label and fades as it leaves, the next fading in (D72). While selecting,
+   the list's top line is "select all" / "select none" (D72). `new` rows
    show one line of title (D71). `downloads`: a long press selects a finished download, taps
    add or remove others, one "delete N" at the bottom (with cancel; back also leaves
    selecting) deletes them (D71).
@@ -75,7 +77,9 @@ no rounded corners. Touch targets ≥48 dp.
    title and podcast · date · length; a tap plays (the same list as Android Auto's "New"). The page last open is kept while a podcast or now
    playing is open.
 2. Podcast (D67 first pass): header art (72 dp, reflected) + title over an `episodes · settings`
-   pivot. An episode's row: title (accent while it plays) and one status line (playing / resume /
+   pivot. Episodes 24 dp apart; played ones hidden behind a "show N played" line at the top of
+   the list (shown: greyed, 45%); a long press selects episodes, taps add more, and a bar at
+   the bottom offers download · mark played (mark unplayed if all are) · cancel (D72). An episode's row: title (accent while it plays) and one status line (playing / resume /
    played, downloading / downloaded, date, length); a tap plays and opens now playing, its
    chevron opens the episode's details. Settings are name-over-value rows; several values open
    a full-screen list picker (one tap picks). Settings:
@@ -84,6 +88,9 @@ no rounded corners. Touch targets ≥48 dp.
    "count as played when this much is left", skip intro (off · 15 · 30 · 45 s · 1 · 1:30 · 2 ·
    2:30 · 3 · 4 · 5 min, D67),
    snap to nearest pause (only when skip intro is on), smart single tap (default / on / off).
+   Moving between screens animates (D72): going deeper, the old screen fades out (90 ms) as
+   the new one rises 1/16 of its height into place and fades in (200 ms); coming back, it
+   sinks in. List pickers rise in the same way. No refresh summary: failures are toasts (D72).
 3. Now playing slides up from the mini player (250 ms) and back down on back; a drag down
    follows the finger and closes past a quarter of the way or on a fling; a swipe up on the
    mini player opens it too (D71). Now playing (D68): the podcast as a ghost title (80 sp, lowercase, clipped by the right

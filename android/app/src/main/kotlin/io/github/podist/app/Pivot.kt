@@ -5,17 +5,15 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -39,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
@@ -108,7 +108,7 @@ fun PivotScreen(
             val target = state.currentPage + (label - state.currentPage.mod(n)).mod(n)
             scope.launch { if (still) state.scrollToPage(target) else state.animateScrollToPage(target) }
         }
-        HeaderReflection(labels[state.pivotPage(n)])
+        HeaderReflection(labels, state)
         HorizontalPager(state, Modifier.fillMaxWidth().weight(1f), key = { it }) { page(it.mod(n)) }
     }
 }
@@ -151,23 +151,39 @@ private fun PivotHeader(
         modifier = Modifier.fillMaxWidth().clipToBounds(),
     ) { measurables, constraints ->
         val placeables = measurables.map { it.measure(Constraints()) }
-        val step = { label: Int -> placeables[label].width + gap }
-        val at = state.currentPage + state.currentPageOffsetFraction
-        val first = floor(at).toInt()
-        // Label `first` starts at the margin at fraction 0 and slides one label's width left
-        // by fraction 1, when the next one arrives there.
-        val start = margin - (step(first.mod(n)) * (at - first)).roundToInt()
         layout(constraints.maxWidth, placeables.maxOf { it.height }) {
-            // Slot j shows the label `j - n` pages from `first`, using copy j / n.
-            val xs = IntArray(COPIES * n)
-            xs[n] = start
-            for (j in n + 1 until COPIES * n) xs[j] = xs[j - 1] + step((first + j - 1 - n).mod(n))
-            for (j in n - 1 downTo 0) xs[j] = xs[j + 1] - step((first + j - n).mod(n))
-            for (j in 0 until COPIES * n) {
-                val label = (first + j - n).mod(n)
-                placeables[(j / n) * n + label].placeRelative(xs[j], 0)
-            }
+            placeLabels(placeables, state, n, gap, margin) { p, x, _ -> p.placeRelative(x, 0) }
         }
+    }
+}
+
+/**
+ * Places the header's labels, looping: slot j shows the label `j - n` pages from the one
+ * at the margin, using copy j / n. [place] gets each one, its x, and its distance from the
+ * margin in its own widths (0 there, 1 a whole label away).
+ */
+private fun placeLabels(
+    placeables: List<Placeable>,
+    state: PagerState,
+    n: Int,
+    gap: Int,
+    margin: Int,
+    place: (Placeable, Int, Float) -> Unit,
+) {
+    val step = { label: Int -> placeables[label].width + gap }
+    val at = state.currentPage + state.currentPageOffsetFraction
+    val first = floor(at).toInt()
+    // Label `first` starts at the margin at fraction 0 and slides one label's width left
+    // by fraction 1, when the next one arrives there.
+    val start = margin - (step(first.mod(n)) * (at - first)).roundToInt()
+    val xs = IntArray(COPIES * n)
+    xs[n] = start
+    for (j in n + 1 until COPIES * n) xs[j] = xs[j - 1] + step((first + j - 1 - n).mod(n))
+    for (j in n - 1 downTo 0) xs[j] = xs[j + 1] - step((first + j - n).mod(n))
+    for (j in 0 until COPIES * n) {
+        val label = (first + j - n).mod(n)
+        val distance = abs(xs[j] - margin).toFloat() / step(label)
+        place(placeables[(j / n) * n + label], xs[j], distance)
     }
 }
 
@@ -179,34 +195,54 @@ private const val COPIES = 3
  * the artwork's reflection. Decoration only.
  */
 @Composable
-private fun HeaderReflection(label: String) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(HEADER_SPACE)
-            .clipToBounds()
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(
+private fun HeaderReflection(
+    labels: List<String>,
+    state: PagerState,
+) {
+    val n = labels.size
+    val gap = with(LocalDensity.current) { 24.dp.roundToPx() }
+    val margin = with(LocalDensity.current) { Space.margin.roundToPx() }
+    // Placed like the header's labels, so each reflection slides with its label: the one
+    // at the margin shows, fading as it leaves while the next fades in (the user, D72).
+    Layout(
+        content = {
+            repeat(COPIES) {
+                labels.forEach { label ->
+                    BasicText(
+                        label,
+                        style = Type.display,
+                        maxLines = 1,
+                        softWrap = false,
+                        // Mirrored in its own box: the bottom of the letters comes first.
+                        modifier = Modifier.graphicsLayer { scaleY = -1f },
+                    )
+                }
+            }
+        },
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .height(HEADER_SPACE)
+                .clipToBounds()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
                     // A short fade: only the letters' feet show, not legible upside-down words.
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = HEADER_REFLECTION), Color.Transparent),
-                        endY = size.height * HEADER_FADE,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-            }.clearAndSetSemantics {},
-    ) {
-        Crossfade(label, label = "reflection") { text ->
-            BasicText(
-                text,
-                style = Type.display,
-                maxLines = 1,
-                softWrap = false,
-                // Mirrored in its own box: the bottom of the letters comes first.
-                modifier = Modifier.padding(start = Space.margin).graphicsLayer { scaleY = -1f },
-            )
+                    drawRect(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = HEADER_REFLECTION), Color.Transparent),
+                            endY = size.height * HEADER_FADE,
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }.clearAndSetSemantics {},
+    ) { measurables, constraints ->
+        val placeables = measurables.map { it.measure(Constraints()) }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeLabels(placeables, state, n, gap, margin) { p, x, distance ->
+                val alpha = (1f - distance).coerceIn(0f, 1f)
+                if (alpha > 0f) p.placeRelativeWithLayer(x, 0) { this.alpha = alpha }
+            }
         }
     }
 }
@@ -224,6 +260,8 @@ private const val HEADER_FADE = 0.4f
  */
 fun Modifier.tiltPressable(
     onClickLabel: String? = null,
+    // A long press too (D72: selecting), with the same tilt.
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier =
     composed {
@@ -258,7 +296,13 @@ fun Modifier.tiltPressable(
                     rotationX = -dy * MAX_TILT * amount
                 }
                 cameraDistance = CAMERA * density
-            }.clickable(interactionSource = source, indication = null, onClickLabel = onClickLabel, onClick = onClick)
+            }.combinedClickable(
+                interactionSource = source,
+                indication = null,
+                onClickLabel = onClickLabel,
+                onLongClick = onLongClick,
+                onClick = onClick,
+            )
     }
 
 private const val TILT_MS = 120

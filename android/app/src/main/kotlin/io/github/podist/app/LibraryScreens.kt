@@ -45,6 +45,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
+import io.github.podist.app.core.AppException
 import io.github.podist.app.core.ArtworkSize
 import io.github.podist.app.core.PodcastSummary
 import io.github.podist.app.core.SearchResult
@@ -68,8 +69,6 @@ fun LibraryScreen(
     core: App,
 ) {
     Column {
-        // What the last action said (a refresh's result, a failure); while busy, the dots.
-        if (model.notice != Notice.Busy) Notice(model, style)
         val list = model.podcasts
         when {
             list == null -> {}
@@ -119,27 +118,14 @@ fun LibraryScreen(
     }
 }
 
-/** The library's last notice (busy, a failure, what a refresh did). */
+/** That a library action is under way (failures are toasts, D72). */
 @Composable
 private fun Notice(
     model: LibraryModel,
     style: TextStyle,
 ) {
-    when (val n = model.notice) {
-        null -> {}
-        Notice.Busy -> BasicText(stringResource(R.string.library_busy), style = style)
-        is Notice.Failed -> BasicText(failureText(n.failure, n.detail), style = style)
-        is Notice.Refreshed ->
-            BasicText(
-                stringResource(
-                    R.string.library_refreshed,
-                    n.updated.toInt(),
-                    n.newEpisodes.toInt(),
-                    n.failed.toInt(),
-                ),
-                style = style,
-            )
-    }
+    // Busy only: failures are toasts (D72).
+    if (model.notice == Notice.Busy) BasicText(stringResource(R.string.library_busy), style = style)
 }
 
 /** Less-used things (D64): add a podcast by its feed URL, the debug player. */
@@ -401,19 +387,50 @@ fun playEpisode(
     podcastTitle: String,
     positionMs: Long?,
 ) {
+    controller.setMediaItem(episodeItem(id, title, podcastTitle, positionMs))
+    controller.prepare()
+    controller.play()
+}
+
+/** A library episode as the session's item; [positionMs] is shown while it opens. */
+fun episodeItem(
+    id: Long,
+    title: String,
+    podcastTitle: String,
+    positionMs: Long?,
+): MediaItem {
     val metadata =
         MediaMetadata
             .Builder()
             .setTitle(title)
             .setArtist(podcastTitle)
     positionMs?.let { ms -> metadata.setExtras(Bundle().apply { putLong(EXTRA_POSITION, ms) }) }
-    controller.setMediaItem(
-        MediaItem
-            .Builder()
-            .setMediaId(EPISODE_PREFIX + id)
-            .setMediaMetadata(metadata.build())
-            .build(),
-    )
-    controller.prepare()
-    controller.play()
+    return MediaItem
+        .Builder()
+        .setMediaId(EPISODE_PREFIX + id)
+        .setMediaMetadata(metadata.build())
+        .build()
+}
+
+/**
+ * Opened with nothing in the player (the app was gone, D72): the episode played last goes
+ * back in, paused where it stopped, so the mini player shows it. Not loaded: nothing is read
+ * or fetched until play.
+ */
+suspend fun restoreLastPlayed(
+    controller: MediaController,
+    core: App,
+) {
+    if (controller.currentMediaItem != null) return
+    val last =
+        try {
+            core.lastPlayed()
+        } catch (e: AppException) {
+            null
+        } ?: return
+    // Something may have started meanwhile.
+    if (controller.currentMediaItem != null) return
+    val at = last.positionMs.toLong()
+    // No start position: Rust picks where it starts on load (resume, skip intro, R15).
+    controller.setMediaItem(episodeItem(last.episode, last.title, last.podcastTitle, at))
 }

@@ -3,9 +3,19 @@ package io.github.podist.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -113,32 +124,57 @@ private fun Root(app: PodistApplication) {
             // Now playing lies over the screen it was opened from, which stays as it was
             // (scroll position, loaded episodes) for back.
             val base = if (screen == Screen.NowPlaying) model?.returnTo else screen
-            // Each screen has its own scroll position.
-            key(base) {
-                if (error == null && model != null && base is Screen.Podcast) {
-                    // A lazy list of its own (hundreds of episodes): not in the scrolling column.
-                    PodcastScreen(app.core, model, app.events, controller, base.podcast, style)
-                } else if (error == null && model != null && base == Screen.Search) {
-                    // A lazy list of its own: not in the scrolling column.
-                    SearchScreen(app.core, model, style)
-                } else if (error == null && model != null && base == Screen.Library) {
-                    LibraryPivot(app.core, model, controller, now?.mediaId, style)
-                } else {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = Space.margin, top = 20.dp, bottom = 20.dp),
-                    ) {
-                        when {
-                            error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
-                            model == null -> {}
-                            base == Screen.Debug -> DebugScreen(app.core, app.events, style)
-                            base is Screen.SearchDetails -> SearchDetailsScreen(app.core, model, base.result)
-                            base is Screen.EpisodeDetails -> EpisodeDetailsScreen(app.core, model, controller, base.episode)
-                            base == Screen.More -> MoreScreen(model, style)
+            // Each screen has its own scroll position. Switching screens animates (D72): going
+            // deeper rises and fades in, coming back sinks; animations off, it just switches.
+            val still = animationsOff()
+            AnimatedContent(
+                targetState = base,
+                transitionSpec = { screenTransition(depth(initialState), depth(targetState), still) },
+                label = "screen",
+            ) { base ->
+                key(base) {
+                    if (error == null && model != null && base is Screen.Podcast) {
+                        // A lazy list of its own (hundreds of episodes): not in the scrolling column.
+                        PodcastScreen(app.core, model, app.events, controller, base.podcast, style)
+                    } else if (error == null && model != null && base == Screen.Search) {
+                        // A lazy list of its own: not in the scrolling column.
+                        SearchScreen(app.core, model, style)
+                    } else if (error == null && model != null && base == Screen.Library) {
+                        LibraryPivot(app.core, model, controller, now?.mediaId, style)
+                    } else {
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(start = Space.margin, top = 20.dp, bottom = 20.dp),
+                        ) {
+                            when {
+                                error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
+                                model == null -> {}
+                                base == Screen.Debug -> DebugScreen(app.core, app.events, style)
+                                base is Screen.SearchDetails -> SearchDetailsScreen(app.core, model, base.result)
+                                base is Screen.EpisodeDetails -> EpisodeDetailsScreen(app.core, model, controller, base.episode)
+                                base == Screen.More -> MoreScreen(model, style)
+                            }
                         }
                     }
+                }
+            }
+            // Nothing in the player (the app was gone): the last episode back, paused (D72).
+            LaunchedEffect(controller) { controller?.let { restoreLastPlayed(it, app.core) } }
+            // The library's failures, wherever you are (D72).
+            if (model != null) {
+                when (val n = model.notice) {
+                    is Notice.Failed -> FailureToast(n) { model.clearNotice() }
+                    is Notice.RefreshFailed -> {
+                        val text = pluralStringResource(R.plurals.refresh_failed, n.failed.toInt(), n.failed.toInt())
+                        val context = LocalContext.current
+                        LaunchedEffect(n) {
+                            Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+                            model.clearNotice()
+                        }
+                    }
+                    else -> {}
                 }
             }
             // Now playing slides up over the screen it was opened from (D71).
@@ -254,3 +290,32 @@ private fun LibraryPivot(
         }
     }
 }
+
+/** How deep a screen is: the library, one level in, details beyond (for the transition). */
+private fun depth(screen: Screen?): Int =
+    when (screen) {
+        null, Screen.Library -> 0
+        is Screen.SearchDetails, is Screen.EpisodeDetails -> 2
+        else -> 1
+    }
+
+/** Deeper: the new screen rises 48 dp into place as it fades in; back: it sinks in. */
+private fun screenTransition(
+    from: Int,
+    to: Int,
+    still: Boolean,
+): ContentTransform {
+    if (still) return ContentTransform(EnterTransition.None, ExitTransition.None)
+    // No enter delay: the new screen takes taps at once, so it shows at once.
+    val rise = if (to >= from) 1 else -1
+    return (
+        fadeIn(tween(ENTER_MS)) +
+            slideInVertically(tween(ENTER_MS)) { rise * it / SLIDE_PART }
+    ).togetherWith(fadeOut(tween(EXIT_MS)))
+}
+
+private const val ENTER_MS = 200
+private const val EXIT_MS = 90
+
+/** How far a screen slides in: this fraction of its height (about 48 dp on a phone). */
+private const val SLIDE_PART = 16
