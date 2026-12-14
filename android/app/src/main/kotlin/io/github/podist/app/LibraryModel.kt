@@ -125,6 +125,21 @@ class LibraryModel(
     /** Set when search is opened: it then focuses its field with the keyboard up (D64). */
     var focusSearch = false
 
+    /** Opens the page of [episode]'s podcast (from now playing, D67). */
+    fun openPodcastOf(
+        core: App,
+        episode: Long,
+    ) {
+        scope.launch {
+            try {
+                val podcast = core.episodeDetails(episode).podcast
+                (podcasts ?: core.podcasts()).firstOrNull { it.id == podcast }?.let { screen = Screen.Podcast(it) }
+            } catch (e: AppException) {
+                notice = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+        }
+    }
+
     /** Opens search, ready to type. */
     fun openSearch() {
         focusSearch = true

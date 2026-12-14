@@ -142,7 +142,14 @@ private fun Root(app: PodistApplication) {
                         .padding(start = Space.margin, top = 20.dp, bottom = 20.dp),
                 ) {
                     val rust by app.events.playerState.collectAsState()
-                    NowPlayingScreen(now, controller, style, skippedIntro = rust?.skippedIntroMs != null, core = app.core)
+                    NowPlayingScreen(
+                        now,
+                        controller,
+                        style,
+                        skippedIntro = rust?.skippedIntroMs != null,
+                        core = app.core,
+                        openPodcast = { episode -> model?.openPodcastOf(app.core, episode) },
+                    )
                 }
             }
         }

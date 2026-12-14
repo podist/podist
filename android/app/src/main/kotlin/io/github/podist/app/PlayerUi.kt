@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -133,15 +134,25 @@ fun MiniPlayer(
     Column(Modifier.fillMaxWidth().background(Palette.background)) {
         ProgressLine(now, Modifier.fillMaxWidth().height(2.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // The episode's artwork, and a little taller than a list row (D67).
+            val episode = episodeOf(now.mediaId)
+            val px = with(LocalDensity.current) { MINI_ART.roundToPx() }
+            val art = rememberArtwork(episode, px) { episode?.let { core.episodeArtwork(it, ArtworkSize.SMALL) } }
+            Box(
+                Modifier
+                    .padding(start = Space.margin, top = 10.dp, bottom = 10.dp)
+                    .size(MINI_ART)
+                    .clickable(onClick = onOpen),
+            ) { Artwork(art, Modifier.size(MINI_ART)) }
             Column(
                 Modifier
                     .weight(1f)
                     .clickable(onClick = onOpen)
-                    .padding(start = Space.margin, top = 8.dp, bottom = 8.dp),
+                    .padding(start = Space.rowGap, top = 10.dp, bottom = 10.dp),
             ) {
                 BasicText(
                     now.title,
-                    style = style,
+                    style = Type.item,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -161,10 +172,14 @@ fun MiniPlayer(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            PlayPause(now, controller, target = 64.dp, glyph = 32.dp)
+            PlayPause(now, controller, target = MINI_TARGET, glyph = 32.dp)
         }
     }
 }
+
+/** The mini player's artwork and its play/pause target (D67: taller than before). */
+private val MINI_ART = 56.dp
+private val MINI_TARGET = 76.dp
 
 /** 06 now playing (interim: no design pass until M7). */
 @Composable
@@ -174,6 +189,8 @@ fun NowPlayingScreen(
     style: TextStyle,
     skippedIntro: Boolean,
     core: App,
+    openPodcast: (Long) -> Unit,
+    openEpisode: ((Long) -> Unit)? = null,
 ) {
     // No controller yet (connecting, e.g. after a rotation): nothing to say.
     if (controller == null) return
@@ -185,9 +202,24 @@ fun NowPlayingScreen(
         // The top gives way first: the controls below keep their size (06), so a long title
         // or a large font never pushes them off the screen.
         Column(Modifier.weight(1f)) {
-            BasicText(now.podcast, style = Type.body.copy(color = Palette.secondary), maxLines = 1)
-            Spacer(Modifier.height(8.dp))
-            BasicText(now.title, style = Type.title, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            // The podcast and the episode lead to their pages (D67, the user 2026-12-14).
+            val episode = episodeOf(now.mediaId)
+            val linked = { open: ((Long) -> Unit)? ->
+                if (episode != null && open != null) Modifier.tiltPressable { open(episode) } else Modifier
+            }
+            BasicText(
+                now.podcast,
+                style = Type.item.copy(color = Palette.secondary),
+                maxLines = 1,
+                modifier = linked(openPodcast).padding(vertical = 8.dp),
+            )
+            BasicText(
+                now.title,
+                style = Type.title,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = linked(openEpisode).padding(vertical = 4.dp),
+            )
             now.error?.let { BasicText(it, style = Type.body, modifier = Modifier.padding(top = 16.dp)) }
             // While a stream catches up with where it plays: how far it has got (D55).
             val loading = rememberLoadingProgress(core, episodeOf(now.mediaId), now.buffering)
@@ -209,7 +241,6 @@ fun NowPlayingScreen(
             // The original artwork, as large as the space allows (R9, M4); the controls
             // below stay in the bottom third, in thumb reach.
             val px = LocalWindowInfo.current.containerSize.width
-            val episode = episodeOf(now.mediaId)
             val art =
                 rememberArtwork(episode, px) {
                     episode?.let { core.episodeArtwork(it, ArtworkSize.ORIGINAL) }

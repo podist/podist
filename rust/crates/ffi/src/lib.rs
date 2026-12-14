@@ -97,6 +97,23 @@ pub struct PreviewEpisode {
     pub duration_ms: Option<i64>,
 }
 
+/// What an episode's details page shows (D67).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EpisodeDetails {
+    pub id: i64,
+    pub podcast: i64,
+    pub podcast_title: String,
+    pub title: String,
+    /// Plain text.
+    pub description: Option<String>,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub download: DownloadState,
+    pub position_ms: u64,
+    pub played: bool,
+}
+
 /// An episode across podcasts, for the library's `new` page (06).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NewEpisode {
@@ -840,6 +857,30 @@ impl App {
                 cap_bytes: settings.cap_bytes,
                 mobile_allowed: settings.mobile_allowed,
             })?)
+        })
+        .await
+    }
+
+    /// An episode's details (D67): its podcast, description and where you are with it.
+    ///
+    /// # Errors
+    /// [`AppError::Internal`] if it doesn't exist or the library fails.
+    pub async fn episode_details(&self, episode: i64) -> Result<EpisodeDetails, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let d = library.episode_details(episode)?;
+            Ok(EpisodeDetails {
+                id: d.id,
+                podcast: d.podcast,
+                podcast_title: d.podcast_title,
+                title: d.title,
+                description: d.description,
+                published_at: d.published_at,
+                duration_ms: d.duration_ms,
+                download: d.download.into(),
+                position_ms: d.position_ms,
+                played: d.played,
+            })
         })
         .await
     }
@@ -2729,6 +2770,12 @@ mod tests {
         let new = app.browse_children(BrowseNode::New).await.unwrap().unwrap();
         assert_eq!(new.len(), 3, "nothing listened to yet");
         // The library's `new` page: the same list, with what a row shows.
+        let BrowseItem::Episode { id: first, .. } = &new[0] else {
+            panic!("an episode: {:?}", new[0]);
+        };
+        let details = app.episode_details(*first).await.unwrap();
+        assert_eq!(details.podcast, id);
+        assert!(app.episode_details(999).await.is_err());
         let page = app.new_episodes(2).await.unwrap();
         assert_eq!(page.len(), 2, "limited");
         assert!(page.iter().all(|e| e.podcast_title == "S"));

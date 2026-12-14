@@ -260,6 +260,23 @@ pub struct PreviewEpisode {
     pub duration_ms: Option<i64>,
 }
 
+/// What an episode's details page shows (D67).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeDetails {
+    pub id: i64,
+    pub podcast: SubscriptionId,
+    pub podcast_title: String,
+    pub title: String,
+    /// Plain text (feeds put HTML here).
+    pub description: Option<String>,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub download: DownloadState,
+    pub position_ms: u64,
+    pub played: bool,
+}
+
 /// How recent an episode is to count as new (D66).
 pub const NEW_DAYS: i64 = 14;
 
@@ -1326,6 +1343,47 @@ impl Library {
                      WHERE e.id = ?1",
                     [episode],
                     |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
+    /// An episode's details (D67): its podcast, description and where you are with it.
+    ///
+    /// # Errors
+    /// [`LibraryError::NotFound`] if it doesn't exist; if the database fails.
+    pub fn episode_details(&self, episode: i64) -> Result<EpisodeDetails, LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT e.id, e.subscription_id, coalesce(nullif(f.title, ''), sub.feed_url),
+                            e.title, e.description, e.published_at, e.duration_ms,
+                            e.download_state, coalesce(s.position_ms, 0), coalesce(s.played, 0)
+                     FROM cache.episode e
+                     JOIN subscription sub ON sub.id = e.subscription_id
+                     LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
+                     LEFT JOIN episode_state s
+                       ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                     WHERE e.id = ?1",
+                    [episode],
+                    |r| {
+                        Ok(EpisodeDetails {
+                            id: r.get(0)?,
+                            podcast: r.get(1)?,
+                            podcast_title: r.get(2)?,
+                            title: r.get(3)?,
+                            description: r
+                                .get::<_, Option<String>>(4)?
+                                .map(|d| crate::text::plain_text(&d))
+                                .filter(|d| !d.is_empty()),
+                            published_at: r.get(5)?,
+                            duration_ms: r.get(6)?,
+                            download: DownloadState::from_stored(&r.get::<_, String>(7)?),
+                            position_ms: u64::try_from(r.get::<_, i64>(8)?).unwrap_or(0),
+                            played: r.get(9)?,
+                        })
+                    },
                 )
                 .optional()
         })?
@@ -3125,6 +3183,16 @@ mod tests {
         assert_eq!(lib.next_episode(a).unwrap(), None, "auto-play off");
         assert!(matches!(lib.next_episode(999), Err(LibraryError::NotFound)));
         assert_eq!(lib.titles(a).unwrap(), ("A".into(), "Show".into()));
+        let d = lib.episode_details(a).unwrap();
+        assert_eq!(
+            (d.id, d.podcast, d.title.as_str(), d.podcast_title.as_str()),
+            (a, id, "A", "Show")
+        );
+        assert!(!d.played && d.position_ms == 0 && d.download == DownloadState::None);
+        assert!(matches!(
+            lib.episode_details(999),
+            Err(LibraryError::NotFound)
+        ));
         // Listings: b is played; a and c are new (published this week; d is older). A start
         // makes a in progress.
         lib.with_db(|db| {
