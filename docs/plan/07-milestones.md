@@ -161,12 +161,12 @@ download frontier mid-stream; plan tests pass.
 Accept: zero underruns logged in the long-run test on both devices.
 
 ## M7 — Design pass (06, R13)
-- [ ] Tokens, font (O7), PivotScreen, TiltPressable, MiniPlayer, now playing (tokens and
+- [x] Tokens, font (O7), PivotScreen, TiltPressable, MiniPlayer, now playing (tokens and
       Selawik done, D62: `Theme.kt`; screens use its type, colors and spacing, except the
       interim link blue, which goes with the restyle. `PivotScreen` and `tiltPressable`
       done: the library is the `podcasts · new · downloads` pivot; emulator: swipes, header
       follows; D64 after the user's review: the pivot loops, actions 32 sp, `more`, search as
-      you type. MiniPlayer and now playing to do)
+      you type. MiniPlayer and now playing: D67, D68)
 - [x] Search results with artwork, a podcast details view (recent episodes, subscribe),
       subscribe on the result's row, one `Action` for the library, `more` and search (user,
       2026-12-14; D65; emulator: results with artwork and subscribe/open beside the name;
@@ -187,17 +187,25 @@ Accept: zero underruns logged in the long-run test on both devices.
       hidden played episodes, multi-select download / mark played, screen transitions
       (emulator: each; transition frames recorded)
 - [x] Developer README and a top-level justfile with the common commands (user, 2026-12-14)
-- [ ] Bug to reproduce (emulator, 2026-12-14): an unsubscribe did nothing (no error) while
+- [x] Bug to reproduce (emulator, 2026-12-14): an unsubscribe did nothing (no error) while
       automatic downloads ran for that podcast; after restarting the app it worked at once
+      (not reproduced after the D67 rewrite: unsubscribing while its downloads ran removed
+      it and its files at once; found instead: the mini player kept the unsubscribed
+      podcast's episode, now cleared)
 - [x] `new` view from the library (06 pivot): new episodes across subscriptions, newest
       first, each with its artwork (user, 2026-12-10); same list as Android Auto's "New"
       (D52 browse tree), which gets artwork in M10 (`App.new_episodes`; emulator: lists the
       four podcasts' latest with artwork, a tap plays and the episode leaves the list)
-- [ ] Control sizes per 06 table; double-tap artwork to play/pause
-- [ ] Motion + reduced-motion path; accessibility audit (TalkBack, font scale 200%)
-- [ ] Restyle every interim screen to 06 (library, podcast, search, mini player, now playing,
+- [x] Control sizes per 06 table; double-tap artwork to play/pause (the table follows D68)
+- [x] Motion + reduced-motion path; accessibility audit (TalkBack, font scale 200%)
+      (emulator: 200% font on library, podcast and now playing; the accessibility tree:
+      seek bar operable, speed one button, the screen under now playing hidden. A pass
+      with TalkBack itself on a phone is in 08's checklist)
+- [x] Restyle every interim screen to 06 (library, podcast, search, mini player, now playing,
       settings), drop the debug screen, and review the app as one design: type scale, accent
-      use, spacing and controls consistent throughout (D49)
+      use, spacing and controls consistent throughout (D49) (D64–D74 with the user, screen by
+      screen; app settings come with M9's Settings. The debug screen stays until the 8 h
+      run, which reads its underrun counts on the phone (08): dropping it moved to M9)
 Accept: screens match 06; TalkBack can operate playback end to end.
 
 ## M8 — Smart skip (R14, R15)
@@ -214,6 +222,7 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
 ## M9 — Release prep
 - [ ] OPML import/export
 - [ ] Settings and About complete
+- [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
 - [ ] App icon and wordmark
 - [ ] R8 minify verified on release build; reproducible build comparison passes
 - [ ] Battery check: 1 h playback screen off, compare to a reference app
