@@ -61,7 +61,8 @@ no rounded corners. Touch targets ≥48 dp.
 ## Screens
 1. Library pivot: `podcasts` · `new` · `downloads`; podcasts filter: all / downloaded / in progress.
    Under the header, 96 dp of space (D71: tall phones put the first rows out of reach) holding
-   the current page's label mirrored, faint and fading, like a floor reflection. `new` rows
+   the current page's label mirrored, faint (14%) and fading out within 40% of the space, so only
+   the letters' feet show (the user: legible upside-down text distracts), like a floor reflection. `new` rows
    show one line of title (D71). `downloads`: a long press selects a finished download, taps
    add or remove others, one "delete N" at the bottom (with cancel; back also leaves
    selecting) deletes them (D71).

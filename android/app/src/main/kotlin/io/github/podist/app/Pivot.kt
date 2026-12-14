@@ -189,7 +189,11 @@ private fun HeaderReflection(label: String) {
             .drawWithContent {
                 drawContent()
                 drawRect(
-                    Brush.verticalGradient(listOf(Color.Black.copy(alpha = HEADER_REFLECTION), Color.Transparent)),
+                    // A short fade: only the letters' feet show, not legible upside-down words.
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = HEADER_REFLECTION), Color.Transparent),
+                        endY = size.height * HEADER_FADE,
+                    ),
                     blendMode = BlendMode.DstIn,
                 )
             }.clearAndSetSemantics {},
@@ -209,7 +213,10 @@ private fun HeaderReflection(label: String) {
 
 /** The space under the header, and how strong its reflection starts. */
 private val HEADER_SPACE = 96.dp
-private const val HEADER_REFLECTION = 0.22f
+private const val HEADER_REFLECTION = 0.14f
+
+/** How far down the space the reflection fades out (the user: shorter, less legible). */
+private const val HEADER_FADE = 0.4f
 
 /**
  * 06 tilt on press: the item shrinks to 0.97 and tilts toward the touch point (at most 6°)
