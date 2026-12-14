@@ -26,6 +26,9 @@ sealed interface Screen {
 
     data object Search : Screen
 
+    /** Less-used things: add by feed URL, the debug player (later settings and about). */
+    data object More : Screen
+
     data object NowPlaying : Screen
 }
 
@@ -100,6 +103,14 @@ class LibraryModel(
         private set
 
     private var searchJob: Job? = null
+
+    /** Back to no search (the field is cleared or too short to search). */
+    fun clearSearch() {
+        searchJob?.cancel()
+        searchTerm = ""
+        searchResults = emptyList()
+        searchFailure = null
+    }
 
     /** Searches [term]; an earlier search still running is dropped (its answer is stale). */
     fun search(term: String) {

@@ -17,6 +17,8 @@ Type (font: Selawik 1.01, OFL, vendored in `android/app/third_party/selawik`; D6
 |-------|------|--------|-----|
 | display | 56 sp | Light | Pivot header (lowercase, bleeds off right edge) |
 | title | 28 sp | Light | Screen titles, now-playing episode title |
+| action | 32 sp | Light | Actions: search, refresh, more, subscribe (rows ≥64 dp; D64) |
+| listTitle | 24 sp | Regular | Podcast names in lists (D64) |
 | item | 19 sp | Regular | Row titles |
 | body | 15 sp | Regular | Descriptions |
 | meta | 12 sp | Regular | Secondary lines, timestamps |
@@ -43,7 +45,9 @@ no rounded corners. Touch targets ≥48 dp.
 ## Motion
 - Pivot: header slides at 0.5× content speed (parallax) on horizontal swipe. Built as: the
   header moves from one label's start to the next's while a page swipes, about half the
-  content's travel at these label widths; no wrap-around. Android's own back gesture takes
+  content's travel at these label widths. It loops (D64, Windows Phone's pivot): the other
+  labels always follow the current one, tappable from any page (forward to it), and
+  swiping on from the last page comes back to the first. Android's own back gesture takes
   the screen edges before the pager does, which keeps the 24 dp gutter free of it.
 - Tilt on press: item scales to 0.97 and tilts toward the touch point (≤6°), 120 ms.
 - Page enter: turnstile-style rotate-in from the left edge, 250–300 ms, ease-out.
@@ -69,7 +73,11 @@ no rounded corners. Touch targets ≥48 dp.
    `SpeedControl` steps 0.1x across 0.5–3.0x (02); the value is saved for the podcast (D39).
    When an intro was skipped, a small "from start" text button shows for the first 10 s
    (no accent color).
-4. Search: one text field and the results list; "paste a feed URL" is on the library screen.
+4. Search: one text field and the results list. The keyboard opens with the cursor in the
+   field; results come as you type (once typing pauses 400 ms, from 2 characters; enter only
+   puts the keyboard away; D64). "Add by feed URL" is on `more`.
+7. More (from the `podcasts` page's last action, D64): add a podcast by feed URL, the debug
+   player; later settings and about.
 5. Settings: storage cap, mobile data, accent, equalizer, skip steps, smart skip
    (smart single tap, max distances, minimum silence), last download report,
    OPML import/export, android auto (help), about.

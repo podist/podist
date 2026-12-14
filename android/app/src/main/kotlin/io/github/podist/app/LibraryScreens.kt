@@ -34,14 +34,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -79,13 +83,77 @@ fun LibraryScreen(
     style: TextStyle,
     core: App,
 ) {
-    var url by rememberSaveable { mutableStateOf("") }
-
-    val link = style.copy(color = LINK)
     Column {
-        Action(stringResource(R.string.library_search), link) { model.screen = Screen.Search }
-        Spacer(Modifier.height(8.dp))
-        BasicText(stringResource(R.string.library_feed_url), style = Type.body)
+        Action(stringResource(R.string.library_search)) { model.screen = Screen.Search }
+        Action(stringResource(R.string.library_refresh)) { model.refresh() }
+        Notice(model, style)
+        Spacer(Modifier.height(Space.rowGap))
+        val list = model.podcasts
+        when {
+            list == null -> {}
+            list.isEmpty() -> BasicText(stringResource(R.string.library_empty), style = style)
+            else ->
+                list.forEach { p ->
+                    // Row artwork: 44 dp, square, no rounded corners (06); rows 14 dp apart.
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .tiltPressable { model.screen = Screen.Podcast(p) }
+                            .padding(vertical = Space.rowGap / 2),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val px = with(LocalDensity.current) { Space.rowArt.roundToPx() }
+                        val art = rememberArtwork(p.id, px) { core.podcastArtwork(p.id, ArtworkSize.SMALL) }
+                        Box(Modifier.size(Space.rowArt)) { Artwork(art, Modifier.size(Space.rowArt)) }
+                        Spacer(Modifier.width(Space.rowGap))
+                        BasicText(
+                            p.title.ifBlank { p.feedUrl },
+                            style = Type.listTitle,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+        }
+        Spacer(Modifier.height(Space.rowGap))
+        Action(stringResource(R.string.library_more)) { model.screen = Screen.More }
+    }
+}
+
+/** The library's last notice (busy, a failure, what a refresh did). */
+@Composable
+private fun Notice(
+    model: LibraryModel,
+    style: TextStyle,
+) {
+    when (val n = model.notice) {
+        null -> {}
+        Notice.Busy -> BasicText(stringResource(R.string.library_busy), style = style)
+        is Notice.Failed -> BasicText(failureText(n.failure, n.detail), style = style)
+        is Notice.Refreshed ->
+            BasicText(
+                stringResource(
+                    R.string.library_refreshed,
+                    n.updated.toInt(),
+                    n.newEpisodes.toInt(),
+                    n.failed.toInt(),
+                ),
+                style = style,
+            )
+    }
+}
+
+/** Less-used things (D64): add a podcast by its feed URL, the debug player. */
+@Composable
+fun MoreScreen(
+    model: LibraryModel,
+    style: TextStyle,
+) {
+    var url by rememberSaveable { mutableStateOf("") }
+    Column {
+        BasicText(stringResource(R.string.more_title), style = Type.title)
+        Spacer(Modifier.height(Space.rowGap))
+        BasicText(stringResource(R.string.library_feed_url), style = Type.body.copy(color = Palette.secondary))
         BasicTextField(
             value = url,
             onValueChange = { url = it },
@@ -100,49 +168,12 @@ fun LibraryScreen(
                     .border(1.dp, Palette.secondary)
                     .padding(8.dp),
         )
-        Row {
-            Action(stringResource(R.string.library_subscribe), link) {
-                if (url.isNotBlank()) model.subscribe(url) { url = "" }
-            }
-            Action(stringResource(R.string.library_refresh), link) { model.refresh() }
+        Action(stringResource(R.string.library_subscribe)) {
+            if (url.isNotBlank()) model.subscribe(url) { url = "" }
         }
-        when (val n = model.notice) {
-            null -> {}
-            Notice.Busy -> BasicText(stringResource(R.string.library_busy), style = style)
-            is Notice.Failed -> BasicText(failureText(n.failure, n.detail), style = style)
-            is Notice.Refreshed ->
-                BasicText(
-                    stringResource(
-                        R.string.library_refreshed,
-                        n.updated.toInt(),
-                        n.newEpisodes.toInt(),
-                        n.failed.toInt(),
-                    ),
-                    style = style,
-                )
-        }
-        Spacer(Modifier.height(16.dp))
-        val list = model.podcasts
-        when {
-            list == null -> {}
-            list.isEmpty() -> BasicText(stringResource(R.string.library_empty), style = style)
-            else ->
-                list.forEach { p ->
-                    // Row artwork: 44 dp, square, no rounded corners (06).
-                    // Rows 14 dp apart (06).
-                    Row(Modifier.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val px = with(LocalDensity.current) { Space.rowArt.roundToPx() }
-                        val art = rememberArtwork(p.id, px) { core.podcastArtwork(p.id, ArtworkSize.SMALL) }
-                        Box(Modifier.size(Space.rowArt)) { Artwork(art, Modifier.size(Space.rowArt)) }
-                        Spacer(Modifier.width(Space.rowGap))
-                        Action(p.title.ifBlank { p.feedUrl }, link) { model.screen = Screen.Podcast(p) }
-                    }
-                }
-        }
-        Spacer(Modifier.height(24.dp))
-        Action(stringResource(R.string.library_debug_player), link.copy(fontSize = Type.body.fontSize)) {
-            model.screen = Screen.Debug
-        }
+        Notice(model, style)
+        Spacer(Modifier.height(Space.rowGap))
+        Action(stringResource(R.string.library_debug_player)) { model.screen = Screen.Debug }
     }
 }
 
@@ -156,11 +187,27 @@ fun SearchScreen(
     style: TextStyle,
 ) {
     var term by rememberSaveable { mutableStateOf(model.searchTerm) }
-    val link = style.copy(color = LINK)
     val dim = Type.body.copy(color = Palette.secondary)
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) {
         model.clearNotice()
         model.reload()
+        // Ready to type (D64): the cursor in the field, the keyboard up.
+        focus.requestFocus()
+        keyboard?.show()
+    }
+    // Search as you type (D64): once typing pauses, from two characters; a newer term
+    // cancels the search before it.
+    LaunchedEffect(term) {
+        val t = term.trim()
+        if (t == model.searchTerm) return@LaunchedEffect
+        if (t.length < MIN_SEARCH) {
+            model.clearSearch()
+            return@LaunchedEffect
+        }
+        delay(SEARCH_PAUSE_MS)
+        model.search(t)
     }
     Column {
         BasicText(stringResource(R.string.search_title), style = Type.title)
@@ -171,16 +218,17 @@ fun SearchScreen(
             singleLine = true,
             textStyle = style,
             cursorBrush = SolidColor(style.color),
+            // Enter only puts the keyboard away: the search already runs.
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { if (term.isNotBlank()) model.search(term) }),
+            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
             modifier =
                 Modifier
+                    .focusRequester(focus)
                     .fillMaxWidth()
                     .padding(end = Space.margin)
                     .border(1.dp, Palette.secondary)
                     .padding(8.dp),
         )
-        Action(stringResource(R.string.search_go), link) { if (term.isNotBlank()) model.search(term) }
         model.searchFailure?.let {
             val text =
                 if (it.failure == Failure.NETWORK) {
@@ -196,13 +244,13 @@ fun SearchScreen(
         val byUrl = podcasts.associateBy { it.feedUrl }
         val byId = podcasts.associateBy { it.id }
         when {
-            results == null -> BasicText(stringResource(R.string.search_searching), style = style)
+            results == null -> BasicText(stringResource(R.string.search_searching), style = dim)
             results.isEmpty() && model.searchTerm.isNotBlank() && model.searchFailure == null ->
                 BasicText(stringResource(R.string.search_nothing), style = style)
             else ->
                 results.forEach { r ->
                     Column(Modifier.padding(bottom = 12.dp, end = Space.margin)) {
-                        BasicText(r.title, style = style)
+                        BasicText(r.title, style = Type.listTitle)
                         val details =
                             listOfNotNull(
                                 r.author,
@@ -215,14 +263,22 @@ fun SearchScreen(
                         } else if (mine != null) {
                             BasicText(
                                 stringResource(R.string.search_open),
-                                style = dim.copy(color = LINK),
-                                modifier = Modifier.clickable { model.screen = Screen.Podcast(mine) }.padding(vertical = 4.dp),
+                                style = Type.item,
+                                modifier =
+                                    Modifier
+                                        .heightIn(min = Space.touch)
+                                        .wrapContentHeight()
+                                        .tiltPressable { model.screen = Screen.Podcast(mine) },
                             )
                         } else {
                             BasicText(
                                 stringResource(R.string.library_subscribe),
-                                style = dim.copy(color = LINK),
-                                modifier = Modifier.clickable { model.subscribeResult(r.feedUrl) }.padding(vertical = 4.dp),
+                                style = Type.item,
+                                modifier =
+                                    Modifier
+                                        .heightIn(min = Space.touch)
+                                        .wrapContentHeight()
+                                        .tiltPressable { model.subscribeResult(r.feedUrl) },
                             )
                         }
                     }
@@ -531,18 +587,24 @@ fun PodcastScreen(
     }
 }
 
+/** An action (D64): 32 sp light, white, on a 64 dp row, tilting when pressed. */
 @Composable
 private fun Action(
     label: String,
-    style: TextStyle,
     onClick: () -> Unit,
 ) {
-    BasicText(
-        label,
-        style = style,
-        modifier = Modifier.clickable(onClick = onClick).padding(end = 24.dp, top = 8.dp, bottom = 8.dp),
-    )
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = Space.actionRow)
+            .tiltPressable(onClick = onClick),
+        contentAlignment = Alignment.CenterStart,
+    ) { BasicText(label, style = Type.action) }
 }
+
+/** Search waits for typing to pause this long, and needs this many characters (D64). */
+private const val SEARCH_PAUSE_MS = 400L
+private const val MIN_SEARCH = 2
 
 private val DATE = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
 

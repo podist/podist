@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -62,10 +63,25 @@ fun animationsOff(): Boolean {
     return off
 }
 
+/** A pivot's pages loop (D64): far more virtual pages than anyone swipes, from the middle. */
+private const val LOOPS = 1000
+
+/** A pager state for a looping pivot of [count] pages, opening on [page]. */
+@Composable
+fun rememberPivotState(
+    count: Int,
+    page: Int,
+): PagerState = rememberPagerState(initialPage = count * (LOOPS / 2) + page) { count * LOOPS }
+
+/** The pivot page [state] is on, in `0 until count`. */
+fun PagerState.pivotPage(count: Int): Int = currentPage.mod(count)
+
 /**
- * 06 `PivotScreen`: a row of lowercase [labels] over swipeable pages. Tapping a label goes
- * to its page. The header follows the swipe from label to label, so it travels less than
- * the content (the parallax), and runs on past the right edge.
+ * 06 `PivotScreen`: a row of lowercase [labels] over swipeable pages, made with
+ * [rememberPivotState]. It loops like Windows Phone's pivot (D64): the other labels always
+ * follow the current one, so they can be seen and tapped from any page (a tap moves forward
+ * to it), and swiping on from the last page comes back to the first. The header follows the
+ * swipe from label to label, so it travels less than the content (the parallax).
  */
 @Composable
 fun PivotScreen(
@@ -76,48 +92,69 @@ fun PivotScreen(
 ) {
     val scope = rememberCoroutineScope()
     val still = animationsOff()
+    val n = labels.size
     Column(modifier) {
-        PivotHeader(labels, state) {
-            scope.launch { if (still) state.scrollToPage(it) else state.animateScrollToPage(it) }
+        PivotHeader(labels, state) { label ->
+            val target = state.currentPage + (label - state.currentPage.mod(n)).mod(n)
+            scope.launch { if (still) state.scrollToPage(target) else state.animateScrollToPage(target) }
         }
-        HorizontalPager(state, Modifier.fillMaxWidth().weight(1f), key = { it }) { page(it) }
+        HorizontalPager(state, Modifier.fillMaxWidth().weight(1f), key = { it }) { page(it.mod(n)) }
     }
 }
 
-/** 06 `PivotHeader`. Positions are worked out in layout, so a swipe only re-places it. */
+/**
+ * 06 `PivotHeader`, looping. Three copies of the labels: the page before, the current one
+ * and the next, each run of [labels] holding every label once. Placed in layout, so a swipe
+ * only re-places them.
+ */
 @Composable
 private fun PivotHeader(
     labels: List<String>,
     state: PagerState,
     select: (Int) -> Unit,
 ) {
+    val n = labels.size
     val gap = with(LocalDensity.current) { 24.dp.roundToPx() }
     val margin = with(LocalDensity.current) { Space.margin.roundToPx() }
+    val current = state.pivotPage(n)
     Layout(
         content = {
-            labels.forEachIndexed { i, label ->
-                BasicText(
-                    label,
-                    style = Type.display.copy(color = if (i == state.currentPage) Palette.primary else Palette.secondary),
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.clickable { select(i) },
-                )
+            repeat(COPIES) {
+                labels.forEachIndexed { i, label ->
+                    BasicText(
+                        label,
+                        style = Type.display.copy(color = if (i == current) Palette.primary else Palette.secondary),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.clickable { select(i) },
+                    )
+                }
             }
         },
         modifier = Modifier.fillMaxWidth().clipToBounds(),
     ) { measurables, constraints ->
         val placeables = measurables.map { it.measure(Constraints()) }
-        val starts = placeables.runningFold(0) { x, p -> x + p.width + gap }
-        val at = (state.currentPage + state.currentPageOffsetFraction).coerceIn(0f, (labels.size - 1).toFloat())
-        val i = floor(at).toInt()
-        val next = (i + 1).coerceAtMost(labels.size - 1)
-        val offset = starts[i] + (starts[next] - starts[i]) * (at - i)
+        val step = { label: Int -> placeables[label].width + gap }
+        val at = state.currentPage + state.currentPageOffsetFraction
+        val first = floor(at).toInt()
+        // Label `first` starts at the margin at fraction 0 and slides one label's width left
+        // by fraction 1, when the next one arrives there.
+        val start = margin - (step(first.mod(n)) * (at - first)).roundToInt()
         layout(constraints.maxWidth, placeables.maxOf { it.height }) {
-            placeables.forEachIndexed { k, p -> p.placeRelative(margin + starts[k] - offset.roundToInt(), 0) }
+            // Slot j shows the label `j - n` pages from `first`, using copy j / n.
+            val xs = IntArray(COPIES * n)
+            xs[n] = start
+            for (j in n + 1 until COPIES * n) xs[j] = xs[j - 1] + step((first + j - 1 - n).mod(n))
+            for (j in n - 1 downTo 0) xs[j] = xs[j + 1] - step((first + j - n).mod(n))
+            for (j in 0 until COPIES * n) {
+                val label = (first + j - n).mod(n)
+                placeables[(j / n) * n + label].placeRelative(xs[j], 0)
+            }
         }
     }
 }
+
+private const val COPIES = 3
 
 /**
  * 06 tilt on press: the item shrinks to 0.97 and tilts toward the touch point (at most 6°)

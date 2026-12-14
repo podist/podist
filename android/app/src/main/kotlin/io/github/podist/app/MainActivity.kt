@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -122,6 +121,7 @@ private fun Root(app: PodistApplication) {
                             model == null -> {}
                             base == Screen.Debug -> DebugScreen(app.core, app.events, style)
                             base == Screen.Search -> SearchScreen(model, style)
+                            base == Screen.More -> MoreScreen(model, style)
                         }
                     }
                 }
@@ -204,10 +204,10 @@ private fun LibraryPivot(
             stringResource(R.string.library_new),
             stringResource(R.string.library_downloads),
         )
-    val state = rememberPagerState(initialPage = model.pivotPage) { labels.size }
+    val state = rememberPivotState(labels.size, model.pivotPage)
     // Once per entry to the library, not per page shown.
     LaunchedEffect(Unit) { model.reload() }
-    LaunchedEffect(state.currentPage) { model.pivotPage = state.currentPage }
+    LaunchedEffect(state.currentPage) { model.pivotPage = state.pivotPage(labels.size) }
     PivotScreen(labels, state, Modifier.fillMaxSize().padding(top = 8.dp)) { page ->
         when (page) {
             0 ->

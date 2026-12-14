@@ -27,8 +27,9 @@
     <string name="download_progress">downloading · %1$d%%</string>
     <string name="download_progress_bytes">downloading · %1$s</string>
     <string name="library_search">search podcasts</string>
+    <string name="library_more">more</string>
+    <string name="more_title">more</string>
     <string name="search_title">search</string>
-    <string name="search_go">search</string>
     <string name="search_searching">searching…</string>
     <string name="search_nothing">nothing found</string>
     <string name="search_open">subscribed · open</string>
