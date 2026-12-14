@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
@@ -96,7 +98,7 @@ fun LibraryScreen(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(end = 20.dp)
+                    .padding(end = Space.margin)
                     .border(1.dp, Palette.secondary)
                     .padding(8.dp),
         )
@@ -131,10 +133,10 @@ fun LibraryScreen(
                     // Row artwork: 44 dp, square, no rounded corners (06).
                     // Rows 14 dp apart (06).
                     Row(Modifier.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val px = with(LocalDensity.current) { 44.dp.roundToPx() }
+                        val px = with(LocalDensity.current) { Space.rowArt.roundToPx() }
                         val art = rememberArtwork(p.id, px) { core.podcastArtwork(p.id, ArtworkSize.SMALL) }
-                        Box(Modifier.size(44.dp)) { Artwork(art, Modifier.size(44.dp)) }
-                        Spacer(Modifier.width(14.dp))
+                        Box(Modifier.size(Space.rowArt)) { Artwork(art, Modifier.size(Space.rowArt)) }
+                        Spacer(Modifier.width(Space.rowGap))
                         Action(p.title.ifBlank { p.feedUrl }, link) { model.screen = Screen.Podcast(p) }
                     }
                 }
@@ -177,7 +179,7 @@ fun SearchScreen(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(end = 20.dp)
+                    .padding(end = Space.margin)
                     .border(1.dp, Palette.secondary)
                     .padding(8.dp),
         )
@@ -202,7 +204,7 @@ fun SearchScreen(
                 BasicText(stringResource(R.string.search_nothing), style = style)
             else ->
                 results.forEach { r ->
-                    Column(Modifier.padding(bottom = 12.dp, end = 20.dp)) {
+                    Column(Modifier.padding(bottom = 12.dp, end = Space.margin)) {
                         BasicText(r.title, style = style)
                         val details =
                             listOfNotNull(
@@ -282,9 +284,11 @@ private fun PodcastSettingsSection(
             for ((label, step) in listOf(R.string.settings_slower to -0.1f, R.string.settings_faster to 0.1f)) {
                 BasicText(
                     stringResource(label),
-                    style = link,
+                    style = link.copy(fontSize = Type.item.fontSize),
                     modifier =
                         Modifier
+                            .heightIn(min = Space.touch)
+                            .wrapContentHeight()
                             .clickable {
                                 // Steps of 0.1x within 0.5–3.0x (06); rounded so steps don't drift.
                                 val next = (Math.round((s.speed + step) * 10) / 10f).coerceIn(0.5f, 3.0f)
@@ -431,7 +435,7 @@ fun PodcastScreen(
     // and only they follow the player's state while it plays.
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, top = 20.dp, bottom = 20.dp),
+        contentPadding = PaddingValues(start = Space.margin, top = 20.dp, bottom = 20.dp),
     ) {
         item(key = "header") {
             Column {
@@ -447,7 +451,7 @@ fun PodcastScreen(
             }
         }
         items(list.orEmpty(), key = { it.id }) { e ->
-            Column(Modifier.padding(bottom = 12.dp, end = 20.dp)) {
+            Column(Modifier.padding(bottom = 12.dp, end = Space.margin)) {
                 BasicText(
                     e.title.ifBlank { stringResource(R.string.podcast_untitled) },
                     style = style,
@@ -538,7 +542,7 @@ private fun Action(
 ) {
     BasicText(
         label,
-        style = Type.item,
+        style = style,
         modifier = Modifier.clickable(onClick = onClick).padding(end = 24.dp, top = 8.dp, bottom = 8.dp),
     )
 }

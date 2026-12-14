@@ -219,7 +219,7 @@ private fun Control(
 ) {
     BasicText(
         label,
-        style = Type.item,
+        style = style,
         modifier = Modifier.clickable(onClick = onClick).padding(end = 24.dp, top = 8.dp, bottom = 8.dp),
     )
 }

@@ -19,7 +19,6 @@ object Palette {
     val background = Color(0xFF000000)
     val primary = Color(0xFFFFFFFF)
     val secondary = Color(0xFF8A8A8A)
-    val disabled = Color(0xFF4A4A4A)
 
     /** The ghost header behind now playing, and the progress line's track. */
     val ghost = Color(0xFF2C2C2C)
@@ -51,9 +50,6 @@ val Selawik =
 object Type {
     private val base = TextStyle(fontFamily = Selawik, color = Palette.primary)
 
-    /** Pivot header: lowercase, bleeds off the right edge. */
-    val display = base.copy(fontSize = 56.sp, fontWeight = FontWeight.Light)
-
     /** Screen titles, the now-playing episode title. */
     val title = base.copy(fontSize = 28.sp, fontWeight = FontWeight.Light)
 
@@ -80,9 +76,6 @@ object Space {
 
     /** The smallest touch target. */
     val touch = 48.dp
-
-    /** Kept free of horizontal gestures at the screen edges, for system back. */
-    val gestureGutter = 24.dp
 }
 
 private val LocalAccent = staticCompositionLocalOf { Accent.MAGENTA }

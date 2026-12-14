@@ -112,7 +112,7 @@ private fun Root(app: PodistApplication) {
                         Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
+                            .padding(start = Space.margin, top = 20.dp, bottom = 20.dp),
                     ) {
                         when {
                             error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
@@ -129,7 +129,7 @@ private fun Root(app: PodistApplication) {
                     Modifier
                         .fillMaxSize()
                         .background(Palette.background)
-                        .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
+                        .padding(start = Space.margin, top = 20.dp, bottom = 20.dp),
                 ) {
                     val rust by app.events.playerState.collectAsState()
                     NowPlayingScreen(now, controller, style, skippedIntro = rust?.skippedIntroMs != null, core = app.core)

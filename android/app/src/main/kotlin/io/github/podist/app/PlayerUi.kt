@@ -137,7 +137,7 @@ fun MiniPlayer(
                 Modifier
                     .weight(1f)
                     .clickable(onClick = onOpen)
-                    .padding(start = 20.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = Space.margin, top = 8.dp, bottom = 8.dp),
             ) {
                 BasicText(
                     now.title,
@@ -181,7 +181,7 @@ fun NowPlayingScreen(
         BasicText(stringResource(R.string.player_nothing), style = style)
         return
     }
-    Column(Modifier.fillMaxSize().padding(end = 20.dp)) {
+    Column(Modifier.fillMaxSize().padding(end = Space.margin)) {
         // The top gives way first: the controls below keep their size (06), so a long title
         // or a large font never pushes them off the screen.
         Column(Modifier.weight(1f)) {
@@ -247,7 +247,7 @@ fun NowPlayingScreen(
             ) { drawSkip(back = false) }
         }
         Spacer(Modifier.height(16.dp))
-        SpeedControl(now.speed, style) { controller.setPlaybackSpeed(it) }
+        SpeedControl(now.speed) { controller.setPlaybackSpeed(it) }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -316,7 +316,6 @@ private fun SeekBar(
 @Composable
 private fun SpeedControl(
     speed: Float,
-    style: TextStyle,
     set: (Float) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {

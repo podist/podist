@@ -62,7 +62,7 @@ fun DownloadsScreen(
     val dim = Type.body.copy(color = Palette.secondary)
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, top = 20.dp, bottom = 20.dp),
+        contentPadding = PaddingValues(start = Space.margin, top = 20.dp, bottom = 20.dp),
     ) {
         item(key = "header") {
             Column {
@@ -74,7 +74,7 @@ fun DownloadsScreen(
             }
         }
         items(downloads.orEmpty(), key = { it.id }) { d ->
-            Column(Modifier.padding(top = 12.dp, end = 20.dp)) {
+            Column(Modifier.padding(top = 12.dp, end = Space.margin)) {
                 BasicText(
                     d.title.ifBlank { stringResource(R.string.podcast_untitled) },
                     style = style,
