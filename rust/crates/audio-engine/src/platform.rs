@@ -21,18 +21,35 @@ pub(crate) struct PlatformCodec {
 /// has no decoder) and AAC that uses SBR (symphonia decodes only the core, at half rate:
 /// dull). `None` leaves the track to symphonia.
 pub(crate) fn platform_codec(params: &AudioCodecParameters) -> Option<PlatformCodec> {
-    let extra = params.extra_data.as_deref()?;
     let channels = params
         .channels
         .as_ref()
         .and_then(|c| u16::try_from(c.count()).ok());
     if params.codec == CODEC_ID_OPUS {
-        opus(extra)
+        opus(params.extra_data.as_deref()?)
     } else if params.codec == CODEC_ID_AAC {
-        aac(extra, channels)
+        match params.extra_data.as_deref() {
+            Some(asc) => aac(asc, channels),
+            // Raw ADTS comes without a config: an AAC-LC one from its header's rate and
+            // channels, so implicitly signalled HE-AAC (a low LC core) is still caught.
+            None => aac(&lc_config(params.sample_rate?, channels?)?, channels),
+        }
     } else {
         None
     }
+}
+
+/// A 2-byte AAC-LC `AudioSpecificConfig` for `rate` and `channels` (1–6, or 8 as 7).
+fn lc_config(rate: u32, channels: u16) -> Option<Vec<u8>> {
+    let index = u16::try_from(RATES.iter().position(|&r| r == rate)?).ok()?;
+    let config = match channels {
+        1..=6 => channels,
+        8 => 7,
+        _ => return None,
+    };
+    // object type 2 (5 bits), rate index (4), channel config (4), three zero flags.
+    let bits = (2 << 11) | (index << 7) | (config << 3);
+    Some(bits.to_be_bytes().to_vec())
 }
 
 /// Opus from its `OpusHead` (RFC 7845): `csd-0` the header, `csd-1` the pre-skip and
@@ -92,11 +109,13 @@ fn object_type(bits: &mut Bits<'_>) -> Option<u32> {
     }
 }
 
+/// The AAC sampling frequency indexes.
+const RATES: [u32; 13] = [
+    96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000,
+    7_350,
+];
+
 fn rate(bits: &mut Bits<'_>) -> Option<u32> {
-    const RATES: [u32; 13] = [
-        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
-        8_000, 7_350,
-    ];
     match bits.take(4)? {
         15 => bits.take(24),
         i => RATES.get(usize::try_from(i).ok()?).copied(),
@@ -193,6 +212,26 @@ mod tests {
     }
 
     #[test]
+    fn adts_without_a_config_gets_one_from_its_header() {
+        let adts = |rate: u32, channels: usize| {
+            let mut p = AudioCodecParameters::new();
+            p.for_codec(CODEC_ID_AAC)
+                .with_sample_rate(rate)
+                .with_channels(Channels::Discrete(u16::try_from(channels).unwrap()));
+            platform_codec(&p)
+        };
+        // A 22.05 kHz stereo LC core: implicit HE-AAC, to the platform at 44.1 kHz.
+        let he = adts(22_050, 2).unwrap();
+        assert_eq!(he.csd[0], [0b0001_0011, 0b1001_0000]);
+        assert_eq!((he.sample_rate, he.channels), (44_100, 2));
+        // 44.1 kHz LC stays; an odd rate or layout has no config.
+        assert_eq!(adts(44_100, 2), None);
+        assert_eq!(adts(22_000, 2), None);
+        assert_eq!(adts(22_050, 7), None);
+        assert_eq!(lc_config(22_050, 8).unwrap(), [0b0001_0011, 0b1011_1000]);
+    }
+
+    #[test]
     fn channel_config_zero_uses_the_container() {
         let mut p = params(CODEC_ID_AAC, &[0b0010_1011, 0b1000_0010, 0b0000_0000]);
         p.with_channels(Channels::Discrete(6));
@@ -239,6 +278,13 @@ mod tests {
             (he.mime, he.sample_rate, he.channels),
             ("audio/mp4a-latm", 44_100, 2)
         );
+        let adts = setup("he_aac.aac").unwrap();
+        assert_eq!(
+            (adts.sample_rate, adts.channels),
+            (44_100, 2),
+            "implicit SBR in ADTS"
+        );
+        assert_eq!(setup("adts.aac"), None);
         assert_eq!(setup("tone_44k_stereo.m4a"), None);
         assert_eq!(setup("tone_44k_stereo.mp3"), None);
     }

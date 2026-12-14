@@ -90,7 +90,10 @@ pub(crate) enum PacketError {
 /// platform's, which may hand audio back a few packets late.
 pub(crate) trait Packets: Send {
     /// The format announced before any audio is decoded.
-    fn format(&self) -> Format;
+    ///
+    /// # Errors
+    /// [`DecodeError::Unsupported`] if it isn't known.
+    fn format(&self) -> Result<Format, DecodeError>;
 
     /// Feeds `packet`, spanning `(start, end)` seconds (if known), and replaces `out` with
     /// the audio ready now, if any.
@@ -113,12 +116,9 @@ pub(crate) trait Packets: Send {
 struct SymphoniaPackets(Box<dyn AudioDecoder>);
 
 impl Packets for SymphoniaPackets {
-    fn format(&self) -> Format {
+    fn format(&self) -> Result<Format, DecodeError> {
         let dp = self.0.codec_params();
-        format_of(dp.sample_rate, dp.channels.as_ref()).unwrap_or(Format {
-            sample_rate: 44_100,
-            channels: 2,
-        })
+        format_of(dp.sample_rate, dp.channels.as_ref())
     }
 
     fn decode(
@@ -297,7 +297,7 @@ impl SymphoniaDecoder {
         };
         // The decoder's parameters, not the container's: they can differ (an AAC
         // AudioSpecificConfig whose rate disagrees with the MP4 sample entry, for example).
-        let format = packets.format();
+        let format = packets.format()?;
         let time_base = track.time_base;
         // `duration` is in time-base units; `num_frames` only as a fallback (isomp4 leaves it
         // unset when the timescale isn't the sample rate).
@@ -338,12 +338,16 @@ impl SymphoniaDecoder {
     }
 
     /// A fresh reader on the same source, from its start: symphonia's MP4 reader can't seek
-    /// once it has reached its end ("no atom pending read", symphonia 0.6.1).
+    /// once it has reached its end ("no atom pending read", symphonia 0.6.1). If that fails
+    /// the decoder is done; it says so as a read error (`reader_lost`).
     fn reopen(&mut self) -> Result<(), DecodeError> {
         let old = self.reader.take().ok_or_else(reader_lost)?;
         let mut mss = old.into_inner();
         io::Seek::seek(&mut mss, io::SeekFrom::Start(0)).map_err(DecodeError::Io)?;
-        self.reader = Some(probe(mss, &self.source_error)?);
+        self.reader = Some(probe(mss, &self.source_error).map_err(|e| match e {
+            DecodeError::Io(io) => DecodeError::Io(io),
+            other => DecodeError::Io(io::Error::other(other.to_string())),
+        })?);
         self.reader_ended = false;
         Ok(())
     }
@@ -383,8 +387,10 @@ fn probe(
         })
 }
 
+/// The reader couldn't be reopened (see `reopen`): a read error, so the player's retry
+/// (which opens the episode again) applies.
 fn reader_lost() -> DecodeError {
-    DecodeError::Seek("the stream couldn't be reopened".into())
+    DecodeError::Io(io::Error::other("the stream couldn't be reopened"))
 }
 
 fn take_error(slot: &Arc<Mutex<Option<io::Error>>>) -> Option<io::Error> {
@@ -561,7 +567,7 @@ mod tests {
     }
 
     impl Packets for Late {
-        fn format(&self) -> Format {
+        fn format(&self) -> Result<Format, DecodeError> {
             self.inner.format()
         }
 
@@ -598,11 +604,11 @@ mod tests {
     struct Nothing;
 
     impl Packets for Nothing {
-        fn format(&self) -> Format {
-            Format {
+        fn format(&self) -> Result<Format, DecodeError> {
+            Ok(Format {
                 sample_rate: 1,
                 channels: 1,
-            }
+            })
         }
 
         fn decode(

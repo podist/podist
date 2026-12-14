@@ -5,7 +5,7 @@ Covers R1, R2, R3, R6, R10, R15 and lessons L1, L4.
 ## Pipeline
 ```
 Source ──► Demux/Decode ──► f32 frames @ source rate
-(file or progressive HTTP)   (symphonia; NDK MediaCodec fallback)
+(file or progressive HTTP)   (symphonia; MediaCodec for HE-AAC/Opus)
    ──► Resample to device rate (rubato) ──► Time-stretch (wsola, bypass at 1.0x)
    ──► SPSC ring (≥2 s) ──► Renderer: fade (click-free pause, seek) ──► Sink (AAudio)
 ```
@@ -133,15 +133,19 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   errors while probing and some readers turn them into an ordinary end, so the decoder watches
   its source's latest read. Damaged packets and container pages are skipped; more than 100 in
   a row is `Damaged`. A seekable Ogg file with a damaged page fails at open (symphonia scans
-  pages to find the end): `Unsupported`, so the MediaCodec fallback can try it.
+  pages to find the end): `Unsupported` (the platform decoder doesn't try it: symphonia
+  still demuxes, D60).
 - HE-AAC and Opus → NDK `AMediaCodec` (`ndk` `media` feature), Android only. symphonia
   still demuxes (probing, seeking, read errors and trimming stay one code path); only the
   packets go to the platform decoder (`audio-engine::mediacodec`, chosen in `platform`):
   Opus (no symphonia decoder; `csd-0..2` from the `OpusHead`, no platform seek pre-roll,
-  the decoder trims by output time instead), and AAC whose AudioSpecificConfig signals SBR
-  or PS, or whose AAC-LC core is 24 kHz or less (implicit SBR; symphonia decodes only the
-  half-rate core). It answers a few packets late: each output carries its own start time
-  for seek trimming, and the end drains it. A device without a decoder falls back to
+  the decoder trims by output time instead; the last page's end padding is cut from that
+  packet's output), and AAC whose AudioSpecificConfig signals SBR or PS, or whose AAC-LC
+  core is 24 kHz or less (implicit SBR; symphonia decodes only the half-rate core; raw ADTS
+  gets a config built from its header). It answers a few packets late: each output carries
+  its own start time for seek trimming, and the end drains it. Only each buffer's valid
+  bytes are read; a format change never mixes into one chunk. Opus through the platform
+  isn't sample-exact after a seek (within 30 ms, emulator); AAC is. A device without a decoder falls back to
   symphonia (Opus: unsupported; HE-AAC: the core only). Past its end of stream it's
   rebuilt for a seek (the platform AAC decoder decodes nothing more after a flush there).
 - A seek after the reader reached its end reopens the reader on the same source from 0:
