@@ -162,6 +162,23 @@ private fun Root(app: PodistApplication) {
             }
             // Nothing in the player (the app was gone): the last episode back, paused (D72).
             LaunchedEffect(controller) { controller?.let { restoreLastPlayed(it, app.core) } }
+            // Its podcast unsubscribed: the player's episode is gone, so it goes too (a play
+            // would fail).
+            LaunchedEffect(controller, model?.podcasts) {
+                val c = controller ?: return@LaunchedEffect
+                val episode = c.currentMediaItem?.mediaId?.let(::episodeOf) ?: return@LaunchedEffect
+                val gone =
+                    try {
+                        app.core.episodeDetails(episode)
+                        false
+                    } catch (e: AppException.Internal) {
+                        true
+                    }
+                if (gone && episodeOf(c.currentMediaItem?.mediaId.orEmpty()) == episode) {
+                    c.stop()
+                    c.clearMediaItems()
+                }
+            }
             // The library's failures, wherever you are (D72).
             if (model != null) {
                 when (val n = model.notice) {
