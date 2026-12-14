@@ -2028,6 +2028,12 @@ mod tests {
         assert_eq!(downloads[0].bytes, downloads[0].total);
         assert!(downloads[0].bytes.is_some());
         assert_eq!(app.download_progress(999), None);
+        // The user deletes it (D71): held by the player, it stays; otherwise it goes.
+        let id = downloads[0].id;
+        let kept = app.delete_downloads(vec![id], vec![id]).await.unwrap();
+        assert_eq!(kept, Vec::<i64>::new());
+        assert_eq!(app.delete_downloads(vec![id], vec![]).await.unwrap(), [id]);
+        assert_eq!(app.downloads().await.unwrap(), Vec::<DownloadItem>::new());
         let err = app.download_now(999).await.unwrap_err();
         assert!(matches!(err, AppError::Internal(_)), "{err:?}");
         let err = AppError::from(LibraryError::Download(
