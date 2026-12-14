@@ -33,6 +33,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -119,14 +120,20 @@ private fun PivotHeader(
     val current = state.pivotPage(n)
     Layout(
         content = {
-            repeat(COPIES) {
+            repeat(COPIES) { copy ->
+                // Copy 1 holds the current page's label and those after it; the others are
+                // the loop's repeats, hidden from accessibility services.
+                val main = copy == 1
                 labels.forEachIndexed { i, label ->
                     BasicText(
                         label,
-                        style = Type.display.copy(color = if (i == current) Palette.primary else Palette.secondary),
+                        style = Type.display.copy(color = if (main && i == current) Palette.primary else Palette.secondary),
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.clickable { select(i) },
+                        modifier =
+                            Modifier
+                                .clickable { select(i) }
+                                .then(if (main) Modifier else Modifier.clearAndSetSemantics {}),
                     )
                 }
             }

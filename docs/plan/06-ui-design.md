@@ -17,7 +17,7 @@ Type (font: Selawik 1.01, OFL, vendored in `android/app/third_party/selawik`; D6
 |-------|------|--------|-----|
 | display | 56 sp | Light | Pivot header (lowercase, bleeds off right edge) |
 | title | 28 sp | Light | Screen titles, now-playing episode title |
-| action | 32 sp | Light | Actions: search, refresh, more, subscribe (rows ≥64 dp; D64) |
+| action | 32 sp | Light | Actions on the library and `more`: search, refresh, more, subscribe, debug player (rows ≥64 dp; D64; every action follows, 07) |
 | listTitle | 24 sp | Regular | Podcast names in lists (D64) |
 | item | 19 sp | Regular | Row titles |
 | body | 15 sp | Regular | Descriptions |
@@ -76,12 +76,12 @@ no rounded corners. Touch targets ≥48 dp.
 4. Search: one text field and the results list. The keyboard opens with the cursor in the
    field; results come as you type (once typing pauses 400 ms, from 2 characters; enter only
    puts the keyboard away; D64). "Add by feed URL" is on `more`.
-7. More (from the `podcasts` page's last action, D64): add a podcast by feed URL, the debug
+5. More (from the `podcasts` page's last action, D64): add a podcast by feed URL, the debug
    player; later settings and about.
-5. Settings: storage cap, mobile data, accent, equalizer, skip steps, smart skip
+6. Settings: storage cap, mobile data, accent, equalizer, skip steps, smart skip
    (smart single tap, max distances, minimum silence), last download report,
    OPML import/export, android auto (help), about.
-6. About: version, license (GPL-3.0), source code (github.com/podist/podist),
+7. About: version, license (GPL-3.0), source code (github.com/podist/podist),
    report an issue (github.com/podist/podist/issues), Podcast Index credit,
    third-party licenses.
 

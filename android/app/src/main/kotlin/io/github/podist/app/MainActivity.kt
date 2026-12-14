@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -205,6 +206,11 @@ private fun LibraryPivot(
             stringResource(R.string.library_downloads),
         )
     val state = rememberPivotState(labels.size, model.pivotPage)
+    // Each page's scroll position, out here: the pages loop, so one page is shown by many
+    // pager slots, which must all show it the same.
+    val podcastsScroll = rememberScrollState()
+    val newList = rememberLazyListState()
+    val downloadsList = rememberLazyListState()
     // Once per entry to the library, not per page shown.
     LaunchedEffect(Unit) { model.reload() }
     LaunchedEffect(state.currentPage) { model.pivotPage = state.pivotPage(labels.size) }
@@ -214,11 +220,11 @@ private fun LibraryPivot(
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(podcastsScroll)
                         .padding(start = Space.margin, top = 8.dp, bottom = 20.dp),
                 ) { LibraryScreen(model, style, core) }
-            1 -> NewPage(core, model, controller, playing)
-            else -> DownloadsScreen(core, model, controller, style)
+            1 -> NewPage(core, model, controller, playing, newList)
+            else -> DownloadsScreen(core, model, controller, style, downloadsList)
         }
     }
 }

@@ -74,8 +74,8 @@ import java.util.Locale
 private val LINK = Color(0xFF33B5E5)
 
 /**
- * M3 basic library: subscribe by URL, refresh, and the list of podcasts. The design pass
- * (06, M7) replaces the look; search comes in M4. State lives in [LibraryModel].
+ * The pivot's `podcasts` page: search, refresh, the podcasts, and `more` (D64). State lives
+ * in [LibraryModel].
  */
 @Composable
 fun LibraryScreen(
@@ -99,7 +99,7 @@ fun LibraryScreen(
                         Modifier
                             .fillMaxWidth()
                             .tiltPressable { model.screen = Screen.Podcast(p) }
-                            .padding(vertical = Space.rowGap / 2),
+                            .padding(end = Space.margin, top = Space.rowGap / 2, bottom = Space.rowGap / 2),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val px = with(LocalDensity.current) { Space.rowArt.roundToPx() }
@@ -150,6 +150,8 @@ fun MoreScreen(
     style: TextStyle,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
+    // Its own notices only: not what the library's last action left.
+    LaunchedEffect(Unit) { model.clearNotice() }
     Column {
         BasicText(stringResource(R.string.more_title), style = Type.title)
         Spacer(Modifier.height(Space.rowGap))
@@ -169,7 +171,13 @@ fun MoreScreen(
                     .padding(8.dp),
         )
         Action(stringResource(R.string.library_subscribe)) {
-            if (url.isNotBlank()) model.subscribe(url) { url = "" }
+            // Done: back to the library, where the new podcast shows.
+            if (url.isNotBlank()) {
+                model.subscribe(url) {
+                    url = ""
+                    model.screen = Screen.Library
+                }
+            }
         }
         Notice(model, style)
         Spacer(Modifier.height(Space.rowGap))
@@ -178,8 +186,8 @@ fun MoreScreen(
 }
 
 /**
- * Find podcasts by name (03, R7) and subscribe. Pasting a feed URL stays on the library
- * screen.
+ * Find podcasts by name (03, R7) and subscribe, searching as you type (D64). Adding by feed
+ * URL is on `more`.
  */
 @Composable
 fun SearchScreen(
@@ -190,18 +198,24 @@ fun SearchScreen(
     val dim = Type.body.copy(color = Palette.secondary)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    // Only on arriving at search: not again after a rotation or coming back to it.
+    var arrived by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         model.clearNotice()
         model.reload()
-        // Ready to type (D64): the cursor in the field, the keyboard up.
-        focus.requestFocus()
-        keyboard?.show()
+        if (!arrived) {
+            arrived = true
+            // Ready to type (D64): the cursor in the field, the keyboard up.
+            focus.requestFocus()
+            keyboard?.show()
+        }
     }
     // Search as you type (D64): once typing pauses, from two characters; a newer term
     // cancels the search before it.
     LaunchedEffect(term) {
         val t = term.trim()
-        if (t == model.searchTerm) return@LaunchedEffect
+        // Already searched, unless it failed: then typing it again retries.
+        if (t == model.searchTerm && model.searchFailure == null) return@LaunchedEffect
         if (t.length < MIN_SEARCH) {
             model.clearSearch()
             return@LaunchedEffect
@@ -218,9 +232,15 @@ fun SearchScreen(
             singleLine = true,
             textStyle = style,
             cursorBrush = SolidColor(style.color),
-            // Enter only puts the keyboard away: the search already runs.
+            // Enter puts the keyboard away (the search already runs), and retries a search
+            // that failed.
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+            keyboardActions =
+                KeyboardActions(onSearch = {
+                    keyboard?.hide()
+                    val t = term.trim()
+                    if (model.searchFailure != null && t.length >= MIN_SEARCH) model.search(t)
+                }),
             modifier =
                 Modifier
                     .focusRequester(focus)
