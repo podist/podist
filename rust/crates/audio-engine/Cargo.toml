@@ -11,6 +11,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+# The platform decoder for HE-AAC and Opus (02).
+ndk = { version = "0.9.0", default-features = false, features = ["api-level-28", "media"] }
+
 [dependencies]
 audioadapter-buffers = "5.2.0"
 rtrb = "0.4.1"

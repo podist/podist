@@ -134,8 +134,19 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   its source's latest read. Damaged packets and container pages are skipped; more than 100 in
   a row is `Damaged`. A seekable Ogg file with a damaged page fails at open (symphonia scans
   pages to find the end): `Unsupported`, so the MediaCodec fallback can try it.
-- HE-AAC, Opus, or any symphonia failure → NDK `AMediaCodec` (`ndk` `media` feature) behind
-  the same `Decoder` trait. Android only.
+- HE-AAC and Opus → NDK `AMediaCodec` (`ndk` `media` feature), Android only. symphonia
+  still demuxes (probing, seeking, read errors and trimming stay one code path); only the
+  packets go to the platform decoder (`audio-engine::mediacodec`, chosen in `platform`):
+  Opus (no symphonia decoder; `csd-0..2` from the `OpusHead`, no platform seek pre-roll,
+  the decoder trims by output time instead), and AAC whose AudioSpecificConfig signals SBR
+  or PS, or whose AAC-LC core is 24 kHz or less (implicit SBR; symphonia decodes only the
+  half-rate core). It answers a few packets late: each output carries its own start time
+  for seek trimming, and the end drains it. A device without a decoder falls back to
+  symphonia (Opus: unsupported; HE-AAC: the core only). Past its end of stream it's
+  rebuilt for a seek (the platform AAC decoder decodes nothing more after a flush there).
+- A seek after the reader reached its end reopens the reader on the same source from 0:
+  symphonia 0.6.1's MP4 reader can't seek once at its end ("no atom pending read"), which
+  made a seek back in a finished M4A episode play nothing.
 - Probe by content, not file extension or MIME type.
 
 ## Resampling and channels (`audio-engine::resample`)

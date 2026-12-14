@@ -3,20 +3,22 @@
 //!
 //! [`SymphoniaDecoder`] probes by content, never by file extension or MIME type (02), and
 //! trims encoder delay and padding where the container signals it (MP3 LAME/Xing, Ogg,
-//! FLAC, WAV). AAC in MP4 is not trimmed by symphonia (accepted, 02). Other decoders (the
-//! Android `MediaCodec` fallback) implement the same [`Decoder`] trait.
+//! FLAC, WAV). AAC in MP4 is not trimmed by symphonia (accepted, 02). symphonia demuxes
+//! every track; its packets are decoded by symphonia's own decoders, or on Android by the
+//! platform's (`MediaCodec`) for HE-AAC and Opus (02, `platform`).
 
 use std::io;
 use std::sync::{Arc, Mutex};
 
 use symphonia::core::audio::Channels;
 use symphonia::core::codecs::CodecParameters;
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
+use symphonia::core::packet::Packet;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
 /// Damaged packets in a row before giving up on the stream.
@@ -70,10 +72,107 @@ pub trait Decoder: Send {
     fn seek(&mut self, ms: u64) -> Result<u64, DecodeError>;
 }
 
+/// Audio decoded from packets: its format and when it starts, in seconds (if known).
+pub(crate) struct Decoded {
+    pub format: Format,
+    pub start: Option<f64>,
+}
+
+/// Why a packet couldn't be decoded.
+pub(crate) enum PacketError {
+    /// This packet is damaged: skip it, within reason.
+    Damaged(String),
+    /// The stream can't go on.
+    Fatal(DecodeError),
+}
+
+/// Turns a track's packets into samples (02): symphonia's decoder, or on Android the
+/// platform's, which may hand audio back a few packets late.
+pub(crate) trait Packets: Send {
+    /// The format announced before any audio is decoded.
+    fn format(&self) -> Format;
+
+    /// Feeds `packet`, spanning `(start, end)` seconds (if known), and replaces `out` with
+    /// the audio ready now, if any.
+    fn decode(
+        &mut self,
+        packet: &Packet,
+        span: Option<(f64, f64)>,
+        out: &mut Vec<f32>,
+    ) -> Result<Option<Decoded>, PacketError>;
+
+    /// At the end of the stream: replaces `out` with audio still held back, if any. Called
+    /// until it returns `None`.
+    fn finish(&mut self, out: &mut Vec<f32>) -> Result<Option<Decoded>, PacketError>;
+
+    /// After a seek: forgets what it holds.
+    fn reset(&mut self);
+}
+
+/// symphonia's own decoder.
+struct SymphoniaPackets(Box<dyn AudioDecoder>);
+
+impl Packets for SymphoniaPackets {
+    fn format(&self) -> Format {
+        let dp = self.0.codec_params();
+        format_of(dp.sample_rate, dp.channels.as_ref()).unwrap_or(Format {
+            sample_rate: 44_100,
+            channels: 2,
+        })
+    }
+
+    fn decode(
+        &mut self,
+        packet: &Packet,
+        span: Option<(f64, f64)>,
+        out: &mut Vec<f32>,
+    ) -> Result<Option<Decoded>, PacketError> {
+        let buf = match self.0.decode(packet) {
+            Ok(buf) => buf,
+            Err(SymError::DecodeError(m)) => return Err(PacketError::Damaged(m.to_string())),
+            Err(e) => return Err(PacketError::Fatal(DecodeError::Damaged(e.to_string()))),
+        };
+        let spec = buf.spec();
+        let format =
+            format_of(Some(spec.rate()), Some(spec.channels())).map_err(PacketError::Fatal)?;
+        buf.copy_to_vec_interleaved(out);
+        // The decoded frames are the last of the packet's span.
+        #[expect(clippy::cast_precision_loss, reason = "packet sizes are small")]
+        let frames = (out.len() / usize::from(format.channels)) as f64;
+        let start = span.map(|(_, e)| e - frames / f64::from(format.sample_rate));
+        Ok(Some(Decoded { format, start }))
+    }
+
+    fn finish(&mut self, _out: &mut Vec<f32>) -> Result<Option<Decoded>, PacketError> {
+        Ok(None)
+    }
+
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+}
+
+/// The platform decoder for a track `platform::platform_codec` hands it (Android only).
+#[cfg(target_os = "android")]
+fn platform_packets(params: &AudioCodecParameters) -> Option<Box<dyn Packets>> {
+    let setup = crate::platform::platform_codec(params)?;
+    crate::mediacodec::MediaCodecPackets::new(&setup)
+        .ok()
+        .map(|p| Box::new(p) as Box<dyn Packets>)
+}
+
+#[cfg(not(target_os = "android"))]
+fn platform_packets(params: &AudioCodecParameters) -> Option<Box<dyn Packets>> {
+    // Worked out on every host so it's tested; only Android has the decoder.
+    let _ = crate::platform::platform_codec(params)?;
+    None
+}
+
 /// symphonia-backed [`Decoder`].
 pub struct SymphoniaDecoder {
-    reader: Box<dyn FormatReader>,
-    decoder: Box<dyn AudioDecoder>,
+    /// Always there, except after a failed reopen (see `reopen`).
+    reader: Option<Box<dyn FormatReader>>,
+    packets: Box<dyn Packets>,
     track_id: u32,
     time_base: Option<TimeBase>,
     format: Format,
@@ -82,8 +181,13 @@ pub struct SymphoniaDecoder {
     /// packet from its own timestamps, because decoders differ in how much they emit right
     /// after a reset (Vorbis emits nothing for the first packet, for example).
     seek_target: Option<f64>,
-    /// Set by a seek past the end: the next chunk reports the end.
+    /// Set by a seek past the end, or once the end was reached and drained: the next chunk
+    /// reports the end.
     at_end: bool,
+    /// The packets ran out: what the decoder still holds comes out before the end.
+    draining: bool,
+    /// The reader reached the end of its stream: it's reopened before a seek (see `reopen`).
+    reader_ended: bool,
     /// The source's latest read/seek error (cleared by a later success); see [`Watched`].
     source_error: Arc<Mutex<Option<io::Error>>>,
 }
@@ -176,30 +280,24 @@ impl SymphoniaDecoder {
             error: Arc::clone(&source_error),
         };
         let mss = MediaSourceStream::new(Box::new(watched), MediaSourceStreamOptions::default());
-        let reader = symphonia::default::get_probe()
-            .probe(
-                &Hint::new(),
-                mss,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            )
-            .map_err(|e| match take_error(&source_error) {
-                Some(io) => DecodeError::Io(io),
-                None => unsupported(&e),
-            })?;
+        let reader = probe(mss, &source_error)?;
         let track = reader
             .default_track(TrackType::Audio)
             .ok_or_else(|| DecodeError::Unsupported("no audio track".into()))?;
         let Some(CodecParameters::Audio(params)) = &track.codec_params else {
             return Err(DecodeError::Unsupported("no audio codec parameters".into()));
         };
-        let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default())
-            .map_err(|e| unsupported(&e))?;
+        let packets = match platform_packets(params) {
+            Some(p) => p,
+            None => Box::new(SymphoniaPackets(
+                symphonia::default::get_codecs()
+                    .make_audio_decoder(params, &AudioDecoderOptions::default())
+                    .map_err(|e| unsupported(&e))?,
+            )),
+        };
         // The decoder's parameters, not the container's: they can differ (an AAC
         // AudioSpecificConfig whose rate disagrees with the MP4 sample entry, for example).
-        let dp = decoder.codec_params();
-        let format = format_of(dp.sample_rate, dp.channels.as_ref())?;
+        let format = packets.format();
         let time_base = track.time_base;
         // `duration` is in time-base units; `num_frames` only as a fallback (isomp4 leaves it
         // unset when the timescale isn't the sample rate).
@@ -216,14 +314,16 @@ impl SymphoniaDecoder {
         };
         let track_id = track.id;
         Ok(Self {
-            reader,
-            decoder,
+            reader: Some(reader),
+            packets,
             track_id,
             time_base,
             format,
             duration_ms,
             seek_target: None,
             at_end: false,
+            draining: false,
+            reader_ended: false,
             source_error,
         })
     }
@@ -236,17 +336,63 @@ impl SymphoniaDecoder {
             None => Ok(false),
         }
     }
+
+    /// A fresh reader on the same source, from its start: symphonia's MP4 reader can't seek
+    /// once it has reached its end ("no atom pending read", symphonia 0.6.1).
+    fn reopen(&mut self) -> Result<(), DecodeError> {
+        let old = self.reader.take().ok_or_else(reader_lost)?;
+        let mut mss = old.into_inner();
+        io::Seek::seek(&mut mss, io::SeekFrom::Start(0)).map_err(DecodeError::Io)?;
+        self.reader = Some(probe(mss, &self.source_error)?);
+        self.reader_ended = false;
+        Ok(())
+    }
+
+    /// Takes decoded audio in `out`: follows its format, and after a seek drops what comes
+    /// before the target. Whether any audio is left.
+    fn take(&mut self, d: &Decoded, out: &mut Vec<f32>) -> bool {
+        self.format = d.format;
+        let ch = usize::from(d.format.channels);
+        if let (Some(target), Some(start)) = (self.seek_target, d.start) {
+            let frames = out.len() / ch;
+            let drop = frames_before(target, start, frames, d.format.sample_rate);
+            out.drain(..drop * ch);
+            if drop < frames {
+                self.seek_target = None; // reached it
+            }
+        }
+        !out.is_empty()
+    }
+}
+
+/// Probes `mss` by content for a format reader.
+fn probe(
+    mss: MediaSourceStream<'static>,
+    source_error: &Arc<Mutex<Option<io::Error>>>,
+) -> Result<Box<dyn FormatReader>, DecodeError> {
+    symphonia::default::get_probe()
+        .probe(
+            &Hint::new(),
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|e| match take_error(source_error) {
+            Some(io) => DecodeError::Io(io),
+            None => unsupported(&e),
+        })
+}
+
+fn reader_lost() -> DecodeError {
+    DecodeError::Seek("the stream couldn't be reopened".into())
 }
 
 fn take_error(slot: &Arc<Mutex<Option<io::Error>>>) -> Option<io::Error> {
     slot.lock().ok().and_then(|mut s| s.take())
 }
 
-/// How many of a packet's `frames` decoded frames fall before `target` seconds. The decoded
-/// frames are the last `frames` of the packet's span, which ends at `end` seconds.
-fn frames_before(target: f64, end: f64, frames: usize, rate: u32) -> usize {
-    #[expect(clippy::cast_precision_loss, reason = "packet sizes are small")]
-    let start = end - frames as f64 / f64::from(rate);
+/// How many of `frames` decoded frames, starting at `start` seconds, fall before `target`.
+fn frames_before(target: f64, start: f64, frames: usize, rate: u32) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -286,58 +432,71 @@ impl Decoder for SymphoniaDecoder {
         }
         let mut bad = 0;
         loop {
-            let packet = match self.reader.next_packet() {
-                Ok(Some(p)) => p,
-                // Readers report the end as no packet or as an unexpected EOF, and some turn
-                // a failed source read into either. It's only an ending if the source's last
-                // read succeeded (02: a short read is not an ending).
-                Ok(None) => return self.end_or_source_error(),
-                Err(SymError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
-                    return self.end_or_source_error();
+            let decoded = if self.draining {
+                match self.packets.finish(out) {
+                    Ok(None) => {
+                        self.at_end = true;
+                        return Ok(false);
+                    }
+                    Ok(d) => d,
+                    Err(PacketError::Damaged(m)) => return Err(DecodeError::Damaged(m)),
+                    Err(PacketError::Fatal(e)) => return Err(e),
                 }
-                Err(SymError::IoError(e)) => return Err(DecodeError::Io(e)),
-                // Damaged container data (a bad Ogg page, lost MP4 sync): skip, within reason.
-                Err(SymError::DecodeError(_)) if bad < MAX_BAD_PACKETS => {
-                    bad += 1;
+            } else {
+                let reader = self.reader.as_mut().ok_or_else(reader_lost)?;
+                let packet = match reader.next_packet() {
+                    Ok(Some(p)) => p,
+                    // Readers report the end as no packet or as an unexpected EOF, and some
+                    // turn a failed source read into either. It's only an ending if the
+                    // source's last read succeeded (02: a short read is not an ending).
+                    Ok(None) => {
+                        self.end_or_source_error()?;
+                        self.draining = true;
+                        self.reader_ended = true;
+                        continue;
+                    }
+                    Err(SymError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                        self.end_or_source_error()?;
+                        self.draining = true;
+                        self.reader_ended = true;
+                        continue;
+                    }
+                    Err(SymError::IoError(e)) => return Err(DecodeError::Io(e)),
+                    // Damaged container data (a bad Ogg page, lost MP4 sync): skip, within
+                    // reason.
+                    Err(SymError::DecodeError(_)) if bad < MAX_BAD_PACKETS => {
+                        bad += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(DecodeError::Damaged(e.to_string())),
+                };
+                if packet.track_id != self.track_id {
                     continue;
                 }
-                Err(e) => return Err(DecodeError::Damaged(e.to_string())),
-            };
-            if packet.track_id != self.track_id {
-                continue;
-            }
-            let buf = match self.decoder.decode(&packet) {
-                Ok(buf) => buf,
-                // A damaged packet: skip it, keep playing.
-                Err(SymError::DecodeError(_)) if bad < MAX_BAD_PACKETS => {
-                    bad += 1;
-                    continue;
+                let span = self.time_base.and_then(|tb| {
+                    let pts = packet.pts.get();
+                    let end_ts =
+                        pts.saturating_add(i64::try_from(packet.dur.get()).unwrap_or(i64::MAX));
+                    let secs = |ts| tb.calc_time(Timestamp::new(ts)).map(|t| t.as_secs_f64());
+                    Some((secs(pts)?, secs(end_ts)?))
+                });
+                match self.packets.decode(&packet, span, out) {
+                    Ok(d) => {
+                        bad = 0;
+                        d
+                    }
+                    // A damaged packet: skip it, keep playing.
+                    Err(PacketError::Damaged(_)) if bad < MAX_BAD_PACKETS => {
+                        bad += 1;
+                        continue;
+                    }
+                    Err(PacketError::Damaged(m)) => return Err(DecodeError::Damaged(m)),
+                    Err(PacketError::Fatal(e)) => return Err(e),
                 }
-                Err(e) => return Err(DecodeError::Damaged(e.to_string())),
             };
-            bad = 0;
-            // Follow the decoded audio's own format if it differs from what we announced.
-            let spec = buf.spec();
-            let format = format_of(Some(spec.rate()), Some(spec.channels()))?;
-            self.format = format;
-            buf.copy_to_vec_interleaved(out);
-            let ch = usize::from(format.channels);
-            let frames = out.len() / ch;
-            if let (Some(target), Some(tb)) = (self.seek_target, self.time_base) {
-                let end_ts = packet
-                    .pts
-                    .get()
-                    .saturating_add(i64::try_from(packet.dur.get()).unwrap_or(i64::MAX));
-                let end = tb
-                    .calc_time(Timestamp::new(end_ts))
-                    .map_or(target, |t| t.as_secs_f64());
-                let drop = frames_before(target, end, frames, format.sample_rate);
-                out.drain(..drop * ch);
-                if drop < frames {
-                    self.seek_target = None; // reached it
-                }
-            }
-            if !out.is_empty() {
+            if let Some(d) = decoded
+                && self.take(&d, out)
+            {
                 return Ok(true);
             }
         }
@@ -346,10 +505,15 @@ impl Decoder for SymphoniaDecoder {
     fn seek(&mut self, ms: u64) -> Result<u64, DecodeError> {
         self.seek_target = None;
         self.at_end = false;
+        self.draining = false;
         #[expect(clippy::cast_precision_loss, reason = "ms values stay far below 2^52")]
         let time = Time::try_from_secs_f64(ms as f64 / 1000.0)
             .ok_or_else(|| DecodeError::Seek(format!("bad position {ms} ms")))?;
-        let seeked = match self.reader.seek(
+        if self.reader_ended {
+            self.reopen()?;
+        }
+        let reader = self.reader.as_mut().ok_or_else(reader_lost)?;
+        let seeked = match reader.seek(
             SeekMode::Accurate,
             SeekTo::Time {
                 time,
@@ -372,7 +536,7 @@ impl Decoder for SymphoniaDecoder {
                 });
             }
         };
-        self.decoder.reset();
+        self.packets.reset();
         // The reader may land before the target; next_chunk drops what comes before it.
         // Without a time base that trim isn't possible and the landing is approximate.
         let Some(tb) = self.time_base else {
@@ -380,5 +544,127 @@ impl Decoder for SymphoniaDecoder {
         };
         self.seek_target = tb.calc_time(seeked.required_ts).map(|t| t.as_secs_f64());
         Ok(to_ms(tb, seeked.required_ts).unwrap_or(ms))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::fs::File;
+
+    /// Wraps a decoder, holding its output back `lag` packets, like `MediaCodec`.
+    struct Late {
+        inner: Box<dyn Packets>,
+        held: VecDeque<(Vec<f32>, Decoded)>,
+        lag: usize,
+    }
+
+    impl Packets for Late {
+        fn format(&self) -> Format {
+            self.inner.format()
+        }
+
+        fn decode(
+            &mut self,
+            packet: &Packet,
+            span: Option<(f64, f64)>,
+            out: &mut Vec<f32>,
+        ) -> Result<Option<Decoded>, PacketError> {
+            let mut now = Vec::new();
+            if let Some(d) = self.inner.decode(packet, span, &mut now)? {
+                self.held.push_back((now, d));
+            }
+            if self.held.len() <= self.lag {
+                return Ok(None);
+            }
+            self.finish(out)
+        }
+
+        fn finish(&mut self, out: &mut Vec<f32>) -> Result<Option<Decoded>, PacketError> {
+            Ok(self.held.pop_front().map(|(samples, d)| {
+                *out = samples;
+                d
+            }))
+        }
+
+        fn reset(&mut self) {
+            self.inner.reset();
+            self.held.clear();
+        }
+    }
+
+    /// A placeholder while the real decoder is moved into [`Late`].
+    struct Nothing;
+
+    impl Packets for Nothing {
+        fn format(&self) -> Format {
+            Format {
+                sample_rate: 1,
+                channels: 1,
+            }
+        }
+
+        fn decode(
+            &mut self,
+            _: &Packet,
+            _: Option<(f64, f64)>,
+            _: &mut Vec<f32>,
+        ) -> Result<Option<Decoded>, PacketError> {
+            Ok(None)
+        }
+
+        fn finish(&mut self, _: &mut Vec<f32>) -> Result<Option<Decoded>, PacketError> {
+            Ok(None)
+        }
+
+        fn reset(&mut self) {}
+    }
+
+    fn open(name: &str, lag: Option<usize>) -> SymphoniaDecoder {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        let mut d = SymphoniaDecoder::open(Box::new(File::open(path).unwrap())).unwrap();
+        if let Some(lag) = lag {
+            let inner = std::mem::replace(&mut d.packets, Box::new(Nothing));
+            d.packets = Box::new(Late {
+                inner,
+                held: VecDeque::new(),
+                lag,
+            });
+        }
+        d
+    }
+
+    fn rest(d: &mut SymphoniaDecoder) -> Vec<f32> {
+        let mut all = Vec::new();
+        let mut chunk = Vec::new();
+        while d.next_chunk(&mut chunk).unwrap() {
+            all.extend_from_slice(&chunk);
+        }
+        assert!(!d.next_chunk(&mut chunk).unwrap(), "the end stays the end");
+        all
+    }
+
+    #[test]
+    fn a_decoder_that_answers_late_loses_nothing_and_seeks_exactly() {
+        for name in [
+            "tone_44k_stereo.flac",
+            "tone_44k_stereo.mp3",
+            "tone_44k_stereo.ogg",
+        ] {
+            let mut direct = open(name, None);
+            let mut late = open(name, Some(3));
+            // Everything, drained at the end.
+            assert_eq!(rest(&mut late), rest(&mut direct), "{name}");
+            // A seek: the audio before the target goes by the output's own start time.
+            assert_eq!(
+                late.seek(1234).unwrap(),
+                direct.seek(1234).unwrap(),
+                "{name}"
+            );
+            assert_eq!(rest(&mut late), rest(&mut direct), "{name} after a seek");
+        }
     }
 }

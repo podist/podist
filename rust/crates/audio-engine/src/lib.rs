@@ -6,8 +6,11 @@
 pub mod clock;
 pub mod decode;
 pub mod engine;
+#[cfg(target_os = "android")]
+mod mediacodec;
 pub mod null;
 pub mod pipeline;
+mod platform;
 pub mod render;
 pub mod resample;
 pub mod sink;
