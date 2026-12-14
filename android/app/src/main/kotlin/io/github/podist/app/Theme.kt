@@ -53,6 +53,12 @@ object Type {
     /** Pivot header: lowercase, bleeds off the right edge. */
     val display = base.copy(fontSize = 56.sp, fontWeight = FontWeight.Light)
 
+    /** Actions: search, refresh, more (D64, Windows Phone's "extra large"). */
+    val action = base.copy(fontSize = 32.sp, fontWeight = FontWeight.Light)
+
+    /** Podcast names in lists (D64). */
+    val listTitle = base.copy(fontSize = 24.sp, fontWeight = FontWeight.Normal)
+
     /** Screen titles, the now-playing episode title. */
     val title = base.copy(fontSize = 28.sp, fontWeight = FontWeight.Light)
 
@@ -79,6 +85,9 @@ object Space {
 
     /** The smallest touch target. */
     val touch = 48.dp
+
+    /** An action's row (D64). */
+    val actionRow = 64.dp
 }
 
 private val LocalAccent = staticCompositionLocalOf { Accent.MAGENTA }

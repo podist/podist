@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,6 +45,7 @@ fun DownloadsScreen(
     model: LibraryModel,
     controller: MediaController?,
     style: TextStyle,
+    list: LazyListState = rememberLazyListState(),
 ) {
     var failure by remember { mutableStateOf<Notice.Failed?>(null) }
     val downloads =
@@ -62,6 +65,7 @@ fun DownloadsScreen(
     val dim = Type.body.copy(color = Palette.secondary)
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = list,
         contentPadding = PaddingValues(start = Space.margin, top = 8.dp, bottom = 20.dp),
     ) {
         item(key = "header") {

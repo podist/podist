@@ -165,7 +165,12 @@ Accept: zero underruns logged in the long-run test on both devices.
       Selawik done, D62: `Theme.kt`; screens use its type, colors and spacing, except the
       interim link blue, which goes with the restyle. `PivotScreen` and `tiltPressable`
       done: the library is the `podcasts · new · downloads` pivot; emulator: swipes, header
-      follows. MiniPlayer and now playing to do)
+      follows; D64 after the user's review: the pivot loops, actions 32 sp, `more`, search as
+      you type. MiniPlayer and now playing to do)
+- [ ] Search results with artwork, a podcast details view (recent episodes, subscribe),
+      subscribe on the result's row, one action size everywhere (user, 2026-12-14)
+- [ ] Bug to reproduce (emulator, 2026-12-14): an unsubscribe did nothing (no error) while
+      automatic downloads ran for that podcast; after restarting the app it worked at once
 - [x] `new` view from the library (06 pivot): new episodes across subscriptions, newest
       first, each with its artwork (user, 2026-12-10); same list as Android Auto's "New"
       (D52 browse tree), which gets artwork in M10 (`App.new_episodes`; emulator: lists the

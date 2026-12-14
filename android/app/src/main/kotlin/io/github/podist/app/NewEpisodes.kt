@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,6 +49,7 @@ fun NewPage(
     model: LibraryModel,
     controller: MediaController?,
     playing: String?,
+    list: LazyListState = rememberLazyListState(),
 ) {
     var failure by remember { mutableStateOf<Notice.Failed?>(null) }
     // Again after every load (a refresh) and when what plays changes (it's no longer new).
@@ -64,6 +67,7 @@ fun NewPage(
     val shown = episodes?.filter { EPISODE_PREFIX + it.id != playing }
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = list,
         contentPadding = PaddingValues(start = Space.margin, end = Space.margin, top = 8.dp, bottom = 20.dp),
     ) {
         failure?.let { f -> item(key = "failure") { BasicText(failureText(f.failure, f.detail), style = Type.item) } }
