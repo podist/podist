@@ -233,13 +233,13 @@ impl Packets for MediaCodecPackets {
         // Past its end of stream a flush isn't enough for every decoder (the platform's AAC
         // decodes nothing more, emulator API 37): start a new one, which keeps the format
         // found so far until the new one reports its own.
-        if self.eos_sent {
-            if let Ok(fresh) = Self::new(&self.setup) {
-                let format = self.format;
-                *self = fresh;
-                self.format = format;
-                return;
-            }
+        if self.eos_sent
+            && let Ok(fresh) = Self::new(&self.setup)
+        {
+            let format = self.format;
+            *self = fresh;
+            self.format = format;
+            return;
         }
         let _ = self.codec.flush();
         self.eos_sent = false;
