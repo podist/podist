@@ -98,6 +98,7 @@ CREATE TABLE episode (
   file_bytes       INTEGER,
   file_etag        TEXT,
   downloaded_at    INTEGER,
+  first_seen_at    INTEGER,   -- v2 (D67): the first refresh that saw it; `new` uses it when undated
   UNIQUE (subscription_id, guid)
 );
 

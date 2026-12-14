@@ -1427,13 +1427,13 @@ impl Library {
                 "s.last_listened_at DESC",
             ),
             Listing::New => (
-                // An integer of our own: no injection.
+                // An integer of our own: no injection. Undated: when first seen (D67).
                 format!(
                     "coalesce(s.played, 0) = 0 AND s.last_listened_at IS NULL
-                     AND e.published_at >= {}",
+                     AND coalesce(e.published_at, e.first_seen_at) >= {}",
                     now() - NEW_DAYS * 86_400
                 ),
-                "e.published_at DESC",
+                "coalesce(e.published_at, e.first_seen_at) DESC",
             ),
         };
         self.with_db(|db| {
@@ -2004,8 +2004,8 @@ fn write_cache(
         let mut insert = tx.prepare(
             "INSERT INTO cache.episode (subscription_id, guid, title, description, published_at,
                  season, number, duration_ms, enclosure_url, enclosure_type, enclosure_length,
-                 artwork_url)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 artwork_url, first_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT (subscription_id, guid) DO UPDATE SET
                title = excluded.title, description = excluded.description,
                published_at = excluded.published_at, season = excluded.season,
@@ -2026,7 +2026,9 @@ fn write_cache(
                 e.enclosure_url,
                 e.enclosure_type,
                 e.enclosure_length,
-                e.artwork_url
+                e.artwork_url,
+                // Kept on conflict: when it first appeared (D67).
+                now()
             ])?;
         }
     }
@@ -3229,6 +3231,17 @@ mod tests {
             .unwrap();
         };
         date_c(NEW_DAYS + 1);
+        assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
+        // Undated: new while first seen within the window (refresh set it to now, D67).
+        let sql = |q: String| lib.with_db(|db| db.conn().execute_batch(&q)).unwrap();
+        sql(format!(
+            "UPDATE cache.episode SET published_at = NULL WHERE id = {c}"
+        ));
+        assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
+        sql(format!(
+            "UPDATE cache.episode SET first_seen_at = {} WHERE id = {c}",
+            now() - (NEW_DAYS + 1) * 86_400
+        ));
         assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
         date_c(3);
         // Downloads: under way first, then finished; episodes without one aren't listed.

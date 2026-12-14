@@ -26,7 +26,10 @@ pub enum DbError {
 const USERDATA: &[&str] = &[include_str!("db/userdata_v1.sql")];
 
 /// `cache.db` migrations (table names qualified with `cache.`).
-const CACHE: &[&str] = &[include_str!("db/cache_v1.sql")];
+const CACHE: &[&str] = &[
+    include_str!("db/cache_v1.sql"),
+    include_str!("db/cache_v2.sql"),
+];
 
 /// The library's databases on one connection.
 #[derive(Debug)]
