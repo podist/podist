@@ -1283,10 +1283,28 @@ impl App {
     pub async fn download_now(&self, episode: i64) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.run(async move {
+            // Asked for: automatic downloads may want it again (D71).
+            library.set_declined(episode, false)?;
             library.download(episode).await?;
             Ok(())
         })
         .await
+    }
+
+    /// Deletes the downloads the user picked (D71), except `holding` (the player's): they're
+    /// marked declined, so automatic downloads leave them alone until the user downloads one
+    /// again. Returns the ones deleted.
+    ///
+    /// # Errors
+    /// [`AppError::Internal`] if the library fails.
+    pub async fn delete_downloads(
+        &self,
+        episodes: Vec<i64>,
+        holding: Vec<i64>,
+    ) -> Result<Vec<i64>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.delete_by_user(&episodes, &holding)?))
+            .await
     }
 
     /// M0 check that TLS works on the device: GET `url` and return the HTTP status code.

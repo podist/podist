@@ -2477,6 +2477,54 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_download_the_user_deletes_isnt_downloaded_again() {
+        let (url, _s) = serve_with(|base| {
+            // Serial: its next unplayed episode is wanted, dated or not.
+            let feed = format!(
+                "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
+                 <channel><title>Show</title><itunes:type>serial</itunes:type>\
+                 <item><guid>a</guid><title>A</title>\
+                 <enclosure url=\"{base}/a.mp3\" type=\"audio/mpeg\" length=\"11\"/></item>\
+                 </channel></rss>"
+            );
+            vec![
+                ok(&feed),
+                response("200 OK", "ETag: \"a1\"\r\n", "AUDIO BYTES"),
+                response("200 OK", "ETag: \"a1\"\r\n", "AUDIO BYTES"),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let a = lib.episodes(id).unwrap()[0].id;
+        lib.run_download_plan(10 << 30, false, &[], usize::MAX)
+            .await
+            .unwrap();
+        let path = std::path::PathBuf::from(lib.download_row(a).unwrap().path.unwrap());
+        assert!(path.exists());
+        // Held (playing): left alone.
+        assert_eq!(lib.delete_by_user(&[a], &[a]).unwrap(), Vec::<i64>::new());
+        assert!(path.exists());
+        assert_eq!(lib.delete_by_user(&[a], &[]).unwrap(), [a]);
+        assert!(!path.exists());
+        assert_eq!(lib.episodes(id).unwrap()[0].download, DownloadState::None);
+        // Declined: the plan wants it no more (D71)...
+        assert_eq!(
+            lib.run_download_plan(10 << 30, false, &[], usize::MAX)
+                .await
+                .unwrap(),
+            PlanReport::default()
+        );
+        // ...until the user asks for it.
+        lib.set_declined(a, false).unwrap();
+        let report = lib
+            .run_download_plan(10 << 30, false, &[], usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(report.downloaded, [(a, crate::plan::Want::Upcoming)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn playing_skips_a_download_queued_for_a_slot() {
         let (url, _s) = serve_with(|base| {
             vec![

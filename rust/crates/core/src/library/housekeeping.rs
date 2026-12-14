@@ -142,7 +142,8 @@ impl Library {
                         s.played_at, coalesce(s.position_ms, 0), s.last_listened_at,
                         coalesce(s.kept, 0), e.download_state, e.downloaded_at,
                         CASE WHEN e.download_state = 'complete' THEN e.file_bytes
-                             ELSE e.enclosure_length END
+                             ELSE e.enclosure_length END,
+                        coalesce(s.declined, 0)
                  FROM cache.episode e
                  LEFT JOIN episode_state s
                    ON s.subscription_id = e.subscription_id AND s.guid = e.guid
@@ -168,6 +169,7 @@ impl Library {
                     bytes: r
                         .get::<_, Option<i64>>(11)?
                         .and_then(|n| u64::try_from(n).ok()),
+                    declined: r.get(12)?,
                 };
                 let info = EpisodeInfo {
                     id: episode.id,
@@ -199,6 +201,51 @@ impl Library {
         // The cleanup looks at the cap, not at free space.
         let inputs = self.plan_inputs(u64::MAX, false)?;
         self.delete_downloads(plan::cleanup(&inputs, 0, holding))
+    }
+
+    /// Deletes downloads the user picked (D71), except any the caller holds (the player's):
+    /// each is marked declined first, so automatic downloads leave it alone, then its file
+    /// goes. Returns the ones deleted (one being written stays, and isn't).
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn delete_by_user(
+        &self,
+        episodes: &[i64],
+        holding: &[i64],
+    ) -> Result<Vec<i64>, LibraryError> {
+        let picked: Vec<i64> = episodes
+            .iter()
+            .copied()
+            .filter(|e| !holding.contains(e))
+            .collect();
+        for &episode in &picked {
+            self.set_declined(episode, true)?;
+        }
+        Ok(self
+            .delete_downloads(picked.into_iter().map(|e| (e, Delete::Asked)).collect())?
+            .into_iter()
+            .map(|(e, _)| e)
+            .collect())
+    }
+
+    /// Marks an episode declined or not (D71): a download the user asks for clears it.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn set_declined(&self, episode: i64, declined: bool) -> Result<(), LibraryError> {
+        let at = now();
+        self.with_db(|db| {
+            db.conn().execute(
+                "INSERT INTO episode_state (subscription_id, guid, declined, state_updated_at)
+                 SELECT subscription_id, guid, ?2, ?3 FROM cache.episode WHERE id = ?1
+                 ON CONFLICT (subscription_id, guid) DO UPDATE SET
+                   declined = excluded.declined,
+                   state_updated_at = excluded.state_updated_at",
+                params![episode, declined, at],
+            )
+        })?;
+        Ok(())
     }
 
     /// Deletes each download, file first: the row is cleared only once the file is gone,

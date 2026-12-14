@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.os.SystemClock
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -333,6 +334,9 @@ class LibraryModel(
 
     private var restoreChecked = false
 
+    /** When the last quiet refresh started ([SystemClock.elapsedRealtime]). */
+    private var lastQuietRefresh = Long.MIN_VALUE / 2
+
     /** The quiet refresh on open, while it runs: shown with the dots, but blocks nothing. */
     private var quietRefresh by mutableStateOf<Job?>(null)
 
@@ -352,6 +356,11 @@ class LibraryModel(
             return
         }
         if (quietRefresh != null || notice == Notice.Busy) return
+        // At most every 5 minutes (D71): coming back from another app or waking the screen
+        // counts as an open. A refresh the user asks for always runs.
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastQuietRefresh < QUIET_REFRESH_EVERY_MS && restoreChecked) return
+        lastQuietRefresh = now
         quietRefresh =
             scope.launch {
                 val restored =
@@ -394,3 +403,5 @@ class LibraryModel(
         }
     }
 }
+
+private const val QUIET_REFRESH_EVERY_MS = 5 * 60 * 1000L

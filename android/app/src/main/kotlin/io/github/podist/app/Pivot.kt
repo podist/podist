@@ -5,13 +5,17 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
@@ -27,7 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -99,6 +108,7 @@ fun PivotScreen(
             val target = state.currentPage + (label - state.currentPage.mod(n)).mod(n)
             scope.launch { if (still) state.scrollToPage(target) else state.animateScrollToPage(target) }
         }
+        HeaderReflection(labels[state.pivotPage(n)])
         HorizontalPager(state, Modifier.fillMaxWidth().weight(1f), key = { it }) { page(it.mod(n)) }
     }
 }
@@ -162,6 +172,44 @@ private fun PivotHeader(
 }
 
 private const val COPIES = 3
+
+/**
+ * Space under the header (D71, the user: tall phones put the first rows out of reach), filled
+ * with the current page's label standing on its floor: mirrored, faint and fading out, like
+ * the artwork's reflection. Decoration only.
+ */
+@Composable
+private fun HeaderReflection(label: String) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(HEADER_SPACE)
+            .clipToBounds()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    Brush.verticalGradient(listOf(Color.Black.copy(alpha = HEADER_REFLECTION), Color.Transparent)),
+                    blendMode = BlendMode.DstIn,
+                )
+            }.clearAndSetSemantics {},
+    ) {
+        Crossfade(label, label = "reflection") { text ->
+            BasicText(
+                text,
+                style = Type.display,
+                maxLines = 1,
+                softWrap = false,
+                // Mirrored in its own box: the bottom of the letters comes first.
+                modifier = Modifier.padding(start = Space.margin).graphicsLayer { scaleY = -1f },
+            )
+        }
+    }
+}
+
+/** The space under the header, and how strong its reflection starts. */
+private val HEADER_SPACE = 96.dp
+private const val HEADER_REFLECTION = 0.22f
 
 /**
  * 06 tilt on press: the item shrinks to 0.97 and tilts toward the touch point (at most 6°)

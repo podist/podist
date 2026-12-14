@@ -2,10 +2,13 @@
 package io.github.podist.app
 
 import android.text.format.Formatter
-import androidx.compose.foundation.clickable
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -13,14 +16,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -31,13 +37,16 @@ import io.github.podist.app.core.DownloadItem
 import io.github.podist.app.core.DownloadProgress
 import io.github.podist.app.core.DownloadState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** How often the downloads view reads the list (progress moves). */
 private const val REFRESH_MS = 1000L
 
 /**
- * Downloads (06's library pivot `downloads`; interim until M7): what's downloading, with
- * progress, then what's downloaded, newest first. Tapping one plays it.
+ * Downloads (06's library pivot `downloads`): what's downloading, with progress, then what's
+ * downloaded, newest first. Tapping one plays it. Deleting (D71, the user's design): a long
+ * press selects a download, taps then add or remove others, and one delete at the bottom
+ * deletes them all; back or cancel leaves selecting. The playing one ([playing]) is kept.
  */
 @Composable
 fun DownloadsScreen(
@@ -45,8 +54,13 @@ fun DownloadsScreen(
     model: LibraryModel,
     controller: MediaController?,
     style: TextStyle,
+    playing: Long?,
     list: LazyListState = rememberLazyListState(),
 ) {
+    var selected by remember { mutableStateOf(emptySet<Long>()) }
+    var keptPlaying by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
     var failure by remember { mutableStateOf<Notice.Failed?>(null) }
     val downloads =
         produceState<List<DownloadItem>?>(null, core) {
@@ -62,35 +76,76 @@ fun DownloadsScreen(
                 delay(REFRESH_MS)
             }
         }.value
+    // Gone from the list (deleted, or by cleanup): not selected any more.
+    LaunchedEffect(downloads) {
+        downloads?.let { list -> selected = selected.filter { id -> list.any { it.id == id } }.toSet() }
+    }
     val dim = Type.body.copy(color = Palette.secondary)
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        state = list,
-        contentPadding = PaddingValues(start = Space.margin, top = 8.dp, bottom = 20.dp),
-    ) {
-        item(key = "header") {
-            Column {
-                failure?.let { BasicText(failureText(it.failure, it.detail), style = style, modifier = Modifier.padding(top = 16.dp)) }
-                if (downloads?.isEmpty() == true) {
-                    BasicText(stringResource(R.string.downloads_empty), style = style, modifier = Modifier.padding(top = 16.dp))
+    val color = accent
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.weight(1f),
+            state = list,
+            contentPadding = PaddingValues(start = Space.margin, top = 8.dp, bottom = 20.dp),
+        ) {
+            item(key = "header") {
+                Column {
+                    failure?.let { BasicText(failureText(it.failure, it.detail), style = style, modifier = Modifier.padding(top = 16.dp)) }
+                    if (keptPlaying) {
+                        BasicText(stringResource(R.string.downloads_kept_playing), style = dim, modifier = Modifier.padding(top = 16.dp))
+                    }
+                    if (downloads?.isEmpty() == true) {
+                        BasicText(stringResource(R.string.downloads_empty), style = style, modifier = Modifier.padding(top = 16.dp))
+                    }
+                }
+            }
+            items(downloads.orEmpty(), key = { it.id }) { d ->
+                // Only a finished download can be deleted here; one under way can't be picked.
+                val pickable = d.download == DownloadState.COMPLETE
+                val picked = d.id in selected
+                val toggle = { selected = if (picked) selected - d.id else selected + d.id }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(
+                            onLongClick = { if (pickable) toggle() },
+                            onClick = {
+                                when {
+                                    selected.isNotEmpty() -> if (pickable) toggle()
+                                    else ->
+                                        controller?.let { c ->
+                                            playEpisode(c, d.id, d.title, d.podcastTitle, d.positionMs.toLong())
+                                            model.openNowPlaying()
+                                        }
+                                }
+                            },
+                        ).padding(top = 6.dp, bottom = 6.dp, end = Space.margin),
+                ) {
+                    // Selected: in the accent (06: selection).
+                    BasicText(
+                        d.title.ifBlank { stringResource(R.string.podcast_untitled) },
+                        style = if (picked) style.copy(color = color) else style,
+                    )
+                    BasicText(d.podcastTitle, style = dim)
+                    BasicText(downloadStatus(d), style = dim)
                 }
             }
         }
-        items(downloads.orEmpty(), key = { it.id }) { d ->
-            Column(Modifier.padding(top = 12.dp, end = Space.margin)) {
-                BasicText(
-                    d.title.ifBlank { stringResource(R.string.podcast_untitled) },
-                    style = style,
-                    modifier =
-                        Modifier.clickable {
-                            controller?.let { c ->
-                                playEpisode(c, d.id, d.title, d.podcastTitle, d.positionMs.toLong())
-                                model.openNowPlaying()
-                            }
-                        },
-                )
-                BasicText(d.podcastTitle, style = dim)
-                BasicText(downloadStatus(d), style = dim)
+        if (selected.isNotEmpty()) {
+            Row(Modifier.padding(start = Space.margin, end = Space.margin)) {
+                Action(pluralStringResource(R.plurals.downloads_delete, selected.size, selected.size), Modifier.weight(1f)) {
+                    val picked = selected.toList()
+                    selected = emptySet()
+                    scope.launch {
+                        try {
+                            val deleted = core.deleteDownloads(picked, listOfNotNull(playing))
+                            keptPlaying = deleted.size < picked.size && playing in picked
+                        } catch (e: AppException) {
+                            failure = Notice.Failed(e.failure(), e.message.orEmpty())
+                        }
+                    }
+                }
+                Action(stringResource(R.string.downloads_cancel), fill = false) { selected = emptySet() }
             }
         }
     }

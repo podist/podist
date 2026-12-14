@@ -23,7 +23,10 @@ pub enum DbError {
 }
 
 /// `userdata.db` migrations: entry `n` takes the file from version `n` to `n + 1`.
-const USERDATA: &[&str] = &[include_str!("db/userdata_v1.sql")];
+const USERDATA: &[&str] = &[
+    include_str!("db/userdata_v1.sql"),
+    include_str!("db/userdata_v2.sql"),
+];
 
 /// `cache.db` migrations (table names qualified with `cache.`).
 const CACHE: &[&str] = &[

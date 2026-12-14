@@ -85,6 +85,10 @@ Delete a downloaded file when any of:
 - Unplayed, not in the wanted set, and untouched for 30 days.
 - Over budget: evict lowest priority not in the wanted set first, oldest first.
 
+The user deletes downloads from the downloads page (D71): each is marked `declined` and
+never downloaded automatically again (not as the next episode either; the podcast's next
+one takes its place); a download the user asks for clears it. The playing one is kept.
+
 Never delete: the current episode, the next episode, `kept` episodes, in-progress episodes
 listened to in the last 7 days. Deleting a file sets `download_state = 'none'`; listening
 state and silence data for other files are untouched.
