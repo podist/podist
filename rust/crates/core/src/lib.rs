@@ -13,6 +13,7 @@ pub mod search;
 pub mod stream;
 #[cfg(test)]
 mod test_http;
+pub mod text;
 
 /// The podist version, from the workspace manifest.
 #[must_use]

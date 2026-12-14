@@ -46,6 +46,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -59,6 +60,7 @@ import io.github.podist.app.core.EpisodeSummary
 import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PodcastSettings
 import io.github.podist.app.core.PodcastSummary
+import io.github.podist.app.core.SearchResult
 import io.github.podist.app.playback.EPISODE_PREFIX
 import io.github.podist.app.playback.EXTRA_POSITION
 import io.github.podist.app.playback.PlayerEvents
@@ -84,7 +86,7 @@ fun LibraryScreen(
     core: App,
 ) {
     Column {
-        Action(stringResource(R.string.library_search)) { model.screen = Screen.Search }
+        Action(stringResource(R.string.library_search)) { model.openSearch() }
         Action(stringResource(R.string.library_refresh)) { model.refresh() }
         Notice(model, style)
         Spacer(Modifier.height(Space.rowGap))
@@ -191,6 +193,7 @@ fun MoreScreen(
  */
 @Composable
 fun SearchScreen(
+    core: App,
     model: LibraryModel,
     style: TextStyle,
 ) {
@@ -198,14 +201,13 @@ fun SearchScreen(
     val dim = Type.body.copy(color = Palette.secondary)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    // Only on arriving at search: not again after a rotation or coming back to it.
-    var arrived by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         model.clearNotice()
         model.reload()
-        if (!arrived) {
-            arrived = true
-            // Ready to type (D64): the cursor in the field, the keyboard up.
+        // Ready to type (D64): the cursor in the field, the keyboard up, each time search is
+        // opened; not when coming back to the results from a result's details.
+        if (model.focusSearch) {
+            model.focusSearch = false
             focus.requestFocus()
             keyboard?.show()
         }
@@ -223,86 +225,63 @@ fun SearchScreen(
         delay(SEARCH_PAUSE_MS)
         model.search(t)
     }
-    Column {
-        BasicText(stringResource(R.string.search_title), style = Type.title)
-        Spacer(Modifier.height(16.dp))
-        BasicTextField(
-            value = term,
-            onValueChange = { term = it },
-            singleLine = true,
-            textStyle = style,
-            cursorBrush = SolidColor(style.color),
-            // Enter puts the keyboard away (the search already runs), and retries a search
-            // that failed.
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions =
-                KeyboardActions(onSearch = {
-                    keyboard?.hide()
-                    val t = term.trim()
-                    if (model.searchFailure != null && t.length >= MIN_SEARCH) model.search(t)
-                }),
-            modifier =
-                Modifier
-                    .focusRequester(focus)
-                    .fillMaxWidth()
-                    .padding(end = Space.margin)
-                    .border(1.dp, Palette.secondary)
-                    .padding(8.dp),
-        )
-        model.searchFailure?.let {
-            val text =
-                if (it.failure == Failure.NETWORK) {
-                    stringResource(R.string.error_search_network)
-                } else {
-                    failureText(it.failure, it.detail)
-                }
-            BasicText(text, style = style)
-        }
-        Spacer(Modifier.height(16.dp))
-        val results = model.searchResults
-        val podcasts = model.podcasts.orEmpty()
-        val byUrl = podcasts.associateBy { it.feedUrl }
-        val byId = podcasts.associateBy { it.id }
-        when {
-            results == null -> BasicText(stringResource(R.string.search_searching), style = dim)
-            results.isEmpty() && model.searchTerm.isNotBlank() && model.searchFailure == null ->
-                BasicText(stringResource(R.string.search_nothing), style = style)
-            else ->
-                results.forEach { r ->
-                    Column(Modifier.padding(bottom = 12.dp, end = Space.margin)) {
-                        BasicText(r.title, style = Type.listTitle)
-                        val details =
-                            listOfNotNull(
-                                r.author,
-                                r.episodeCount?.let { pluralStringResource(R.plurals.search_episodes, it.toInt(), it.toInt()) },
-                            )
-                        if (details.isNotEmpty()) BasicText(details.joinToString(stringResource(R.string.list_separator)), style = dim)
-                        val mine = byUrl[r.feedUrl] ?: model.subscribedFrom[r.feedUrl]?.let { byId[it] }
-                        if (r.feedUrl in model.subscribing) {
-                            BasicText(stringResource(R.string.search_subscribing), style = dim)
-                        } else if (mine != null) {
-                            BasicText(
-                                stringResource(R.string.search_open),
-                                style = Type.item,
-                                modifier =
-                                    Modifier
-                                        .heightIn(min = Space.touch)
-                                        .wrapContentHeight()
-                                        .tiltPressable { model.screen = Screen.Podcast(mine) },
-                            )
+    val results = model.searchResults
+    val podcasts = model.podcasts.orEmpty()
+    val byUrl = podcasts.associateBy { it.feedUrl }
+    val byId = podcasts.associateBy { it.id }
+    // Lazy (D65): only the rows on screen fetch their artwork.
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        state = model.searchList,
+        contentPadding = PaddingValues(start = Space.margin, top = 20.dp, bottom = 20.dp),
+    ) {
+        item(key = "field") {
+            Column {
+                BasicText(stringResource(R.string.search_title), style = Type.title)
+                Spacer(Modifier.height(16.dp))
+                BasicTextField(
+                    value = term,
+                    onValueChange = { term = it },
+                    singleLine = true,
+                    textStyle = style,
+                    cursorBrush = SolidColor(style.color),
+                    // Enter puts the keyboard away (the search already runs), and retries a
+                    // search that failed.
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions =
+                        KeyboardActions(onSearch = {
+                            keyboard?.hide()
+                            val t = term.trim()
+                            if (model.searchFailure != null && t.length >= MIN_SEARCH) model.search(t)
+                        }),
+                    modifier =
+                        Modifier
+                            .focusRequester(focus)
+                            .fillMaxWidth()
+                            .padding(end = Space.margin)
+                            .border(1.dp, Palette.secondary)
+                            .padding(8.dp),
+                )
+                model.searchFailure?.let {
+                    val text =
+                        if (it.failure == Failure.NETWORK) {
+                            stringResource(R.string.error_search_network)
                         } else {
-                            BasicText(
-                                stringResource(R.string.library_subscribe),
-                                style = Type.item,
-                                modifier =
-                                    Modifier
-                                        .heightIn(min = Space.touch)
-                                        .wrapContentHeight()
-                                        .tiltPressable { model.subscribeResult(r.feedUrl) },
-                            )
+                            failureText(it.failure, it.detail)
                         }
-                    }
+                    BasicText(text, style = style)
                 }
+                model.subscribeFailure?.let { (_, f) -> BasicText(failureText(f.failure, f.detail), style = style) }
+                Spacer(Modifier.height(16.dp))
+                when {
+                    results == null -> BasicText(stringResource(R.string.search_searching), style = dim)
+                    results.isEmpty() && model.searchTerm.isNotBlank() && model.searchFailure == null ->
+                        BasicText(stringResource(R.string.search_nothing), style = style)
+                }
+            }
+        }
+        items(results.orEmpty(), key = { it.feedUrl }) { r ->
+            SearchRow(core, model, r, byUrl[r.feedUrl] ?: model.subscribedFrom[r.feedUrl]?.let { byId[it] })
         }
     }
 }
@@ -607,20 +586,87 @@ fun PodcastScreen(
     }
 }
 
-/** An action (D64): 32 sp light, white, on a 64 dp row, tilting when pressed. */
+/**
+ * A search result (D65): artwork, the name and who makes it, and the action beside them;
+ * a tap on the rest opens its details. [mine]: the podcast it already is in the library.
+ */
 @Composable
-private fun Action(
-    label: String,
-    onClick: () -> Unit,
+private fun SearchRow(
+    core: App,
+    model: LibraryModel,
+    r: SearchResult,
+    mine: PodcastSummary?,
 ) {
-    Box(
+    Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = Space.actionRow)
-            .tiltPressable(onClick = onClick),
-        contentAlignment = Alignment.CenterStart,
-    ) { BasicText(label, style = Type.action) }
+            .tiltPressable { model.screen = Screen.SearchDetails(r) }
+            .padding(end = Space.margin, top = Space.rowGap / 2, bottom = Space.rowGap / 2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SearchArtwork(core, r.artworkUrl, Space.rowArt)
+        Spacer(Modifier.width(Space.rowGap))
+        Column(Modifier.weight(1f)) {
+            BasicText(r.title, style = Type.listTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val details =
+                listOfNotNull(
+                    r.author,
+                    r.episodeCount?.let { pluralStringResource(R.plurals.search_episodes, it.toInt(), it.toInt()) },
+                )
+            if (details.isNotEmpty()) {
+                BasicText(details.joinToString(stringResource(R.string.list_separator)), style = Type.meta, maxLines = 1)
+            }
+        }
+        SubscribeAction(model, r.feedUrl, mine, fill = false)
+    }
 }
+
+/** Subscribe, or open it if it's in the library, or that it's being subscribed to. */
+@Composable
+fun SubscribeAction(
+    model: LibraryModel,
+    feedUrl: String,
+    mine: PodcastSummary?,
+    fill: Boolean,
+) {
+    when {
+        feedUrl in model.subscribing ->
+            BasicText(
+                stringResource(R.string.search_subscribing),
+                style = Type.meta,
+                modifier = Modifier.padding(start = Space.rowGap),
+            )
+        mine != null -> Action(stringResource(R.string.search_open), fill = fill) { model.screen = Screen.Podcast(mine) }
+        else -> Action(stringResource(R.string.library_subscribe), fill = fill) { model.subscribeResult(feedUrl) }
+    }
+}
+
+/** A search result's artwork at [size], square; nothing while loading or when there's none. */
+@Composable
+fun SearchArtwork(
+    core: App,
+    url: String?,
+    size: Dp,
+) {
+    val px = with(LocalDensity.current) { size.roundToPx() }
+    val art =
+        rememberArtwork(url, px) {
+            url?.let {
+                val size =
+                    when {
+                        px > MEDIUM_PX -> ArtworkSize.LARGE
+                        px > SMALL_PX -> ArtworkSize.MEDIUM
+                        else -> ArtworkSize.SMALL
+                    }
+                core.artworkForUrl(it, size)
+            }
+        }
+    Box(Modifier.size(size)) { Artwork(art, Modifier.size(size)) }
+}
+
+/** The stored sizes' edges: above one, the next size up. */
+private const val SMALL_PX = 192
+private const val MEDIUM_PX = 512
 
 /** Search waits for typing to pause this long, and needs this many characters (D64). */
 private const val SEARCH_PAUSE_MS = 400L

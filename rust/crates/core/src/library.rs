@@ -238,6 +238,27 @@ pub enum Listing {
     New,
 }
 
+/// A podcast's feed read without subscribing: search's details view (06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    pub title: String,
+    pub author: Option<String>,
+    /// Plain text (feeds put HTML here).
+    pub description: Option<String>,
+    pub artwork_url: Option<String>,
+    /// The newest episodes, newest first.
+    pub episodes: Vec<PreviewEpisode>,
+}
+
+/// An episode in a [`Preview`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewEpisode {
+    pub title: String,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
 /// A podcast in the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Podcast {
@@ -324,6 +345,8 @@ pub struct Library {
     downloading: Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     /// Each download's progress, for streaming readers (D23).
     frontiers: Mutex<std::collections::HashMap<i64, Arc<Frontier>>>,
+    /// Search results' artwork this session (D65): url → its files in the scratch folder.
+    search_artwork: Mutex<std::collections::HashMap<String, Stored>>,
     /// The network is metered (mobile data): playback downloads are paced (D27).
     metered: AtomicBool,
     /// Episodes a non-playback download wants whole now: not paced (count per episode).
@@ -371,6 +394,7 @@ impl Library {
             download_slots: tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY),
             downloading: Mutex::new(std::collections::HashMap::new()),
             frontiers: Mutex::new(std::collections::HashMap::new()),
+            search_artwork: Mutex::new(std::collections::HashMap::new()),
             metered: AtomicBool::new(false),
             full_speed: Mutex::new(std::collections::HashMap::new()),
         }
@@ -1418,6 +1442,99 @@ impl Library {
         }
     }
 
+    /// Reads the feed at `url` without subscribing: what it is and its `episodes` newest
+    /// episodes (search's details view, 06). Nothing is stored.
+    ///
+    /// # Errors
+    /// [`LibraryError`] if the feed can't be fetched or parsed.
+    pub async fn preview(&self, url: &str, episodes: usize) -> Result<Preview, LibraryError> {
+        let Fetched::Body { body, .. } = self
+            .http
+            .get_conditional(url, &Validators::default())
+            .await?
+        else {
+            return Err(NetError::Status(304).into());
+        };
+        let parsed = feed::parse(&body)?;
+        let mut newest = parsed.episodes;
+        newest.sort_by_key(|e| std::cmp::Reverse(e.published_at));
+        Ok(Preview {
+            title: parsed.title,
+            author: parsed.author,
+            description: parsed
+                .description
+                .map(|d| crate::text::plain_text(&d))
+                .filter(|d| !d.is_empty()),
+            artwork_url: parsed.artwork_url,
+            episodes: newest
+                .into_iter()
+                .take(episodes)
+                .map(|e| PreviewEpisode {
+                    title: e.title,
+                    published_at: e.published_at,
+                    duration_ms: e.duration_ms,
+                })
+                .collect(),
+        })
+    }
+
+    /// Artwork at `url` (a search result's, D65): a podcast's from the store if it's there,
+    /// else fetched into a scratch folder of its own, kept for this session only and emptied
+    /// by [`Library::clear_search_artwork`] (searching mustn't fill the store for good).
+    ///
+    /// # Errors
+    /// If the image can't be fetched or read.
+    pub async fn artwork_for_url(&self, url: &str) -> Result<Option<Stored>, LibraryError> {
+        if url.trim().is_empty() {
+            return Ok(None);
+        }
+        if let (Some(stored), _) = self.stored_artwork(url)?
+            && stored.exists()
+        {
+            return Ok(Some(stored));
+        }
+        let lock = Arc::clone(
+            self.artwork_locks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(url.to_owned())
+                .or_default(),
+        );
+        let _one = lock.lock().await;
+        let seen = self
+            .search_artwork
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(url)
+            .cloned();
+        if let Some(stored) = seen.filter(Stored::exists) {
+            return Ok(Some(stored));
+        }
+        // Never closed, so acquiring only waits.
+        let _slot = self.artwork_slots.acquire().await;
+        let stored = self
+            .fetch_artwork_into(url, self.search_artwork_dir())
+            .await?;
+        self.search_artwork
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(url.to_owned(), stored.clone());
+        Ok(Some(stored))
+    }
+
+    /// Empties search's artwork folder (D65): run when the app starts.
+    pub fn clear_search_artwork(&self) {
+        self.search_artwork
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let _ = std::fs::remove_dir_all(self.search_artwork_dir());
+    }
+
+    fn search_artwork_dir(&self) -> PathBuf {
+        self.artwork.join("search")
+    }
+
     async fn artwork_at(&self, url: Option<String>) -> Result<Option<Stored>, LibraryError> {
         match url.filter(|u| !u.trim().is_empty()) {
             Some(url) => Ok(Some(self.artwork(&url).await?)),
@@ -1514,6 +1631,10 @@ impl Library {
     }
 
     async fn fetch_artwork(&self, url: &str) -> Result<Stored, LibraryError> {
+        self.fetch_artwork_into(url, self.artwork.clone()).await
+    }
+
+    async fn fetch_artwork_into(&self, url: &str, dir: PathBuf) -> Result<Stored, LibraryError> {
         let Fetched::Body { body, .. } = self
             .http
             .get_conditional(url, &Validators::default())
@@ -1521,7 +1642,6 @@ impl Library {
         else {
             return Err(NetError::Status(304).into());
         };
-        let dir = self.artwork.clone();
         let name = file_name(url);
         Ok(
             tokio::task::spawn_blocking(move || store(&body, &dir, &name))
@@ -3033,6 +3153,67 @@ mod tests {
             lib.set_auto_play_next(999, true),
             Err(LibraryError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_preview_reads_a_feed_without_subscribing() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(600, 600))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let (url, _s) = serve_with(|base| {
+            let mut art = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                png.len()
+            )
+            .into_bytes();
+            art.extend_from_slice(&png);
+            let feed = format!(
+                "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
+                 <channel><title>Show</title><itunes:author>Host</itunes:author>\
+                 <description>&lt;p&gt;About &amp;amp; more&lt;/p&gt;</description>\
+                 <itunes:image href=\"{base}/art.png\"/>\
+                 <item><guid>a</guid><title>Old</title><pubDate>Mon, 01 Dec 2025 10:00:00 GMT</pubDate>\
+                 <enclosure url=\"{base}/a.mp3\" type=\"audio/mpeg\"/></item>\
+                 <item><guid>b</guid><title>New</title><pubDate>Mon, 01 Dec 2026 10:00:00 GMT</pubDate>\
+                 <itunes:duration>90</itunes:duration>\
+                 <enclosure url=\"{base}/b.mp3\" type=\"audio/mpeg\"/></item>\
+                 <item><guid>c</guid><title>Undated</title>\
+                 <enclosure url=\"{base}/c.mp3\" type=\"audio/mpeg\"/></item>\
+                 </channel></rss>"
+            );
+            vec![ok(&feed).into_bytes(), art]
+        })
+        .await;
+        let lib = library();
+        let p = lib.preview(&format!("{url}/feed"), 2).await.unwrap();
+        assert_eq!(
+            (p.title.as_str(), p.author.as_deref()),
+            ("Show", Some("Host"))
+        );
+        assert_eq!(p.description.as_deref(), Some("About & more"));
+        let titles: Vec<_> = p.episodes.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["New", "Old"],
+            "newest first, at most 2, undated last"
+        );
+        assert_eq!(p.episodes[0].duration_ms, Some(90_000));
+        assert_eq!(lib.podcasts().unwrap(), [], "nothing subscribed");
+        // Its artwork, through the store like a podcast's.
+        // Its artwork: in search's scratch folder, fetched once, gone with a clear.
+        let art_url = p.artwork_url.unwrap();
+        let art = lib.artwork_for_url(&art_url).await.unwrap().unwrap();
+        assert!(art.exists());
+        assert!(art.original.starts_with(lib.search_artwork_dir()));
+        assert_eq!(
+            lib.artwork_for_url(&art_url).await.unwrap(),
+            Some(art.clone())
+        );
+        lib.clear_search_artwork();
+        assert!(!art.exists());
+        assert_eq!(lib.artwork_for_url("  ").await.unwrap(), None);
     }
 
     #[tokio::test]

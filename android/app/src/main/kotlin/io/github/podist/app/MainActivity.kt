@@ -108,6 +108,9 @@ private fun Root(app: PodistApplication) {
                 if (error == null && model != null && base is Screen.Podcast) {
                     // A lazy list of its own (hundreds of episodes): not in the scrolling column.
                     PodcastScreen(app.core, model, app.events, controller, base.podcast, style)
+                } else if (error == null && model != null && base == Screen.Search) {
+                    // A lazy list of its own: not in the scrolling column.
+                    SearchScreen(app.core, model, style)
                 } else if (error == null && model != null && base == Screen.Library) {
                     LibraryPivot(app.core, model, controller, now?.mediaId, style)
                 } else {
@@ -121,7 +124,7 @@ private fun Root(app: PodistApplication) {
                             error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
                             model == null -> {}
                             base == Screen.Debug -> DebugScreen(app.core, app.events, style)
-                            base == Screen.Search -> SearchScreen(model, style)
+                            base is Screen.SearchDetails -> SearchDetailsScreen(app.core, model, base.result)
                             base == Screen.More -> MoreScreen(model, style)
                         }
                     }

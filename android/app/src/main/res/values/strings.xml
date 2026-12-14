@@ -29,10 +29,12 @@
     <string name="library_search">search podcasts</string>
     <string name="library_more">more</string>
     <string name="more_title">more</string>
+    <string name="details_recent">recent episodes</string>
+    <string name="details_loading">loading…</string>
     <string name="search_title">search</string>
     <string name="search_searching">searching…</string>
     <string name="search_nothing">nothing found</string>
-    <string name="search_open">subscribed · open</string>
+    <string name="search_open">open</string>
     <string name="search_subscribing">subscribing…</string>
     <string name="error_search_network">couldn\'t reach search: check your connection</string>
     <plurals name="search_episodes">
