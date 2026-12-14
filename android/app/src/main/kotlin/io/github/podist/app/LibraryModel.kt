@@ -287,26 +287,6 @@ class LibraryModel(
         scope.launch { load() }
     }
 
-    private var rebuildChecked = false
-
-    /**
-     * A restored backup brings podcasts without their episodes: refresh rebuilds them (03).
-     * Checked once per process, when the UI opens (not for a background playback start).
-     */
-    fun rebuildIfRestored() {
-        if (rebuildChecked) return
-        rebuildChecked = true
-        scope.launch {
-            val restored =
-                try {
-                    core.cacheMissing()
-                } catch (e: AppException) {
-                    false
-                }
-            if (restored) refresh()
-        }
-    }
-
     /** Bumped by every load, which follows every refresh: lists across podcasts reload. */
     var loads by mutableStateOf(0)
         private set
@@ -341,9 +321,63 @@ class LibraryModel(
 
     fun refresh() =
         act {
+            // After a quiet one still running: one refresh at a time (then a cheap second,
+            // feeds answer "not modified"), and this one reports.
+            quietRefresh?.join()
             val r = core.refreshAll()
             Notice.Refreshed(r.updated, r.newEpisodes, r.failed)
         }
+
+    /** Set when the activity stops for a rotation: its next start isn't an open. */
+    var rotating = false
+
+    private var restoreChecked = false
+
+    /** The quiet refresh on open, while it runs: shown with the dots, but blocks nothing. */
+    private var quietRefresh by mutableStateOf<Job?>(null)
+
+    /** A refresh is under way, reported or quiet: the dots run. */
+    val refreshing: Boolean
+        get() = notice == Notice.Busy || quietRefresh != null
+
+    /**
+     * The app was opened (D70, the user 2026-12-14: refresh on every open). Its first open
+     * after a restored backup rebuilds the episodes with a reported refresh (03); otherwise
+     * a quiet one: no notice when it ends, and none offline. The "new" marks show what it
+     * found. Not through [act]: the user's own actions don't wait for it.
+     */
+    fun opened() {
+        if (rotating) {
+            rotating = false
+            return
+        }
+        if (quietRefresh != null || notice == Notice.Busy) return
+        quietRefresh =
+            scope.launch {
+                val restored =
+                    !restoreChecked &&
+                        try {
+                            core.cacheMissing()
+                        } catch (e: AppException) {
+                            false
+                        }
+                restoreChecked = true
+                if (restored) {
+                    quietRefresh = null
+                    refresh()
+                    return@launch
+                }
+                try {
+                    core.refreshAll()
+                } catch (e: AppException.Network) {
+                    // Opening the app offline isn't worth a notice.
+                } catch (e: AppException) {
+                    notice = Notice.Failed(e.failure(), e.message.orEmpty())
+                }
+                quietRefresh = null
+                load()
+            }
+    }
 
     /** Runs one action at a time, showing that it's busy and how it ended. */
     private fun act(action: suspend () -> Notice?) {

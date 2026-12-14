@@ -100,7 +100,7 @@ object Space {
 
     /** Your podcasts' artwork on the library, and the space between them (D66, D69). */
     val podcastArt = 56.dp
-    val podcastGap = 32.dp
+    val podcastGap = 16.dp
 
     /** Between a list and the actions after it (D66). */
     val sectionGap = 40.dp

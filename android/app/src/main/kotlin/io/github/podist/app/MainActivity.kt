@@ -36,6 +36,7 @@ import io.github.podist.app.core.AppException
 import io.github.podist.app.core.version
 import io.github.podist.app.playback.EXTRA_OPEN_PLAYER
 import io.github.podist.app.playback.PlayerEvents
+import kotlinx.coroutines.delay
 
 /** M0 check URL: the search API host the app will use (03). */
 private const val HTTPS_CHECK_URL = "https://api.podcastindex.org/"
@@ -44,7 +45,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as PodistApplication
-        if (app.ready) app.library.rebuildIfRestored()
         // Opened from the notification: straight to now playing (not on a recreate).
         if (savedInstanceState == null) openPlayerIfAsked(intent)
         setContent { PodistTheme { Root(app) } }
@@ -74,11 +74,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Every open refreshes, quietly (D70); a rotation isn't an open. */
+    override fun onStart() {
+        super.onStart()
+        val app = application as PodistApplication
+        if (app.ready) app.library.opened()
+    }
+
     /** In the background a backup may copy userdata.db: its log goes into it first (05). */
     override fun onStop() {
         super.onStop()
         val app = application as PodistApplication
-        if (app.ready) app.core.checkpointDb()
+        if (app.ready) {
+            app.core.checkpointDb()
+            if (isChangingConfigurations) app.library.rotating = true
+        }
     }
 }
 
@@ -201,6 +211,9 @@ private fun DebugScreen(
     }
 }
 
+/** How long Rust takes to record listening to what starts playing. */
+private const val LISTEN_SETTLE_MS = 700L
+
 /** 06 library pivot: `podcasts` · `new` · `downloads`, on the page last open. */
 @Composable
 private fun LibraryPivot(
@@ -224,6 +237,12 @@ private fun LibraryPivot(
     val downloadsList = rememberLazyListState()
     // Once per entry to the library, not per page shown.
     LaunchedEffect(Unit) { model.reload() }
+    // What plays stops being new: once Rust has recorded listening, the "N new" marks follow
+    // (D70); also on coming back from now playing, which lies over this pivot.
+    LaunchedEffect(playing, model.screen) {
+        delay(LISTEN_SETTLE_MS)
+        model.reload()
+    }
     LaunchedEffect(state.currentPage) { model.pivotPage = state.pivotPage(labels.size) }
     PivotScreen(labels, state, Modifier.fillMaxSize().padding(top = 8.dp)) { page ->
         when (page) {
@@ -237,7 +256,7 @@ private fun LibraryPivot(
                             .padding(start = Space.margin, top = 8.dp, bottom = 20.dp),
                     ) { LibraryScreen(model, style, core) }
                     // A refresh under way (pulled, or the empty `new` page's action).
-                    if (model.notice == Notice.Busy) ProgressDots(Modifier.padding(top = 2.dp))
+                    if (model.refreshing) ProgressDots(Modifier.padding(top = 2.dp))
                 }
             1 -> NewPage(core, model, controller, playing, newList)
             else -> DownloadsScreen(core, model, controller, style, downloadsList)
