@@ -325,6 +325,8 @@ class LibraryModel(
             // After a quiet one still running: one refresh at a time (then a cheap second,
             // feeds answer "not modified"), and this one reports.
             quietRefresh?.join()
+            // Counts for the open's 5 minutes too: coming back right after doesn't redo it.
+            lastQuietRefresh = SystemClock.elapsedRealtime()
             val r = core.refreshAll()
             Notice.Refreshed(r.updated, r.newEpisodes, r.failed)
         }

@@ -65,7 +65,10 @@
     </plurals>
     <!-- Lowercase, like every action (06). -->
     <string name="downloads_cancel" tools:ignore="ButtonCase">cancel</string>
-    <string name="downloads_kept_playing">the playing episode was kept</string>
+    <plurals name="downloads_kept">
+        <item quantity="one">%1$d kept: playing or in use</item>
+        <item quantity="other">%1$d kept: playing or in use</item>
+    </plurals>
     <string name="podcast_episodes">episodes</string>
     <string name="podcast_settings">settings</string>
     <string name="setting_order">episode order</string>

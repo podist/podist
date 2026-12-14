@@ -2515,8 +2515,9 @@ mod tests {
                 .unwrap(),
             PlanReport::default()
         );
-        // ...until the user asks for it.
-        lib.set_declined(a, false).unwrap();
+        // One not deleted (here: nothing left to delete) isn't left declined: so the plan
+        // wants it again, as after the user asks for it.
+        assert_eq!(lib.delete_by_user(&[a], &[]).unwrap(), Vec::<i64>::new());
         let report = lib
             .run_download_plan(10 << 30, false, &[], usize::MAX)
             .await

@@ -58,9 +58,12 @@ fun DownloadsScreen(
     list: LazyListState = rememberLazyListState(),
 ) {
     var selected by remember { mutableStateOf(emptySet<Long>()) }
-    var keptPlaying by remember { mutableStateOf(false) }
+    // How many of the last delete stayed (playing, or in use): said until the next one.
+    var kept by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
-    BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
+    // Only while this page shows: now playing lies over it (D71), and back there closes it.
+    BackHandler(enabled = selected.isNotEmpty() && model.screen == Screen.Library) { selected = emptySet() }
+    LaunchedEffect(playing) { kept = 0 }
     var failure by remember { mutableStateOf<Notice.Failed?>(null) }
     val downloads =
         produceState<List<DownloadItem>?>(null, core) {
@@ -91,8 +94,12 @@ fun DownloadsScreen(
             item(key = "header") {
                 Column {
                     failure?.let { BasicText(failureText(it.failure, it.detail), style = style, modifier = Modifier.padding(top = 16.dp)) }
-                    if (keptPlaying) {
-                        BasicText(stringResource(R.string.downloads_kept_playing), style = dim, modifier = Modifier.padding(top = 16.dp))
+                    if (kept > 0) {
+                        BasicText(
+                            pluralStringResource(R.plurals.downloads_kept, kept, kept),
+                            style = dim,
+                            modifier = Modifier.padding(top = 16.dp),
+                        )
                     }
                     if (downloads?.isEmpty() == true) {
                         BasicText(stringResource(R.string.downloads_empty), style = style, modifier = Modifier.padding(top = 16.dp))
@@ -103,7 +110,10 @@ fun DownloadsScreen(
                 // Only a finished download can be deleted here; one under way can't be picked.
                 val pickable = d.download == DownloadState.COMPLETE
                 val picked = d.id in selected
-                val toggle = { selected = if (picked) selected - d.id else selected + d.id }
+                val toggle = {
+                    kept = 0
+                    selected = if (picked) selected - d.id else selected + d.id
+                }
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -139,7 +149,7 @@ fun DownloadsScreen(
                     scope.launch {
                         try {
                             val deleted = core.deleteDownloads(picked, listOfNotNull(playing))
-                            keptPlaying = deleted.size < picked.size && playing in picked
+                            kept = picked.size - deleted.size
                         } catch (e: AppException) {
                             failure = Notice.Failed(e.failure(), e.message.orEmpty())
                         }

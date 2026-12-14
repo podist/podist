@@ -1291,7 +1291,8 @@ impl App {
         .await
     }
 
-    /// Deletes the downloads the user picked (D71), except `holding` (the player's): they're
+    /// Deletes the downloads the user picked (D71), except `holding` and the player's open
+    /// episode: they're
     /// marked declined, so automatic downloads leave them alone until the user downloads one
     /// again. Returns the ones deleted.
     ///
@@ -1303,6 +1304,9 @@ impl App {
         holding: Vec<i64>,
     ) -> Result<Vec<i64>, AppError> {
         let library = Arc::clone(&self.library);
+        // Also the episode the player has open: Kotlin's view of it can lag (D71).
+        let mut holding = holding;
+        holding.extend(self.held_episode());
         self.blocking(move || Ok(library.delete_by_user(&episodes, &holding)?))
             .await
     }

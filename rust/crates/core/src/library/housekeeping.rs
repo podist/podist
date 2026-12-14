@@ -219,14 +219,20 @@ impl Library {
             .copied()
             .filter(|e| !holding.contains(e))
             .collect();
+        // Declined first, so a download run in between can't fetch it again...
         for &episode in &picked {
             self.set_declined(episode, true)?;
         }
-        Ok(self
-            .delete_downloads(picked.into_iter().map(|e| (e, Delete::Asked)).collect())?
+        let deleted: Vec<i64> = self
+            .delete_downloads(picked.iter().map(|&e| (e, Delete::Asked)).collect())?
             .into_iter()
             .map(|(e, _)| e)
-            .collect())
+            .collect();
+        // ...and undone for any that stayed (being written, or the file wouldn't go).
+        for &episode in picked.iter().filter(|e| !deleted.contains(e)) {
+            self.set_declined(episode, false)?;
+        }
+        Ok(deleted)
     }
 
     /// Marks an episode declined or not (D71): a download the user asks for clears it.

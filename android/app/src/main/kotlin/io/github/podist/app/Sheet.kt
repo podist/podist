@@ -19,7 +19,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
@@ -39,19 +41,33 @@ fun PlayerSheet(
     var shown by remember { mutableStateOf(false) }
     val still = animationsOff()
     val close by rememberUpdatedState(onClose)
+    val isOpen by rememberUpdatedState(open)
     LaunchedEffect(open) {
         if (open) {
             shown = true
             if (still) offset.snapTo(0f) else offset.animateTo(0f, tween(SLIDE_MS))
         } else {
-            if (still) offset.snapTo(1f) else offset.animateTo(1f, tween(SLIDE_MS))
-            shown = false
+            // Gone at the end, also if something cut the slide short.
+            try {
+                if (still) offset.snapTo(1f) else offset.animateTo(1f, tween(SLIDE_MS))
+            } finally {
+                shown = false
+            }
         }
     }
     if (!shown) return
     val scope = rememberCoroutineScope()
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val height = with(LocalDensity.current) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val height by rememberUpdatedState(with(LocalDensity.current) { maxHeight.toPx() }.coerceAtLeast(1f))
+        val flingSpeed = with(LocalDensity.current) { FLING.toPx() }
+
+        fun settle(closing: Boolean) {
+            if (closing) {
+                close()
+            } else {
+                scope.launch { if (still) offset.snapTo(0f) else offset.animateTo(0f, tween(SLIDE_MS)) }
+            }
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -60,18 +76,18 @@ fun PlayerSheet(
                 // for back). It only watches, consuming nothing, so its controls work as before.
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                 .pointerInput(Unit) {
-                    var speed = 0f
+                    val velocity = VelocityTracker()
                     detectVerticalDragGestures(
+                        onDragStart = { velocity.resetTracking() },
+                        // Closing already: a drag doesn't hold it.
                         onDragEnd = {
-                            if (offset.value > CLOSE_AT || speed > FLING_PX) {
-                                close()
-                            } else {
-                                scope.launch { offset.animateTo(0f, tween(SLIDE_MS)) }
-                            }
+                            if (isOpen) settle(offset.value > CLOSE_AT || velocity.calculateVelocity().y > flingSpeed)
                         },
+                        onDragCancel = { if (isOpen) settle(false) },
                     ) { change, dy ->
+                        if (!isOpen) return@detectVerticalDragGestures
                         change.consume()
-                        speed = dy
+                        velocity.addPosition(change.uptimeMillis, change.position)
                         scope.launch { offset.snapTo((offset.value + dy / height).coerceIn(0f, 1f)) }
                     }
                 }.background(Palette.background),
@@ -84,5 +100,5 @@ private const val SLIDE_MS = 250
 /** Let go below this fraction of the way down: it closes. */
 private const val CLOSE_AT = 0.25f
 
-/** A last move this fast (px per event) downward is a fling: it closes. */
-private const val FLING_PX = 40f
+/** Let go moving down at least this fast (per second): a fling, it closes. */
+private val FLING = 500.dp
