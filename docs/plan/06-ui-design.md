@@ -65,7 +65,8 @@ no rounded corners. Touch targets ≥48 dp.
    the letters' feet show (the user: legible upside-down text distracts), like a floor reflection.
    It slides with its label and fades as it leaves, the next fading in (D72). While selecting,
    the list's top line is "select all" / "select none" (D72). `new` rows
-   show one line of title (D71). `downloads`: a long press selects a finished download, taps
+   show one line of title (D71), 52 dp artwork, a 21 sp title over a 14 sp line, rows 24 dp
+   apart (D73). `downloads`: a long press selects a finished download, taps
    add or remove others, one "delete N" at the bottom (with cancel; back also leaves
    selecting) deletes them (D71).
    No episode-order indicators here. `podcasts`: your podcasts (56 dp artwork standing on
