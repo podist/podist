@@ -52,7 +52,7 @@ fun EpisodeDetailsScreen(
         produceState<EpisodeDetails?>(null, episode, reloads, model.downloadsChanged) {
             value =
                 try {
-                    core.episodeDetails(episode)
+                    core.episodeDetails(episode).also { failure = null }
                 } catch (e: AppException) {
                     failure = Notice.Failed(e.failure(), e.message.orEmpty())
                     null
@@ -76,9 +76,8 @@ fun EpisodeDetailsScreen(
             style = Type.item.copy(color = Palette.secondary),
             modifier =
                 Modifier
-                    .tiltPressable {
-                        model.podcasts?.firstOrNull { it.id == e.podcast }?.let { model.screen = Screen.Podcast(it) }
-                    }.padding(vertical = 8.dp),
+                    .tiltPressable { model.openPodcast(e.podcast) }
+                    .padding(vertical = 8.dp),
         )
         val meta =
             listOfNotNull(
@@ -124,6 +123,7 @@ fun EpisodeDetailsScreen(
             scope.launch {
                 try {
                     core.markPlayed(e.id, !e.played)
+                    failure = null
                     reloads++
                 } catch (x: AppException) {
                     failure = Notice.Failed(x.failure(), x.message.orEmpty())

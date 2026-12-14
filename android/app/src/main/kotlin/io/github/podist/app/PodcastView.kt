@@ -84,6 +84,9 @@ fun PodcastScreen(
     var error by remember { mutableStateOf<Notice.Failed?>(null) }
     var settings by remember { mutableStateOf<PodcastSettings?>(null) }
     var picking by remember { mutableStateOf<Picking?>(null) }
+    // A picker belongs to this screen: gone when another (now playing) is drawn over it,
+    // or its back handler would take that screen's back.
+    LaunchedEffect(model.screen) { if (model.screen !is Screen.Podcast) picking = null }
     val scope = rememberCoroutineScope()
     var changing by remember { mutableStateOf(false) }
 
@@ -340,7 +343,7 @@ private fun SettingsPage(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.weight(1f),
-            ) { SettingRow(stringResource(R.string.setting_speed), stringResource(R.string.value_speed, s.speed)) {} }
+            ) { SettingRow(stringResource(R.string.setting_speed), stringResource(R.string.value_speed, s.speed)) }
             for ((label, step) in listOf(R.string.settings_slower to -0.1f, R.string.settings_faster to 0.1f)) {
                 Action(stringResource(label), fill = false) {
                     // Steps of 0.1x within 0.5–3.0x (06); rounded so steps don't drift.
@@ -355,14 +358,14 @@ private fun SettingsPage(
         ) { change { core.setPodcastAutoPlay(podcast, !s.autoPlayNext) } }
         SettingRow(skipTitle, secondsText(s.skipStartS)) {
             open(
-                Picking(skipTitle, skipNames, SKIPS.indexOf(s.skipStartS).coerceAtLeast(0)) { i ->
+                Picking(skipTitle, skipNames, SKIPS.indexOf(s.skipStartS)) { i ->
                     change { core.setPodcastSkipAndTail(podcast, SKIPS[i], s.playedTailS) }
                 },
             )
         }
         SettingRow(tailTitle, tailText(s.playedTailS)) {
             open(
-                Picking(tailTitle, tailNames, TAILS.indexOf(s.playedTailS).coerceAtLeast(0)) { i ->
+                Picking(tailTitle, tailNames, TAILS.indexOf(s.playedTailS)) { i ->
                     change { core.setPodcastSkipAndTail(podcast, s.skipStartS, TAILS[i]) }
                 },
             )
@@ -381,13 +384,14 @@ private const val CONFIRM_MS = 4_000L
 private fun SettingRow(
     name: String,
     value: String,
-    onClick: () -> Unit,
+    // Null: changed by controls beside it, the row itself isn't pressable.
+    onClick: (() -> Unit)? = null,
 ) {
     Column(
         Modifier
             .fillMaxWidth()
             .heightIn(min = Space.actionRow)
-            .tiltPressable(onClick = onClick)
+            .then(if (onClick != null) Modifier.tiltPressable(onClick = onClick) else Modifier)
             .padding(vertical = 8.dp),
     ) {
         BasicText(name, style = Type.listTitle)

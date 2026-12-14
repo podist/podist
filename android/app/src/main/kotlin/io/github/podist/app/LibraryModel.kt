@@ -92,7 +92,11 @@ class LibraryModel(
         private set
 
     fun openNowPlaying() {
-        if (screen != Screen.NowPlaying) returnTo = screen
+        val s = screen
+        // Details opened from now playing go back to it: keep where now playing returns to,
+        // or back would bounce between the two.
+        val fromNowPlaying = s is Screen.EpisodeDetails && s.from == Screen.NowPlaying
+        if (s != Screen.NowPlaying && !fromNowPlaying) returnTo = s
         screen = Screen.NowPlaying
     }
 
@@ -134,18 +138,29 @@ class LibraryModel(
     var focusSearch = false
 
     /** Opens the page of [episode]'s podcast (from now playing, D67). */
-    fun openPodcastOf(
-        core: App,
-        episode: Long,
-    ) {
+    fun openPodcastOf(episode: Long) {
         scope.launch {
             try {
-                val podcast = core.episodeDetails(episode).podcast
-                (podcasts ?: core.podcasts()).firstOrNull { it.id == podcast }?.let { screen = Screen.Podcast(it) }
+                openPodcastNow(core.episodeDetails(episode).podcast)
             } catch (e: AppException) {
                 notice = Notice.Failed(e.failure(), e.message.orEmpty())
             }
         }
+    }
+
+    /** Opens [podcast]'s page (from an episode's details, D67). */
+    fun openPodcast(podcast: Long) {
+        scope.launch {
+            try {
+                openPodcastNow(podcast)
+            } catch (e: AppException) {
+                notice = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+        }
+    }
+
+    private suspend fun openPodcastNow(podcast: Long) {
+        (podcasts ?: core.podcasts()).firstOrNull { it.id == podcast }?.let { screen = Screen.Podcast(it) }
     }
 
     /** Opens search, ready to type. */

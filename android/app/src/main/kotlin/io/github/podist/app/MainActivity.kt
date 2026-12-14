@@ -149,7 +149,7 @@ private fun Root(app: PodistApplication) {
                         style,
                         skippedIntro = rust?.skippedIntroMs != null,
                         core = app.core,
-                        openPodcast = { episode -> model?.openPodcastOf(app.core, episode) },
+                        openPodcast = { episode -> model?.openPodcastOf(episode) },
                         openEpisode = { episode -> model?.screen = Screen.EpisodeDetails(episode, Screen.NowPlaying) },
                     )
                 }

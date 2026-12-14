@@ -3193,8 +3193,8 @@ mod tests {
             lib.episode_details(999),
             Err(LibraryError::NotFound)
         ));
-        // Listings: b is played; a and c are new (published this week; d is older). A start
-        // makes a in progress.
+        // Listings: b is played; a and c are new (published within NEW_DAYS). A start makes
+        // a in progress.
         lib.with_db(|db| {
             db.conn().execute(
                 "UPDATE cache.episode SET published_at = ?1",
@@ -3218,6 +3218,19 @@ mod tests {
         // Listened to back at 0:00, or finished and marked unplayed: not new.
         lib.save_position(a, 0).unwrap();
         assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
+        // Published before the window: not new any more.
+        let date_c = |days: i64| {
+            lib.with_db(|db| {
+                db.conn().execute(
+                    "UPDATE cache.episode SET published_at = ?1 WHERE id = ?2",
+                    [now() - days * 86_400, c],
+                )
+            })
+            .unwrap();
+        };
+        date_c(NEW_DAYS + 1);
+        assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
+        date_c(3);
         // Downloads: under way first, then finished; episodes without one aren't listed.
         lib.with_db(|db| {
             db.conn()

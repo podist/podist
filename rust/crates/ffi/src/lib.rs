@@ -226,8 +226,11 @@ pub enum BrowseItem {
     },
 }
 
-/// How many episodes "in progress" and "new" list.
-const LISTED: u32 = 30;
+/// How many episodes "in progress" lists.
+const IN_PROGRESS_LISTED: u32 = 50;
+
+/// How many episodes "new" lists, in the car and on the library's `new` page (D66).
+const NEW_LISTED: u32 = 30;
 
 /// Which artwork file (03): the original, or a size derived from it by its long edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -482,9 +485,9 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
         node,
         title: String::new(),
     };
-    let listed = |listing| -> Result<_, LibraryError> {
+    let listed = |listing, limit| -> Result<_, LibraryError> {
         Ok(library
-            .listed(listing, LISTED)?
+            .listed(listing, limit)?
             .into_iter()
             .map(|e| BrowseItem::Episode {
                 id: e.id,
@@ -506,8 +509,8 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
             folder(BrowseNode::New),
             folder(BrowseNode::Podcasts),
         ],
-        BrowseNode::InProgress => listed(library::Listing::InProgress)?,
-        BrowseNode::New => listed(library::Listing::New)?,
+        BrowseNode::InProgress => listed(library::Listing::InProgress, IN_PROGRESS_LISTED)?,
+        BrowseNode::New => listed(library::Listing::New, NEW_LISTED)?,
         BrowseNode::Podcasts => library
             .podcasts()?
             .iter()

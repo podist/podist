@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -13,9 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
@@ -26,7 +27,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 
 /** How far to pull before letting go refreshes. */
 private val PULL_TO_REFRESH = 64.dp
@@ -38,8 +38,9 @@ private val PULL_TO_REFRESH = 64.dp
 fun Modifier.pullToRefresh(onRefresh: () -> Unit): Modifier =
     composed {
         val threshold = with(LocalDensity.current) { PULL_TO_REFRESH.toPx() }
-        val pull = remember { Animatable(0f) }
-        val scope = rememberCoroutineScope()
+        // Changed synchronously in the scroll callbacks, never below 0 (a launched update
+        // could apply a stale step and leave the content shifted up).
+        var pull by remember { mutableFloatStateOf(0f) }
         val refresh by rememberUpdatedState(onRefresh)
         val connection =
             remember {
@@ -49,9 +50,9 @@ fun Modifier.pullToRefresh(onRefresh: () -> Unit): Modifier =
                         source: NestedScrollSource,
                     ): Offset {
                         // Pushing back up first undoes the pull.
-                        if (available.y < 0 && pull.value > 0) {
-                            val used = maxOf(available.y, -pull.value * 2)
-                            scope.launch { pull.snapTo(pull.value + used / 2) }
+                        if (available.y < 0 && pull > 0) {
+                            val used = maxOf(available.y, -pull * 2)
+                            pull = (pull + used / 2).coerceAtLeast(0f)
                             return Offset(0f, used)
                         }
                         return Offset.Zero
@@ -64,23 +65,23 @@ fun Modifier.pullToRefresh(onRefresh: () -> Unit): Modifier =
                     ): Offset {
                         // What the list couldn't scroll at its top, from a finger.
                         if (available.y > 0 && source == NestedScrollSource.UserInput) {
-                            scope.launch { pull.snapTo(pull.value + available.y / 2) }
+                            pull += available.y / 2
                             return Offset(0f, available.y)
                         }
                         return Offset.Zero
                     }
 
                     override suspend fun onPreFling(available: Velocity): Velocity {
-                        if (pull.value <= 0f) return Velocity.Zero
-                        if (pull.value >= threshold) refresh()
-                        pull.animateTo(0f, tween(SETTLE_MS))
+                        if (pull == 0f) return Velocity.Zero
+                        if (pull >= threshold) refresh()
+                        animate(pull, 0f, animationSpec = tween(SETTLE_MS)) { value, _ -> pull = value }
                         return available
                     }
                 }
             }
         this
             .nestedScroll(connection)
-            .graphicsLayer { translationY = pull.value }
+            .graphicsLayer { translationY = pull }
     }
 
 private const val SETTLE_MS = 200
