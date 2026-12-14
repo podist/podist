@@ -96,6 +96,12 @@ pub trait Sink: Send {
 
     fn session_id(&self) -> Option<i32>;
 
+    /// Times the device's own buffer ran dry because a callback came late (xruns), over
+    /// every stream this sink has run; 0 if the backend doesn't say.
+    fn xruns(&self) -> u64 {
+        0
+    }
+
     /// Whether the stream died underneath us (headphones unplugged, Bluetooth switch): the
     /// engine then reopens it on a normal thread (02, never from the callback).
     fn is_disconnected(&self) -> bool {

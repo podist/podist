@@ -48,6 +48,9 @@ struct Shared {
     rendered: AtomicU64,
     underruns: AtomicU64,
     starved: AtomicBool,
+    /// Everything requested is decoded and pushed: the ring running dry now is the end, not
+    /// an underrun.
+    finished: AtomicBool,
 }
 
 /// One callback: device frames `device_frame..device_frame + audio_frames` carried ring
@@ -216,8 +219,15 @@ impl Transport {
     /// Times playback ran out of audio after it had been playing. Waiting for the first
     /// audio after a start or a seek is not counted.
     #[must_use]
+    /// Times the ring ran dry while audio was still to come (not at the end of the queue).
     pub fn underruns(&self) -> u64 {
         self.shared.underruns.load(Ordering::Acquire)
+    }
+
+    /// Whether everything requested has been decoded and pushed (the engine says): running
+    /// dry then is the end of the queue, not an underrun.
+    pub fn set_finished(&self, finished: bool) {
+        self.shared.finished.store(finished, Ordering::Release);
     }
 
     /// Whether the last callback wanted to play but had no audio (state `Buffering`, 02).
@@ -364,7 +374,10 @@ impl RenderFn for Renderer {
         if target > 0.0 && ran_dry {
             // Wanted to play but ran dry: buffering. An underrun only if audio had been
             // playing (not while waiting for the first audio after a start or seek).
-            if !self.shared.starved.swap(true, Ordering::AcqRel) && self.armed {
+            if !self.shared.starved.swap(true, Ordering::AcqRel)
+                && self.armed
+                && !self.shared.finished.load(Ordering::Acquire)
+            {
                 self.shared.underruns.fetch_add(1, Ordering::AcqRel);
             }
         } else if done > 0 || target <= 0.0 {
@@ -487,6 +500,25 @@ mod tests {
         assert_eq!(l[0], 0.0, "fades back in, no click: {l:?}");
         assert!((l[19] - 1.0).abs() < 1e-6);
         assert!(!transport.is_starved());
+    }
+
+    #[test]
+    fn running_dry_when_finished_is_the_end_not_an_underrun() {
+        let RingEnds {
+            mut feeder,
+            mut renderer,
+            transport,
+            ..
+        } = setup(100);
+        feeder.push(&ones(15));
+        transport.set_finished(true);
+        transport.play();
+        render(&mut renderer, 20);
+        assert!(
+            transport.is_starved(),
+            "still starved: that's how the end is seen"
+        );
+        assert_eq!(transport.underruns(), 0);
     }
 
     #[test]

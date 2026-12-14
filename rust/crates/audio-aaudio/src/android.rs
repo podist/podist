@@ -66,6 +66,10 @@ struct Shared {
     dead: AtomicBool,
     /// 0 until the first stream allocates one; then reused.
     session_id: AtomicI32,
+    /// Xruns of the streams already closed, and of the running one (sampled with the
+    /// timestamp).
+    xruns_closed: AtomicU64,
+    xruns_now: AtomicU64,
 }
 
 struct Running {
@@ -238,8 +242,14 @@ fn own_stream(
                 Ordering::Release,
             );
         }
+        // Negative is an error code: nothing counted.
+        let xruns = u64::try_from(stream.x_run_count()).unwrap_or(0);
+        shared.xruns_now.store(xruns, Ordering::Release);
     }
     let _ = stream.request_stop();
+    let xruns = u64::try_from(stream.x_run_count()).unwrap_or(0);
+    shared.xruns_closed.fetch_add(xruns, Ordering::AcqRel);
+    shared.xruns_now.store(0, Ordering::Release);
     close(stream);
 }
 
@@ -337,6 +347,11 @@ impl Sink for AAudioSink {
 
     fn session_id(&self) -> Option<i32> {
         self.session()
+    }
+
+    fn xruns(&self) -> u64 {
+        self.shared.xruns_closed.load(Ordering::Acquire)
+            + self.shared.xruns_now.load(Ordering::Acquire)
     }
 
     fn is_disconnected(&self) -> bool {

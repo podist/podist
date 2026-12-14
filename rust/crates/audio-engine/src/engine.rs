@@ -82,7 +82,11 @@ pub struct Status {
     /// The entry the engine holds after the current one: it follows without a gap.
     pub next: Option<SourceId>,
     pub speed: f32,
+    /// Times playback ran dry while audio was still to come: a late decoder, or a stream
+    /// waiting for its download. Not the end of the queue.
     pub underruns: u64,
+    /// Times the device ran dry because the audio callback came late (the sink's xruns).
+    pub xruns: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -608,6 +612,8 @@ impl Engine {
             published.applied
         };
         let (current, next) = self.current_and_next(position, &published.lineup);
+        // Nothing more is coming: the ring running dry is the end, not an underrun.
+        self.transport.set_finished(caught_up && !published.active);
         let state = self.state(caught_up && !published.active && published.ends.is_empty());
         drop(published);
         // Nothing playing (paused, ended, nothing loaded): run the idle-stop timer.
@@ -625,6 +631,7 @@ impl Engine {
             next,
             speed: self.speed,
             underruns: self.underruns_before + self.transport.underruns(),
+            xruns: self.sink.xruns(),
         }
     }
 

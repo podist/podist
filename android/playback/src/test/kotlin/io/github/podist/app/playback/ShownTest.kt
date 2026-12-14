@@ -15,7 +15,7 @@ class ShownTest {
         itemId: ULong? = 7uL,
         positionMs: ULong? = 5_000uL,
         durationMs: ULong? = 60_000uL,
-    ) = PlayerState(state, itemId, positionMs, durationMs, 1.5f, 3, null, 1uL)
+    ) = PlayerState(state, itemId, positionMs, durationMs, 1.5f, 3, null, 1uL, 0uL, 0uL)
 
     @Test
     fun beforeRustReportsTheItemItShowsAtItsStart() {

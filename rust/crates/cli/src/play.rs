@@ -418,6 +418,7 @@ mod tests {
             }),
             speed: 1.5,
             underruns: 0,
+            xruns: 0,
         };
         assert_eq!(
             status_line(&s, "ep.mp3", Some(3_600_000)),

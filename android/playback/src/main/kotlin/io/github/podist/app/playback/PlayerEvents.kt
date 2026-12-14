@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app.playback
 
+import android.util.Log
 import io.github.podist.app.core.AppEvents
 import io.github.podist.app.core.PlayerState
 import kotlinx.coroutines.channels.BufferOverflow
@@ -10,6 +11,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+private const val TAG = "podist"
 
 /** A playback failure; [itemId] is null when no item is to blame (e.g. no audio output). */
 data class PlaybackError(
@@ -59,6 +62,17 @@ class PlayerEvents : AppEvents {
     }
 
     override fun playerState(state: PlayerState) {
+        val before = this.state.value
+        // For the long-run test (08): `adb logcat -s podist` shows each rise, by how much.
+        val underruns = state.underruns - (before?.underruns ?: 0uL)
+        val xruns = state.xruns - (before?.xruns ?: 0uL)
+        if (state.underruns > (before?.underruns ?: 0uL) || state.xruns > (before?.xruns ?: 0uL)) {
+            Log.w(
+                TAG,
+                "underruns +$underruns (${state.underruns} in total), xruns +$xruns (${state.xruns}), " +
+                    "item ${state.itemId} at ${state.positionMs} ms",
+            )
+        }
         this.state.value = state
     }
 

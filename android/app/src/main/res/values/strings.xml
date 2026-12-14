@@ -94,6 +94,7 @@
     <string name="debug_state_ended">ended</string>
     <string name="debug_position">%1$s / %2$s · %3$.2fx</string>
     <string name="debug_session">audio session %1$s</string>
+    <string name="debug_underruns">underruns %1$s · xruns %2$s</string>
     <string name="debug_unknown">–</string>
     <string name="debug_error">error: %1$s</string>
     <string name="debug_back">back</string>
