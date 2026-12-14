@@ -168,9 +168,11 @@ Accept: zero underruns logged in the long-run test on both devices.
       follows; D64 after the user's review: the pivot loops, actions 32 sp, `more`, search as
       you type. MiniPlayer and now playing to do)
 - [x] Search results with artwork, a podcast details view (recent episodes, subscribe),
-      subscribe on the result's row, one action size everywhere (user, 2026-12-14; D65;
-      emulator: results with artwork and subscribe/open beside the name; details show the
-      artwork, description and 5 recent episodes)
+      subscribe on the result's row, one `Action` for the library, `more` and search (user,
+      2026-12-14; D65; emulator: results with artwork and subscribe/open beside the name;
+      details show the artwork, description and 5 recent episodes; search artwork is
+      session-only, in its own folder)
+- [ ] The podcast screen's actions on the shared `Action` (with its restyle)
 - [ ] Bug to reproduce (emulator, 2026-12-14): an unsubscribe did nothing (no error) while
       automatic downloads ran for that podcast; after restarting the app it worked at once
 - [x] `new` view from the library (06 pivot): new episodes across subscriptions, newest

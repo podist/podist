@@ -28,7 +28,7 @@ private const val RECENT = 5u
 private val DETAILS_ART = 200.dp
 
 /**
- * A search result's details (D64, the user 2026-12-14): its artwork, name, who makes it,
+ * A search result's details (D65, the user 2026-12-14): its artwork, name, who makes it,
  * subscribe (or open), what it's about and its newest episodes, read from its feed without
  * subscribing. Back returns to the results.
  */
@@ -59,6 +59,10 @@ fun SearchDetailsScreen(
         BasicText(preview?.title ?: result.title, style = Type.title, maxLines = 3, overflow = TextOverflow.Ellipsis)
         (preview?.author ?: result.author)?.let { BasicText(it, style = Type.meta) }
         SubscribeAction(model, result.feedUrl, mine, fill = true)
+        // A subscribe tapped here that failed: said here.
+        model.subscribeFailure
+            ?.takeIf { it.first == result.feedUrl }
+            ?.let { (_, f) -> BasicText(failureText(f.failure, f.detail), style = Type.body) }
         val p = preview
         when {
             p != null -> {

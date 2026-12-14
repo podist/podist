@@ -345,6 +345,8 @@ pub struct Library {
     downloading: Mutex<std::collections::HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     /// Each download's progress, for streaming readers (D23).
     frontiers: Mutex<std::collections::HashMap<i64, Arc<Frontier>>>,
+    /// Search results' artwork this session (D65): url → its files in the scratch folder.
+    search_artwork: Mutex<std::collections::HashMap<String, Stored>>,
     /// The network is metered (mobile data): playback downloads are paced (D27).
     metered: AtomicBool,
     /// Episodes a non-playback download wants whole now: not paced (count per episode).
@@ -392,6 +394,7 @@ impl Library {
             download_slots: tokio::sync::Semaphore::new(DOWNLOAD_CONCURRENCY),
             downloading: Mutex::new(std::collections::HashMap::new()),
             frontiers: Mutex::new(std::collections::HashMap::new()),
+            search_artwork: Mutex::new(std::collections::HashMap::new()),
             metered: AtomicBool::new(false),
             full_speed: Mutex::new(std::collections::HashMap::new()),
         }
@@ -1475,12 +1478,61 @@ impl Library {
         })
     }
 
-    /// Artwork at `url` (a search result's), fetched and stored like a podcast's (03).
+    /// Artwork at `url` (a search result's, D65): a podcast's from the store if it's there,
+    /// else fetched into a scratch folder of its own, kept for this session only and emptied
+    /// by [`Library::clear_search_artwork`] (searching mustn't fill the store for good).
     ///
     /// # Errors
     /// If the image can't be fetched or read.
     pub async fn artwork_for_url(&self, url: &str) -> Result<Option<Stored>, LibraryError> {
-        self.artwork_at(Some(url.to_owned())).await
+        if url.trim().is_empty() {
+            return Ok(None);
+        }
+        if let (Some(stored), _) = self.stored_artwork(url)?
+            && stored.exists()
+        {
+            return Ok(Some(stored));
+        }
+        let lock = Arc::clone(
+            self.artwork_locks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(url.to_owned())
+                .or_default(),
+        );
+        let _one = lock.lock().await;
+        let seen = self
+            .search_artwork
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(url)
+            .cloned();
+        if let Some(stored) = seen.filter(Stored::exists) {
+            return Ok(Some(stored));
+        }
+        // Never closed, so acquiring only waits.
+        let _slot = self.artwork_slots.acquire().await;
+        let stored = self
+            .fetch_artwork_into(url, self.search_artwork_dir())
+            .await?;
+        self.search_artwork
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(url.to_owned(), stored.clone());
+        Ok(Some(stored))
+    }
+
+    /// Empties search's artwork folder (D65): run when the app starts.
+    pub fn clear_search_artwork(&self) {
+        self.search_artwork
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let _ = std::fs::remove_dir_all(self.search_artwork_dir());
+    }
+
+    fn search_artwork_dir(&self) -> PathBuf {
+        self.artwork.join("search")
     }
 
     async fn artwork_at(&self, url: Option<String>) -> Result<Option<Stored>, LibraryError> {
@@ -1579,6 +1631,10 @@ impl Library {
     }
 
     async fn fetch_artwork(&self, url: &str) -> Result<Stored, LibraryError> {
+        self.fetch_artwork_into(url, self.artwork.clone()).await
+    }
+
+    async fn fetch_artwork_into(&self, url: &str, dir: PathBuf) -> Result<Stored, LibraryError> {
         let Fetched::Body { body, .. } = self
             .http
             .get_conditional(url, &Validators::default())
@@ -1586,7 +1642,6 @@ impl Library {
         else {
             return Err(NetError::Status(304).into());
         };
-        let dir = self.artwork.clone();
         let name = file_name(url);
         Ok(
             tokio::task::spawn_blocking(move || store(&body, &dir, &name))
@@ -3147,12 +3202,17 @@ mod tests {
         assert_eq!(p.episodes[0].duration_ms, Some(90_000));
         assert_eq!(lib.podcasts().unwrap(), [], "nothing subscribed");
         // Its artwork, through the store like a podcast's.
-        let art = lib
-            .artwork_for_url(&p.artwork_url.unwrap())
-            .await
-            .unwrap()
-            .unwrap();
+        // Its artwork: in search's scratch folder, fetched once, gone with a clear.
+        let art_url = p.artwork_url.unwrap();
+        let art = lib.artwork_for_url(&art_url).await.unwrap().unwrap();
         assert!(art.exists());
+        assert!(art.original.starts_with(lib.search_artwork_dir()));
+        assert_eq!(
+            lib.artwork_for_url(&art_url).await.unwrap(),
+            Some(art.clone())
+        );
+        lib.clear_search_artwork();
+        assert!(!art.exists());
         assert_eq!(lib.artwork_for_url("  ").await.unwrap(), None);
     }
 

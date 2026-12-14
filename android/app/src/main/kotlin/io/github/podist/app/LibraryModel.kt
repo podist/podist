@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -26,7 +27,7 @@ sealed interface Screen {
 
     data object Search : Screen
 
-    /** A search result's details (D64): what the podcast is, its newest episodes. */
+    /** A search result's details (D65): what the podcast is, its newest episodes. */
     data class SearchDetails(
         val result: SearchResult,
     ) : Screen
@@ -114,6 +115,22 @@ class LibraryModel(
 
     private var searchJob: Job? = null
 
+    /** A subscribe from search that failed, and its feed: shown where it was tapped. */
+    var subscribeFailure by mutableStateOf<Pair<String, Notice.Failed>?>(null)
+        private set
+
+    /** Search's results list, kept across going to a result's details and back. */
+    val searchList = LazyListState()
+
+    /** Set when search is opened: it then focuses its field with the keyboard up (D64). */
+    var focusSearch = false
+
+    /** Opens search, ready to type. */
+    fun openSearch() {
+        focusSearch = true
+        screen = Screen.Search
+    }
+
     /** Back to no search (the field is cleared or too short to search). */
     fun clearSearch() {
         searchJob?.cancel()
@@ -148,13 +165,13 @@ class LibraryModel(
     fun subscribeResult(url: String) {
         if (url in subscribing) return
         subscribing = subscribing + url
-        searchFailure = null
+        subscribeFailure = null
         scope.launch {
             try {
                 val id = core.subscribe(url)
                 subscribedFrom = subscribedFrom + (url to id)
             } catch (e: AppException) {
-                searchFailure = Notice.Failed(e.failure(), e.message.orEmpty())
+                subscribeFailure = url to Notice.Failed(e.failure(), e.message.orEmpty())
             }
             subscribing = subscribing - url
             load()

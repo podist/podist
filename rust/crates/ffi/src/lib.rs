@@ -1324,11 +1324,13 @@ impl App {
                 return Err(AppError::Internal(format!("can't start player: {e}")));
             }
         };
-        // The app started: a cleanup (04), off the caller's thread.
+        // The app started: a cleanup (04), and last session's search artwork goes (D65),
+        // off the caller's thread.
         let cleaner = Arc::clone(&library);
-        runtime
-            .handle()
-            .spawn_blocking(move || cleaner.run_cleanup(&[]));
+        runtime.handle().spawn_blocking(move || {
+            cleaner.clear_search_artwork();
+            cleaner.run_cleanup(&[])
+        });
         Ok(Arc::new(Self {
             handle: runtime.handle().clone(),
             runtime: Some(runtime),

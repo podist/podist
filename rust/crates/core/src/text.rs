@@ -11,8 +11,18 @@ pub fn plain_text(html: &str) -> String {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
         if rest.starts_with('<') {
-            let end = rest.find('>').map_or(rest.len(), |e| e + 1);
-            let inner = &rest[1..end.saturating_sub(1).max(1)];
+            // A tag only if it looks like one and is closed: "<3" or "a < b" is text.
+            let tagish = rest[1..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '!');
+            let Some(close) = rest.find('>').filter(|_| tagish) else {
+                out.push('<');
+                rest = &rest[1..];
+                continue;
+            };
+            // `<` and `>` are ASCII: these slices stay on character boundaries.
+            let inner = &rest[1..close];
             let closing = inner.starts_with('/');
             let tag = inner.trim_start_matches('/').to_ascii_lowercase();
             let name = tag
@@ -31,7 +41,7 @@ pub fn plain_text(html: &str) -> String {
             if breaks {
                 out.push('\n');
             }
-            rest = &rest[end..];
+            rest = &rest[close + 1..];
         } else {
             let (text, used) = entity(rest);
             out.push_str(&text);
@@ -49,6 +59,9 @@ fn entity(s: &str) -> (String, usize) {
         return ("&".into(), 1);
     };
     let name = &s[1..end];
+    if name == "shy" {
+        return (String::new(), end + 1); // a soft hyphen: nothing to show
+    }
     let decoded = match name {
         "amp" => Some('&'),
         "lt" => Some('<'),
@@ -56,6 +69,39 @@ fn entity(s: &str) -> (String, usize) {
         "quot" => Some('"'),
         "apos" => Some('\''),
         "nbsp" => Some(' '),
+        // The ones feeds use most (WordPress and friends write typography as entities).
+        "rsquo" => Some('\u{2019}'),
+        "lsquo" => Some('\u{2018}'),
+        "rdquo" => Some('\u{201D}'),
+        "ldquo" => Some('\u{201C}'),
+        "mdash" => Some('\u{2014}'),
+        "ndash" => Some('\u{2013}'),
+        "hellip" => Some('\u{2026}'),
+        "bull" => Some('\u{2022}'),
+        "middot" => Some('\u{00B7}'),
+        "laquo" => Some('\u{00AB}'),
+        "raquo" => Some('\u{00BB}'),
+        "copy" => Some('\u{00A9}'),
+        "reg" => Some('\u{00AE}'),
+        "trade" => Some('\u{2122}'),
+        "deg" => Some('\u{00B0}'),
+        "times" => Some('\u{00D7}'),
+        "euro" => Some('\u{20AC}'),
+        "pound" => Some('\u{00A3}'),
+        "cent" => Some('\u{00A2}'),
+        "eacute" => Some('\u{00E9}'),
+        "egrave" => Some('\u{00E8}'),
+        "aacute" => Some('\u{00E1}'),
+        "agrave" => Some('\u{00E0}'),
+        "iacute" => Some('\u{00ED}'),
+        "oacute" => Some('\u{00F3}'),
+        "uacute" => Some('\u{00FA}'),
+        "ntilde" => Some('\u{00F1}'),
+        "ccedil" => Some('\u{00E7}'),
+        "auml" => Some('\u{00E4}'),
+        "ouml" => Some('\u{00F6}'),
+        "uuml" => Some('\u{00FC}'),
+        "szlig" => Some('\u{00DF}'),
         _ => name
             .strip_prefix("#x")
             .or_else(|| name.strip_prefix("#X"))
@@ -103,7 +149,15 @@ mod tests {
             "plain text\n\nmore"
         );
         assert_eq!(plain_text("AT&T &bogus; & done"), "AT&T &bogus; & done");
-        assert_eq!(plain_text("<unclosed"), "");
+        assert_eq!(plain_text("<unclosed"), "<unclosed", "no closing >: text");
         assert_eq!(plain_text("<li>one</li><li>two</li>"), "one\ntwo");
+        // A "<" that isn't a tag is text, also before a multi-byte character at the end.
+        assert_eq!(plain_text("We <3 coffee \u{2615}"), "We <3 coffee \u{2615}");
+        assert_eq!(plain_text("Price < $5, caf\u{e9}"), "Price < $5, caf\u{e9}");
+        assert_eq!(plain_text("<b unclosed caf\u{e9}"), "<b unclosed caf\u{e9}");
+        assert_eq!(
+            plain_text("It&rsquo;s a show &mdash; about things&hellip; &shy;&copy;"),
+            "It\u{2019}s a show \u{2014} about things\u{2026} \u{a9}"
+        );
     }
 }

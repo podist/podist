@@ -86,7 +86,7 @@ fun LibraryScreen(
     core: App,
 ) {
     Column {
-        Action(stringResource(R.string.library_search)) { model.screen = Screen.Search }
+        Action(stringResource(R.string.library_search)) { model.openSearch() }
         Action(stringResource(R.string.library_refresh)) { model.refresh() }
         Notice(model, style)
         Spacer(Modifier.height(Space.rowGap))
@@ -204,9 +204,10 @@ fun SearchScreen(
     LaunchedEffect(Unit) {
         model.clearNotice()
         model.reload()
-        // Ready to type (D64): the cursor in the field, the keyboard up. Only for a new
-        // search: not when coming back to results (from details, or after a rotation).
-        if (term.isEmpty()) {
+        // Ready to type (D64): the cursor in the field, the keyboard up, each time search is
+        // opened; not when coming back to the results from a result's details.
+        if (model.focusSearch) {
+            model.focusSearch = false
             focus.requestFocus()
             keyboard?.show()
         }
@@ -224,52 +225,63 @@ fun SearchScreen(
         delay(SEARCH_PAUSE_MS)
         model.search(t)
     }
-    Column {
-        BasicText(stringResource(R.string.search_title), style = Type.title)
-        Spacer(Modifier.height(16.dp))
-        BasicTextField(
-            value = term,
-            onValueChange = { term = it },
-            singleLine = true,
-            textStyle = style,
-            cursorBrush = SolidColor(style.color),
-            // Enter puts the keyboard away (the search already runs), and retries a search
-            // that failed.
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions =
-                KeyboardActions(onSearch = {
-                    keyboard?.hide()
-                    val t = term.trim()
-                    if (model.searchFailure != null && t.length >= MIN_SEARCH) model.search(t)
-                }),
-            modifier =
-                Modifier
-                    .focusRequester(focus)
-                    .fillMaxWidth()
-                    .padding(end = Space.margin)
-                    .border(1.dp, Palette.secondary)
-                    .padding(8.dp),
-        )
-        model.searchFailure?.let {
-            val text =
-                if (it.failure == Failure.NETWORK) {
-                    stringResource(R.string.error_search_network)
-                } else {
-                    failureText(it.failure, it.detail)
+    val results = model.searchResults
+    val podcasts = model.podcasts.orEmpty()
+    val byUrl = podcasts.associateBy { it.feedUrl }
+    val byId = podcasts.associateBy { it.id }
+    // Lazy (D65): only the rows on screen fetch their artwork.
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        state = model.searchList,
+        contentPadding = PaddingValues(start = Space.margin, top = 20.dp, bottom = 20.dp),
+    ) {
+        item(key = "field") {
+            Column {
+                BasicText(stringResource(R.string.search_title), style = Type.title)
+                Spacer(Modifier.height(16.dp))
+                BasicTextField(
+                    value = term,
+                    onValueChange = { term = it },
+                    singleLine = true,
+                    textStyle = style,
+                    cursorBrush = SolidColor(style.color),
+                    // Enter puts the keyboard away (the search already runs), and retries a
+                    // search that failed.
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions =
+                        KeyboardActions(onSearch = {
+                            keyboard?.hide()
+                            val t = term.trim()
+                            if (model.searchFailure != null && t.length >= MIN_SEARCH) model.search(t)
+                        }),
+                    modifier =
+                        Modifier
+                            .focusRequester(focus)
+                            .fillMaxWidth()
+                            .padding(end = Space.margin)
+                            .border(1.dp, Palette.secondary)
+                            .padding(8.dp),
+                )
+                model.searchFailure?.let {
+                    val text =
+                        if (it.failure == Failure.NETWORK) {
+                            stringResource(R.string.error_search_network)
+                        } else {
+                            failureText(it.failure, it.detail)
+                        }
+                    BasicText(text, style = style)
                 }
-            BasicText(text, style = style)
+                model.subscribeFailure?.let { (_, f) -> BasicText(failureText(f.failure, f.detail), style = style) }
+                Spacer(Modifier.height(16.dp))
+                when {
+                    results == null -> BasicText(stringResource(R.string.search_searching), style = dim)
+                    results.isEmpty() && model.searchTerm.isNotBlank() && model.searchFailure == null ->
+                        BasicText(stringResource(R.string.search_nothing), style = style)
+                }
+            }
         }
-        Spacer(Modifier.height(16.dp))
-        val results = model.searchResults
-        val podcasts = model.podcasts.orEmpty()
-        val byUrl = podcasts.associateBy { it.feedUrl }
-        val byId = podcasts.associateBy { it.id }
-        when {
-            results == null -> BasicText(stringResource(R.string.search_searching), style = dim)
-            results.isEmpty() && model.searchTerm.isNotBlank() && model.searchFailure == null ->
-                BasicText(stringResource(R.string.search_nothing), style = style)
-            else ->
-                results.forEach { r -> SearchRow(core, model, r, byUrl[r.feedUrl] ?: model.subscribedFrom[r.feedUrl]?.let { byId[it] }) }
+        items(results.orEmpty(), key = { it.feedUrl }) { r ->
+            SearchRow(core, model, r, byUrl[r.feedUrl] ?: model.subscribedFrom[r.feedUrl]?.let { byId[it] })
         }
     }
 }
@@ -575,7 +587,7 @@ fun PodcastScreen(
 }
 
 /**
- * A search result (D64): artwork, the name and who makes it, and the action beside them;
+ * A search result (D65): artwork, the name and who makes it, and the action beside them;
  * a tap on the rest opens its details. [mine]: the podcast it already is in the library.
  */
 @Composable
@@ -639,13 +651,22 @@ fun SearchArtwork(
     val px = with(LocalDensity.current) { size.roundToPx() }
     val art =
         rememberArtwork(url, px) {
-            url?.let { core.artworkForUrl(it, if (px > SMALL_PX) ArtworkSize.MEDIUM else ArtworkSize.SMALL) }
+            url?.let {
+                val size =
+                    when {
+                        px > MEDIUM_PX -> ArtworkSize.LARGE
+                        px > SMALL_PX -> ArtworkSize.MEDIUM
+                        else -> ArtworkSize.SMALL
+                    }
+                core.artworkForUrl(it, size)
+            }
         }
     Box(Modifier.size(size)) { Artwork(art, Modifier.size(size)) }
 }
 
-/** Above this many pixels, the 512 px copy instead of the 192 px one. */
+/** The stored sizes' edges: above one, the next size up. */
 private const val SMALL_PX = 192
+private const val MEDIUM_PX = 512
 
 /** Search waits for typing to pause this long, and needs this many characters (D64). */
 private const val SEARCH_PAUSE_MS = 400L
