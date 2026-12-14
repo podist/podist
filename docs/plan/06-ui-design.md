@@ -61,7 +61,8 @@ no rounded corners. Touch targets ≥48 dp.
 ## Screens
 1. Library pivot: `podcasts` · `new` · `downloads`; podcasts filter: all / downloaded / in progress.
    No episode-order indicators here. `podcasts`: your podcasts (56 dp artwork with a faint
-   reflection, rows 20 dp apart), then search and more; pull down to refresh, with running
+   reflection beside it and its blurred colors glowing out behind the name, fading by 3/4 of
+   the width, D69; rows 32 dp apart), then search and more; pull down to refresh, with running
    dots while it works (D66). `new`: episodes published (undated: first seen, D67) in the last 14 days and never
    listened to, across every podcast, newest first, at most 30 (D66), with artwork (44 dp),
    title and podcast · date · length; a tap plays (the same list as Android Auto's "New"). The page last open is kept while a podcast or now
@@ -77,7 +78,9 @@ no rounded corners. Touch targets ≥48 dp.
    2:30 · 3 · 4 · 5 min, D67),
    snap to nearest pause (only when skip intro is on), smart single tap (default / on / off).
 3. Now playing (D68): the podcast as a ghost title (80 sp, lowercase, clipped by the right
-   edge), the artwork as large as fits with its reflection, the episode title (opens its
+   edge), the artwork centered as large as fits, standing on its reflection below (D69), all
+   over the artwork blurred and darkened as a backdrop (darker toward the controls), the
+   episode title (opens its
    details) and podcast (opens its page, 48 dp target), the seek bar, the times with the speed
    between them, and back · play/pause · forward in thin 2 dp circles (60 · 84 · 60 dp).
    Episode details (D67): artwork, title, podcast (a tap opens it), date · length, play or

@@ -30,14 +30,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -210,33 +214,42 @@ fun NowPlayingScreen(
     val linked = { open: ((Long) -> Unit)? ->
         if (episode != null && open != null) Modifier.tiltPressable { open(episode) } else Modifier
     }
+    // Decoded once at the screen's width (stable while the layout shifts), shown smaller.
+    val px = LocalWindowInfo.current.containerSize.width
+    val art = rememberArtwork(episode, px) { episode?.let { core.episodeArtwork(it, ArtworkSize.ORIGINAL) } }
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().padding(start = Space.margin, bottom = 20.dp)) {
-            // Clipped by the screen's right edge, like the pivot headers.
-            BasicText(
-                now.podcast.lowercase(),
-                style = Type.display.copy(color = Palette.ghost, fontSize = GHOST_SIZE),
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip,
-            )
-            // The top gives way first: the controls below keep their size (06), so a long
-            // title or a large font never pushes them off the screen.
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                // The original artwork, as large as fits beside its reflection (R9, M4).
-                val side = minOf(maxWidth / (1 + REFLECTION), maxHeight)
-                val px = with(LocalDensity.current) { side.roundToPx() }
-                val art = rememberArtwork(episode, px) { episode?.let { core.episodeArtwork(it, ArtworkSize.ORIGINAL) } }
-                ReflectedArtwork(art, side)
+        BlurredBackdrop(art, Modifier.fillMaxSize())
+        Column(Modifier.fillMaxSize().padding(bottom = 20.dp)) {
+            // The top gives way first: everything below keeps its size (06), so the artwork
+            // shrinks (and the ghost clips) before a long title or a large font pushes the
+            // controls off the screen.
+            Column(Modifier.weight(1f).clipToBounds()) {
+                // Clipped by the screen's right edge, like the pivot headers. Decoration: the
+                // podcast's name is read out below.
+                BasicText(
+                    now.podcast.lowercase(),
+                    style = Type.display.copy(color = GHOST, fontSize = GHOST_SIZE),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier.padding(start = Space.margin).clearAndSetSemantics {},
+                )
+                // Centered, standing on its reflection (D69).
+                BoxWithConstraints(
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = Space.margin),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ReflectedArtwork(art, minOf(maxWidth, maxHeight / (1 + REFLECTION) - 4.dp).coerceAtLeast(0.dp), Reflection.FLOOR)
+                }
             }
-            Column(Modifier.padding(end = Space.margin)) {
+            Column(Modifier.padding(horizontal = Space.margin)) {
                 // Generous targets: both lead somewhere (D67).
                 BasicText(
                     now.title,
                     style = Type.title,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = linked(openEpisode).fillMaxWidth().padding(top = 16.dp, bottom = 6.dp),
+                    modifier = linked(openEpisode).fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
                 )
                 Box(linked(openPodcast).fillMaxWidth().heightIn(min = Space.touch), contentAlignment = Alignment.CenterStart) {
                     BasicText(
@@ -258,18 +271,18 @@ fun NowPlayingScreen(
                 }
                 // An intro was skipped: offer the very start for a moment (06, no accent).
                 if (skippedIntro) {
-                    BasicText(
-                        stringResource(R.string.player_from_start),
-                        style = Type.body.copy(color = Palette.secondary),
-                        modifier = Modifier.clickable { controller.seekTo(0) }.padding(vertical = 8.dp),
-                    )
+                    Box(
+                        Modifier.heightIn(min = Space.touch).clickable { controller.seekTo(0) },
+                        contentAlignment = Alignment.CenterStart,
+                    ) { BasicText(stringResource(R.string.player_from_start), style = Type.body.copy(color = Palette.secondary)) }
                 }
                 SeekBar(now, controller)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val meta = Type.meta
                     BasicText(formatClock(now.positionMs), style = meta, modifier = Modifier.weight(1f))
                     // The speed, in the accent (06); a tap offers the others.
-                    val speedLabel = stringResource(R.string.setting_speed)
+                    // Read out with its value: "speed 1.4x".
+                    val speedLabel = stringResource(R.string.setting_speed) + " " + speedText(now.speed)
                     Box(
                         Modifier
                             .heightIn(min = Space.touch)
@@ -423,8 +436,9 @@ private fun Control(
 
 private val RING_STROKE = 2.dp
 
-/** The ghost title: larger than a pivot header, background more than text. */
+/** The ghost title: larger than a pivot header, background more than text; faint white over the backdrop. */
 private val GHOST_SIZE = 80.sp
+private val GHOST = Color.White.copy(alpha = 0.16f)
 
 private fun DrawScope.drawPlay() {
     val p =

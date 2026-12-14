@@ -176,6 +176,8 @@ Accept: zero underruns logged in the long-run test on both devices.
       pivot, list picker, episode details; emulator: each screen, tap → now playing)
 - [x] Now playing redesign (D68): ghost title, reflected artwork, circled controls, speed
       picker (emulator: layout and picker)
+- [x] Artwork depth (D69): floor reflection and blurred backdrop on now playing, side glow on
+      the podcasts list (emulator: both screens)
 - [ ] Developer README and a top-level justfile with the common commands (user, 2026-12-14)
 - [ ] Bug to reproduce (emulator, 2026-12-14): an unsubscribe did nothing (no error) while
       automatic downloads ran for that podcast; after restarting the app it worked at once

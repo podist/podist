@@ -31,6 +31,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import java.text.NumberFormat
 
 /**
  * An action, the one size everywhere (D64, the user 2026-12-14: "the sizing of that button
@@ -126,19 +127,18 @@ fun ListPicker(
 /** The speeds the speed pickers offer (D68, the user's pick: the common ones, 0.8–2.5x). */
 val SPEED_CHOICES = listOf(0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 2.0f, 2.2f, 2.5f)
 
-/** [speed] as "1.4x", or "1.25x" for the notification's quarter steps. */
+/** [speed] as "1.4x", or "1.25x" for the notification's quarter steps, in the locale's digits. */
 @Composable
 fun speedText(speed: Float): String {
-    val number =
-        String.format(LocalConfiguration.current.locales[0], "%.2f", speed).trimEnd('0').let {
-            if (it.last().isDigit()) {
-                it
-            } else {
-                it +
-                    "0"
+    val locale = LocalConfiguration.current.locales[0]
+    val format =
+        remember(locale) {
+            NumberFormat.getInstance(locale).apply {
+                minimumFractionDigits = 1
+                maximumFractionDigits = 2
             }
         }
-    return stringResource(R.string.value_speed, number)
+    return stringResource(R.string.value_speed, format.format(speed.toDouble()))
 }
 
 /** Where [speed] is in [SPEED_CHOICES]; -1 for one between them (nothing highlighted). */

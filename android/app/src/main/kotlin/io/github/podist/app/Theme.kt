@@ -98,9 +98,9 @@ object Space {
     /** An action's row (D64). */
     val actionRow = 64.dp
 
-    /** Your podcasts' artwork on the library, and the space between them (D66). */
+    /** Your podcasts' artwork on the library, and the space between them (D66, D69). */
     val podcastArt = 56.dp
-    val podcastGap = 20.dp
+    val podcastGap = 32.dp
 
     /** Between a list and the actions after it (D66). */
     val sectionGap = 40.dp

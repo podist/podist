@@ -75,24 +75,28 @@ fun LibraryScreen(
             else ->
                 list.forEach { p ->
                     // Your podcasts first (D66): bigger artwork with its reflection, rows
-                    // further apart than other lists.
-                    Row(
+                    // further apart than other lists (D69: further still).
+                    Box(
                         Modifier
                             .fillMaxWidth()
                             .tiltPressable { model.screen = Screen.Podcast(p) }
-                            .padding(end = Space.margin, top = Space.podcastGap / 2, bottom = Space.podcastGap / 2),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(top = Space.podcastGap / 2, bottom = Space.podcastGap / 2),
                     ) {
                         val px = with(LocalDensity.current) { Space.podcastArt.roundToPx() }
                         val art = rememberArtwork(p.id, px) { core.podcastArtwork(p.id, ArtworkSize.SMALL) }
-                        ReflectedArtwork(art, Space.podcastArt)
-                        Spacer(Modifier.width(Space.rowGap / 2))
-                        BasicText(
-                            p.title.ifBlank { p.feedUrl },
-                            style = Type.listTitle,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        // The player's depth, turned sideways (D69): the blurred artwork glows
+                        // out behind the name, and the artwork's edge is mirrored beside it.
+                        SideGlow(art, Modifier.matchParentSize())
+                        Row(Modifier.padding(end = Space.margin), verticalAlignment = Alignment.CenterVertically) {
+                            ReflectedArtwork(art, Space.podcastArt)
+                            Spacer(Modifier.width(Space.rowGap / 2))
+                            BasicText(
+                                p.title.ifBlank { p.feedUrl },
+                                style = Type.listTitle,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
         }
