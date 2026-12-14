@@ -111,7 +111,8 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
   are Kotlin strings. Browsers are told "in progress" and "new" changed when listening stops
   or the episode changes; podcast list changes (subscribe, refresh) notify from M10.
 - Browse items use the 512 px artwork.
-- M10: `automotive_app_desc.xml`, voice search, help text (06).
+- `automotive_app_desc.xml` is in (D74, pulled forward from M10); M10: voice search, help text
+  (06). Android Lint's `MissingIntentFilterForMediaSearch` is suppressed until voice search.
 - Do not use the Car App Library: apps built on it reportedly won't run in Android Auto
   unless installed from Google Play.
 - F-Droid users must enable "Unknown sources" in Android Auto developer settings
