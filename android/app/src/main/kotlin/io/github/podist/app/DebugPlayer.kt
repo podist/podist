@@ -30,7 +30,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
@@ -220,7 +219,7 @@ private fun Control(
 ) {
     BasicText(
         label,
-        style = style.copy(fontSize = 22.sp),
+        style = style,
         modifier = Modifier.clickable(onClick = onClick).padding(end = 24.dp, top = 8.dp, bottom = 8.dp),
     )
 }

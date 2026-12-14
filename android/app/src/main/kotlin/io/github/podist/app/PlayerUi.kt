@@ -30,7 +30,6 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,7 +43,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -53,17 +51,6 @@ import io.github.podist.app.core.ArtworkSize
 import io.github.podist.app.playback.episodeOf
 import kotlinx.coroutines.delay
 import java.util.Locale
-
-/**
- * 06 tokens the interim screens already use; the full set (font, type scale, user accent)
- * comes with the design pass (M7, D49).
- */
-object Tokens {
-    /** The default accent: only for progress, the active speed, selection, focus. */
-    val accent = Color(0xFFE8559A)
-    val secondary = Color(0xFF8A8A8A)
-    val track = Color(0xFF2C2C2C)
-}
 
 /** What the player views show, read from the Media3 session (the notification's source). */
 data class NowPlaying(
@@ -143,14 +130,14 @@ fun MiniPlayer(
     onOpen: () -> Unit,
 ) {
     val loading = rememberLoadingProgress(core, episodeOf(now.mediaId), now.buffering)
-    Column(Modifier.fillMaxWidth().background(Color.Black)) {
+    Column(Modifier.fillMaxWidth().background(Palette.background)) {
         ProgressLine(now, Modifier.fillMaxWidth().height(2.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(
                 Modifier
                     .weight(1f)
                     .clickable(onClick = onOpen)
-                    .padding(start = 20.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = Space.margin, top = 8.dp, bottom = 8.dp),
             ) {
                 BasicText(
                     now.title,
@@ -169,7 +156,7 @@ fun MiniPlayer(
                     second
                         .filter { it.isNotEmpty() }
                         .joinToString(stringResource(R.string.list_separator)),
-                    style = style.copy(color = Tokens.secondary, fontSize = 12.sp),
+                    style = Type.meta,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -194,20 +181,20 @@ fun NowPlayingScreen(
         BasicText(stringResource(R.string.player_nothing), style = style)
         return
     }
-    Column(Modifier.fillMaxSize().padding(end = 20.dp)) {
+    Column(Modifier.fillMaxSize().padding(end = Space.margin)) {
         // The top gives way first: the controls below keep their size (06), so a long title
         // or a large font never pushes them off the screen.
         Column(Modifier.weight(1f)) {
-            BasicText(now.podcast, style = style.copy(color = Tokens.secondary, fontSize = 15.sp), maxLines = 1)
+            BasicText(now.podcast, style = Type.body.copy(color = Palette.secondary), maxLines = 1)
             Spacer(Modifier.height(8.dp))
-            BasicText(now.title, style = style.copy(fontSize = 28.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
-            now.error?.let { BasicText(it, style = style.copy(fontSize = 15.sp), modifier = Modifier.padding(top = 16.dp)) }
+            BasicText(now.title, style = Type.title, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            now.error?.let { BasicText(it, style = Type.body, modifier = Modifier.padding(top = 16.dp)) }
             // While a stream catches up with where it plays: how far it has got (D55).
             val loading = rememberLoadingProgress(core, episodeOf(now.mediaId), now.buffering)
             if (now.buffering) {
                 BasicText(
                     loadingText(loading, now.positionMs, now.durationMs.takeIf { it != C.TIME_UNSET }),
-                    style = style.copy(color = Tokens.secondary, fontSize = 15.sp),
+                    style = Type.body.copy(color = Palette.secondary),
                     modifier = Modifier.padding(top = 16.dp),
                 )
             }
@@ -215,7 +202,7 @@ fun NowPlayingScreen(
             if (skippedIntro) {
                 BasicText(
                     stringResource(R.string.player_from_start),
-                    style = style.copy(color = Tokens.secondary, fontSize = 15.sp),
+                    style = Type.body.copy(color = Palette.secondary),
                     modifier = Modifier.clickable { controller.seekTo(0) }.padding(top = 16.dp, bottom = 8.dp),
                 )
             }
@@ -235,7 +222,7 @@ fun NowPlayingScreen(
         }
         SeekBar(now, controller)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val meta = style.copy(color = Tokens.secondary, fontSize = 12.sp)
+            val meta = Type.meta
             BasicText(formatClock(now.positionMs), style = meta)
             val left = if (now.durationMs == C.TIME_UNSET) null else (now.durationMs - now.positionMs).coerceAtLeast(0)
             BasicText(left?.let { stringResource(R.string.player_left, formatClock(it)) }.orEmpty(), style = meta)
@@ -260,7 +247,7 @@ fun NowPlayingScreen(
             ) { drawSkip(back = false) }
         }
         Spacer(Modifier.height(16.dp))
-        SpeedControl(now.speed, style) { controller.setPlaybackSpeed(it) }
+        SpeedControl(now.speed) { controller.setPlaybackSpeed(it) }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -272,9 +259,10 @@ private fun ProgressLine(
     modifier: Modifier,
 ) {
     val fraction = fraction(now)
+    val color = accent
     Canvas(modifier) {
-        drawRect(Tokens.track)
-        drawRect(Tokens.accent, size = size.copy(width = size.width * fraction))
+        drawRect(Palette.ghost)
+        drawRect(color, size = size.copy(width = size.width * fraction))
     }
 }
 
@@ -316,9 +304,10 @@ private fun SeekBar(
             },
         contentAlignment = Alignment.Center,
     ) {
+        val color = accent
         Canvas(Modifier.fillMaxWidth().height(2.dp)) {
-            drawRect(Tokens.track)
-            drawRect(Tokens.accent, size = size.copy(width = size.width * shown))
+            drawRect(Palette.ghost)
+            drawRect(color, size = size.copy(width = size.width * shown))
         }
     }
 }
@@ -327,7 +316,6 @@ private fun SeekBar(
 @Composable
 private fun SpeedControl(
     speed: Float,
-    style: TextStyle,
     set: (Float) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
@@ -335,7 +323,7 @@ private fun SpeedControl(
         Control(stringResource(R.string.player_slower), 64.dp, { step(-0.1f) }) { drawMinus() }
         BasicText(
             stringResource(R.string.player_speed, speed),
-            style = style.copy(color = Tokens.accent, fontSize = 19.sp),
+            style = Type.item.copy(color = accent),
             modifier = Modifier.padding(horizontal = 16.dp),
         )
         Control(stringResource(R.string.player_faster), 64.dp, { step(0.1f) }) { drawPlus() }
@@ -385,13 +373,13 @@ private fun DrawScope.drawPlay() {
             lineTo(size.width * 0.15f, size.height)
             close()
         }
-    drawPath(p, Color.White)
+    drawPath(p, Palette.primary)
 }
 
 private fun DrawScope.drawPause() {
     val bar = size.width * 0.28f
-    drawRect(Color.White, topLeft = Offset(size.width * 0.12f, 0f), size = size.copy(width = bar))
-    drawRect(Color.White, topLeft = Offset(size.width * 0.60f, 0f), size = size.copy(width = bar))
+    drawRect(Palette.primary, topLeft = Offset(size.width * 0.12f, 0f), size = size.copy(width = bar))
+    drawRect(Palette.primary, topLeft = Offset(size.width * 0.60f, 0f), size = size.copy(width = bar))
 }
 
 /** Two arrowheads pointing back or forward. */
@@ -407,7 +395,7 @@ private fun DrawScope.drawSkip(back: Boolean) {
                 lineTo(x0, size.height * 0.85f)
                 close()
             },
-            Color.White,
+            Palette.primary,
         )
     }
     head(0f)
@@ -415,12 +403,12 @@ private fun DrawScope.drawSkip(back: Boolean) {
 }
 
 private fun DrawScope.drawMinus() {
-    drawRect(Color.White, topLeft = Offset(0f, size.height * 0.45f), size = size.copy(height = size.height * 0.1f))
+    drawRect(Palette.primary, topLeft = Offset(0f, size.height * 0.45f), size = size.copy(height = size.height * 0.1f))
 }
 
 private fun DrawScope.drawPlus() {
     drawMinus()
-    drawRect(Color.White, topLeft = Offset(size.width * 0.45f, 0f), size = size.copy(width = size.width * 0.1f))
+    drawRect(Palette.primary, topLeft = Offset(size.width * 0.45f, 0f), size = size.copy(width = size.width * 0.1f))
 }
 
 private fun fraction(now: NowPlaying): Float =

@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
@@ -41,7 +43,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
@@ -83,10 +84,10 @@ fun LibraryScreen(
 
     val link = style.copy(color = LINK)
     Column {
-        BasicText(stringResource(R.string.library_title), style = style.copy(fontSize = 34.sp))
+        BasicText(stringResource(R.string.library_title), style = Type.title)
         Action(stringResource(R.string.library_search), link) { model.screen = Screen.Search }
         Spacer(Modifier.height(8.dp))
-        BasicText(stringResource(R.string.library_feed_url), style = style.copy(fontSize = 15.sp))
+        BasicText(stringResource(R.string.library_feed_url), style = Type.body)
         BasicTextField(
             value = url,
             onValueChange = { url = it },
@@ -97,8 +98,8 @@ fun LibraryScreen(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(end = 20.dp)
-                    .border(1.dp, Color.Gray)
+                    .padding(end = Space.margin)
+                    .border(1.dp, Palette.secondary)
                     .padding(8.dp),
         )
         Row {
@@ -132,17 +133,17 @@ fun LibraryScreen(
                     // Row artwork: 44 dp, square, no rounded corners (06).
                     // Rows 14 dp apart (06).
                     Row(Modifier.padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val px = with(LocalDensity.current) { 44.dp.roundToPx() }
+                        val px = with(LocalDensity.current) { Space.rowArt.roundToPx() }
                         val art = rememberArtwork(p.id, px) { core.podcastArtwork(p.id, ArtworkSize.SMALL) }
-                        Box(Modifier.size(44.dp)) { Artwork(art, Modifier.size(44.dp)) }
-                        Spacer(Modifier.width(14.dp))
+                        Box(Modifier.size(Space.rowArt)) { Artwork(art, Modifier.size(Space.rowArt)) }
+                        Spacer(Modifier.width(Space.rowGap))
                         Action(p.title.ifBlank { p.feedUrl }, link) { model.screen = Screen.Podcast(p) }
                     }
                 }
         }
         Spacer(Modifier.height(24.dp))
         Action(stringResource(R.string.library_downloads), link) { model.screen = Screen.Downloads }
-        Action(stringResource(R.string.library_debug_player), link.copy(fontSize = 15.sp)) {
+        Action(stringResource(R.string.library_debug_player), link.copy(fontSize = Type.body.fontSize)) {
             model.screen = Screen.Debug
         }
     }
@@ -159,13 +160,13 @@ fun SearchScreen(
 ) {
     var term by rememberSaveable { mutableStateOf(model.searchTerm) }
     val link = style.copy(color = LINK)
-    val dim = style.copy(color = Color.Gray, fontSize = 15.sp)
+    val dim = Type.body.copy(color = Palette.secondary)
     LaunchedEffect(Unit) {
         model.clearNotice()
         model.reload()
     }
     Column {
-        BasicText(stringResource(R.string.search_title), style = style.copy(fontSize = 34.sp))
+        BasicText(stringResource(R.string.search_title), style = Type.title)
         Spacer(Modifier.height(16.dp))
         BasicTextField(
             value = term,
@@ -178,8 +179,8 @@ fun SearchScreen(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(end = 20.dp)
-                    .border(1.dp, Color.Gray)
+                    .padding(end = Space.margin)
+                    .border(1.dp, Palette.secondary)
                     .padding(8.dp),
         )
         Action(stringResource(R.string.search_go), link) { if (term.isNotBlank()) model.search(term) }
@@ -203,7 +204,7 @@ fun SearchScreen(
                 BasicText(stringResource(R.string.search_nothing), style = style)
             else ->
                 results.forEach { r ->
-                    Column(Modifier.padding(bottom = 12.dp, end = 20.dp)) {
+                    Column(Modifier.padding(bottom = 12.dp, end = Space.margin)) {
                         BasicText(r.title, style = style)
                         val details =
                             listOfNotNull(
@@ -283,9 +284,11 @@ private fun PodcastSettingsSection(
             for ((label, step) in listOf(R.string.settings_slower to -0.1f, R.string.settings_faster to 0.1f)) {
                 BasicText(
                     stringResource(label),
-                    style = link.copy(fontSize = 22.sp),
+                    style = link.copy(fontSize = Type.item.fontSize),
                     modifier =
                         Modifier
+                            .heightIn(min = Space.touch)
+                            .wrapContentHeight()
                             .clickable {
                                 // Steps of 0.1x within 0.5–3.0x (06); rounded so steps don't drift.
                                 val next = (Math.round((s.speed + step) * 10) / 10f).coerceIn(0.5f, 3.0f)
@@ -424,7 +427,7 @@ fun PodcastScreen(
             error = Notice.Failed(e.failure(), e.message.orEmpty())
         }
     }
-    val dim = style.copy(color = Color.Gray, fontSize = 15.sp)
+    val dim = Type.body.copy(color = Palette.secondary)
     val link = dim.copy(color = LINK)
     val list = episodes
     val separator = stringResource(R.string.list_separator)
@@ -432,14 +435,14 @@ fun PodcastScreen(
     // and only they follow the player's state while it plays.
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, top = 20.dp, bottom = 20.dp),
+        contentPadding = PaddingValues(start = Space.margin, top = 20.dp, bottom = 20.dp),
     ) {
         item(key = "header") {
             Column {
                 val px = with(LocalDensity.current) { 160.dp.roundToPx() }
                 val art = rememberArtwork(podcast.id, px) { core.podcastArtwork(podcast.id, ArtworkSize.MEDIUM) }
                 Artwork(art, Modifier.padding(bottom = 12.dp).size(160.dp))
-                BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = style.copy(fontSize = 28.sp))
+                BasicText(podcast.title.ifBlank { podcast.feedUrl }, style = Type.title)
                 settings?.let { s -> PodcastSettingsSection(s, dim, link, ::change, core, podcast.id, model) }
                 Spacer(Modifier.height(16.dp))
                 val podcastFailure = model.podcastFailure?.takeIf { it.first == podcast.id }?.second
@@ -448,7 +451,7 @@ fun PodcastScreen(
             }
         }
         items(list.orEmpty(), key = { it.id }) { e ->
-            Column(Modifier.padding(bottom = 12.dp, end = 20.dp)) {
+            Column(Modifier.padding(bottom = 12.dp, end = Space.margin)) {
                 BasicText(
                     e.title.ifBlank { stringResource(R.string.podcast_untitled) },
                     style = style,
@@ -471,7 +474,7 @@ fun PodcastScreen(
                             PlaybackState.ENDED -> stringResource(R.string.episode_finished)
                             PlaybackState.IDLE -> null
                         }
-                    text?.let { BasicText(it, style = style.copy(color = LINK, fontSize = 15.sp)) }
+                    text?.let { BasicText(it, style = Type.body.copy(color = LINK)) }
                 }
                 val details = listOfNotNull(formatDate(e.publishedAt), durationText(e.durationMs))
                 if (details.isNotEmpty()) BasicText(details.joinToString(separator), style = dim)
@@ -539,7 +542,7 @@ private fun Action(
 ) {
     BasicText(
         label,
-        style = style.copy(fontSize = 22.sp),
+        style = style,
         modifier = Modifier.clickable(onClick = onClick).padding(end = 24.dp, top = 8.dp, bottom = 8.dp),
     )
 }

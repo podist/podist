@@ -20,3 +20,10 @@ if ! (cd "$dir" && shasum -a 256 -c --quiet SHA256SUMS); then
   echo "vendored files in $dir differ from upstream $want"
   exit 1
 fi
+
+# The Selawik font (D62): byte-identical to the upstream release recorded there.
+fonts=android/app/third_party/selawik
+if ! (cd "$fonts" && shasum -a 256 -c --quiet SHA256SUMS); then
+  echo "the Selawik fonts differ from upstream $(cat "$fonts/VERSION"); see $fonts/README.md"
+  exit 1
+fi
