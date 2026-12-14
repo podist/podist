@@ -115,6 +115,7 @@ fun DownloadsScreen(
                         val all = selected.containsAll(finished)
                         Box(
                             Modifier.fillMaxWidth().heightIn(min = Space.touch).tiltPressable {
+                                kept = 0
                                 selected = if (all) emptySet() else finished
                             },
                             contentAlignment = Alignment.CenterStart,

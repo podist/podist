@@ -88,8 +88,8 @@ no rounded corners. Touch targets ≥48 dp.
    "count as played when this much is left", skip intro (off · 15 · 30 · 45 s · 1 · 1:30 · 2 ·
    2:30 · 3 · 4 · 5 min, D67),
    snap to nearest pause (only when skip intro is on), smart single tap (default / on / off).
-   Moving between screens animates (D72): going deeper, the old screen fades out (90 ms) and
-   the new one rises 1/16 of its height into place as it fades in (200 ms); coming back, it
+   Moving between screens animates (D72): going deeper, the old screen fades out (90 ms) as
+   the new one rises 1/16 of its height into place and fades in (200 ms); coming back, it
    sinks in. List pickers rise in the same way. No refresh summary: failures are toasts (D72).
 3. Now playing slides up from the mini player (250 ms) and back down on back; a drag down
    follows the finger and closes past a quarter of the way or on a fling; a swipe up on the

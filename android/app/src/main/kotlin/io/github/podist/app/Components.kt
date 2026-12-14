@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -173,14 +175,22 @@ fun FailureToast(
     failure: Notice.Failed?,
     shown: () -> Unit,
 ) {
-    // The same failure again (a reload failing the same way) isn't toasted again.
+    // The same failure again soon after (reloads failing the same way) isn't toasted again;
+    // later (a retry), it is.
     var last by remember { mutableStateOf<Notice.Failed?>(null) }
+    var lastAt by remember { mutableLongStateOf(0L) }
     val f = failure ?: return
     val text = failureText(f.failure, f.detail)
     val context = LocalContext.current
     LaunchedEffect(f) {
-        if (f != last) Toast.makeText(context, text, Toast.LENGTH_LONG).show()
-        last = f
+        val now = SystemClock.elapsedRealtime()
+        if (f != last || now - lastAt > REPEAT_TOAST_MS) {
+            Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+            last = f
+            lastAt = now
+        }
         shown()
     }
 }
+
+private const val REPEAT_TOAST_MS = 10_000L

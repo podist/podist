@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -102,8 +101,6 @@ fun PodcastScreen(
     // Episodes picked with a long press, for one action on them all (D72).
     var selected by remember(podcast.id) { mutableStateOf(emptySet<Long>()) }
     var reloads by remember { mutableIntStateOf(0) }
-    // One scroll position however the pivot's pages loop.
-    val episodeList = rememberLazyListState()
     val shown = if (showPlayed) episodes.orEmpty() else episodes.orEmpty().filter { !it.played }
     // What's no longer shown (hidden as played, or gone in a reload) isn't selected.
     LaunchedEffect(shown) { selected = selected.filter { id -> shown.any { it.id == id } }.toSet() }
@@ -162,12 +159,12 @@ fun PodcastScreen(
             val pivot = rememberPivotState(labels.size, 0)
             // Selecting belongs to the episodes page: leaving it ends it (the bar would cover
             // settings, and back would clear a selection out of sight).
-            val onEpisodes = pivot.pivotPage(labels.size) == 0
+            // Settled: a drag that snaps back keeps the selection.
+            val onEpisodes = pivot.settledPage.mod(labels.size) == 0
             LaunchedEffect(onEpisodes) { if (!onEpisodes) selected = emptySet() }
             PivotScreen(labels, pivot, Modifier.weight(1f)) { page ->
                 if (page == 0) {
                     EpisodesPage(
-                        episodeList,
                         core,
                         model,
                         player,
@@ -259,7 +256,6 @@ private const val PLAYED_ALPHA = 0.45f
 
 @Composable
 private fun EpisodesPage(
-    list: LazyListState,
     core: App,
     model: LibraryModel,
     player: io.github.podist.app.core.PlayerState?,
@@ -275,10 +271,12 @@ private fun EpisodesPage(
 ) {
     val played = episodes.orEmpty().count { it.played }
     val shown = if (showPlayed) episodes.orEmpty() else episodes.orEmpty().filter { !it.played }
-    // The played line arriving above the first row lands just out of sight (a list keeps
-    // its first row in place): near the top, bring it into view.
-    LaunchedEffect(played > 0) {
-        if (played > 0 && list.firstVisibleItemIndex <= 1) list.scrollToItem(0)
+    val list = rememberLazyListState()
+    // The top line (played, or select all) arriving above the first row lands just out of
+    // sight (a list keeps its first row in place): near the top, bring it into view.
+    val topLine = selected.isNotEmpty() || played > 0
+    LaunchedEffect(topLine) {
+        if (topLine && list.firstVisibleItemIndex <= 1) list.scrollToItem(0)
     }
     LazyColumn(
         Modifier.fillMaxSize(),

@@ -431,5 +431,6 @@ suspend fun restoreLastPlayed(
     // Something may have started meanwhile.
     if (controller.currentMediaItem != null) return
     val at = last.positionMs.toLong()
-    controller.setMediaItem(episodeItem(last.episode, last.title, last.podcastTitle, at), at)
+    // No start position: Rust picks where it starts on load (resume, skip intro, R15).
+    controller.setMediaItem(episodeItem(last.episode, last.title, last.podcastTitle, at))
 }

@@ -56,6 +56,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
 import io.github.podist.app.core.ArtworkSize
+import io.github.podist.app.playback.EXTRA_POSITION
 import io.github.podist.app.playback.episodeOf
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -94,7 +95,13 @@ fun rememberNowPlaying(controller: MediaController?): NowPlaying? {
                     c.playbackState != Player.STATE_ENDED &&
                     c.playbackState != Player.STATE_IDLE,
             buffering = c.playbackState == Player.STATE_BUFFERING,
-            positionMs = c.currentPosition,
+            // Not loaded yet (restored on open, D72): where it will resume.
+            positionMs =
+                if (c.playbackState == Player.STATE_IDLE && c.playerError == null) {
+                    meta.extras?.getLong(EXTRA_POSITION, c.currentPosition) ?: c.currentPosition
+                } else {
+                    c.currentPosition
+                },
             durationMs = c.duration,
             speed = c.playbackParameters.speed,
             error = c.playerError?.message,
@@ -423,7 +430,7 @@ private fun PlayPause(
             controller.pause()
         } else {
             // Restored but not loaded yet (D72): load it now.
-            if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
+            if (controller.playbackState == Player.STATE_IDLE && controller.playerError == null) controller.prepare()
             controller.play()
         }
     }
