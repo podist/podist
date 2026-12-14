@@ -257,6 +257,22 @@ class RustPlayer(
         return handled(core.pause())
     }
 
+    /**
+     * Nothing loaded any more (its podcast was unsubscribed, D75): the session shows no item.
+     * Not a Media3 command: offering item changes would invite queue editing from any
+     * controller.
+     */
+    fun clear() {
+        item = null
+        error = null
+        loaded = false
+        lastLoad = ULong.MAX_VALUE
+        suppressed = false
+        focus.release()
+        core.pause()
+        invalidateState()
+    }
+
     /** A future that completes once Rust has handled command [number]. */
     private fun handled(number: ULong): ListenableFuture<Unit> {
         if ((rust?.lastCommand ?: 0uL) >= number) return Futures.immediateFuture(Unit)

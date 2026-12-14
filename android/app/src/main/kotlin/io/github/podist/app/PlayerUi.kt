@@ -271,11 +271,13 @@ fun NowPlayingScreen(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = Space.margin)
-                        .pointerInput(controller) { detectTapGestures(onDoubleTap = { togglePlay(now1, controller) }) },
+                        .padding(horizontal = Space.margin),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ReflectedArtwork(art, minOf(maxWidth, maxHeight / (1 + REFLECTION) - 4.dp).coerceAtLeast(0.dp), Reflection.FLOOR)
+                    val side = minOf(maxWidth, maxHeight / (1 + REFLECTION) - 4.dp).coerceAtLeast(0.dp)
+                    Box(Modifier.pointerInput(controller) { detectTapGestures(onDoubleTap = { togglePlay(now1, controller) }) }) {
+                        ReflectedArtwork(art, side, Reflection.FLOOR)
+                    }
                 }
             }
             Column(Modifier.padding(horizontal = Space.margin)) {
@@ -413,10 +415,14 @@ private fun SeekBar(
             // TalkBack: where it is, and swipe up/down (or set) to move (08: operable end to end).
             .semantics {
                 contentDescription = description
-                progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f, steps = 0)
-                setProgress { target ->
-                    seek(target.coerceIn(0f, 1f))
-                    true
+                // Whole percent: fewer updates for TalkBack to announce while it plays.
+                val known = duration != C.TIME_UNSET && duration > 0
+                if (known) {
+                    progressBarRangeInfo = ProgressBarRangeInfo(Math.round(shown * PERCENT) / PERCENT, 0f..1f, steps = 0)
+                    setProgress { target ->
+                        seek(target.coerceIn(0f, 1f))
+                        true
+                    }
                 }
             }.pointerInput(Unit) {
                 detectTapGestures { offset -> seek(offset.x / size.width) }
@@ -498,6 +504,8 @@ private fun Control(
 }
 
 private val RING_STROKE = 2.dp
+
+private const val PERCENT = 100f
 
 /** The ghost title: larger than a pivot header, background more than text; faint white over the backdrop. */
 private val GHOST_SIZE = 80.sp

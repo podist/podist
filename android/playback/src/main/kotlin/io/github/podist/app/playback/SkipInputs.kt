@@ -13,7 +13,7 @@ import io.github.podist.app.core.SkipDirection
  */
 @OptIn(UnstableApi::class)
 class SkipInputs(
-    private val player: RustPlayer,
+    val player: RustPlayer,
 ) : ForwardingPlayer(player) {
     override fun seekBack() = player.skip(SkipDirection.BACK)
 

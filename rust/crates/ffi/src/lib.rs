@@ -866,6 +866,21 @@ impl App {
         .await
     }
 
+    /// Whether `episode` is still in the library (D75: the player drops one whose podcast was
+    /// unsubscribed). Only a missing episode is `false`; a failing library is an error.
+    ///
+    /// # Errors
+    /// [`AppError::Internal`] if the library fails.
+    pub async fn episode_exists(&self, episode: i64) -> Result<bool, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || match library.episode_details(episode) {
+            Ok(_) => Ok(true),
+            Err(LibraryError::NotFound) => Ok(false),
+            Err(e) => Err(e.into()),
+        })
+        .await
+    }
+
     /// An episode's details (D67): its podcast, description and where you are with it.
     ///
     /// # Errors
@@ -2808,6 +2823,8 @@ mod tests {
         let BrowseItem::Episode { id: first, .. } = &new[0] else {
             panic!("an episode: {:?}", new[0]);
         };
+        assert!(app.episode_exists(*first).await.unwrap());
+        assert!(!app.episode_exists(999).await.unwrap());
         let details = app.episode_details(*first).await.unwrap();
         assert_eq!(details.podcast, id);
         assert!(app.episode_details(999).await.is_err());

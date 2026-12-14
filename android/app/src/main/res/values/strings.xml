@@ -52,7 +52,7 @@
     <string name="player_pause">pause</string>
     <string name="player_back">skip back</string>
     <string name="player_forward">skip forward</string>
-    <string name="player_seek">position: tap or drag to seek</string>
+    <string name="player_seek">position</string>
     <string name="player_left">−%1$s</string>
     <plurals name="podcast_new_episodes">
         <item quantity="one">%1$d new</item>
