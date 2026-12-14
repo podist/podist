@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -137,7 +138,20 @@ fun MiniPlayer(
     onOpen: () -> Unit,
 ) {
     val loading = rememberLoadingProgress(core, episodeOf(now.mediaId), now.buffering)
-    Column(Modifier.fillMaxWidth().background(Palette.background)) {
+    val open by rememberUpdatedState(onOpen)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Palette.background)
+            // A swipe up opens now playing too (D71): it slides up from here.
+            .pointerInput(Unit) {
+                var up = 0f
+                detectVerticalDragGestures(onDragStart = { up = 0f }, onDragEnd = { if (up > MINI_SWIPE.toPx()) open() }) { change, dy ->
+                    change.consume()
+                    up -= dy
+                }
+            },
+    ) {
         ProgressLine(now, Modifier.fillMaxWidth().height(2.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             // The episode's artwork, and a little taller than a list row (D67).
@@ -186,6 +200,9 @@ fun MiniPlayer(
 /** The mini player's artwork and its play/pause target (D67: taller than before). */
 private val MINI_ART = 56.dp
 private val MINI_TARGET = 76.dp
+
+/** How far up a swipe on the mini player goes to open now playing. */
+private val MINI_SWIPE = 24.dp
 
 /**
  * 06 now playing (D68, the user's pick): the podcast as a ghost title bleeding off the right

@@ -25,7 +25,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -36,6 +35,7 @@ import io.github.podist.app.core.AppException
 import io.github.podist.app.core.version
 import io.github.podist.app.playback.EXTRA_OPEN_PLAYER
 import io.github.podist.app.playback.PlayerEvents
+import io.github.podist.app.playback.episodeOf
 import kotlinx.coroutines.delay
 
 /** M0 check URL: the search API host the app will use (03). */
@@ -141,27 +141,18 @@ private fun Root(app: PodistApplication) {
                     }
                 }
             }
-            if (screen == Screen.NowPlaying) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        // Takes every touch, so none reaches the screen underneath (still
-                        // composed for back). It only watches, consuming nothing, so its own
-                        // controls work as before.
-                        .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-                        .background(Palette.background),
-                ) {
-                    val rust by app.events.playerState.collectAsState()
-                    NowPlayingScreen(
-                        now,
-                        controller,
-                        style,
-                        skippedIntro = rust?.skippedIntroMs != null,
-                        core = app.core,
-                        openPodcast = { episode -> model?.openPodcastOf(episode) },
-                        openEpisode = { episode -> model?.screen = Screen.EpisodeDetails(episode, Screen.NowPlaying) },
-                    )
-                }
+            // Now playing slides up over the screen it was opened from (D71).
+            PlayerSheet(open = screen == Screen.NowPlaying, onClose = { model?.back() }) {
+                val rust by app.events.playerState.collectAsState()
+                NowPlayingScreen(
+                    now,
+                    controller,
+                    style,
+                    skippedIntro = rust?.skippedIntroMs != null,
+                    core = app.core,
+                    openPodcast = { episode -> model?.openPodcastOf(episode) },
+                    openEpisode = { episode -> model?.screen = Screen.EpisodeDetails(episode, Screen.NowPlaying) },
+                )
             }
         }
         if (model != null && now != null && controller != null && screen != Screen.NowPlaying) {
@@ -259,7 +250,7 @@ private fun LibraryPivot(
                     if (model.refreshing) ProgressDots(Modifier.padding(top = 2.dp))
                 }
             1 -> NewPage(core, model, controller, playing, newList)
-            else -> DownloadsScreen(core, model, controller, style, downloadsList)
+            else -> DownloadsScreen(core, model, controller, style, playing?.let(::episodeOf), downloadsList)
         }
     }
 }

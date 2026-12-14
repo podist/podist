@@ -44,6 +44,7 @@ CREATE TABLE episode_state (                -- never written by feed refresh (L2
   played_at        INTEGER,
   last_listened_at INTEGER,
   kept             INTEGER NOT NULL DEFAULT 0,
+  declined         INTEGER NOT NULL DEFAULT 0,  -- v2 (D71): the user deleted its download
   state_updated_at INTEGER NOT NULL,
   PRIMARY KEY (subscription_id, guid)
 );

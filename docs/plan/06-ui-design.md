@@ -60,6 +60,12 @@ no rounded corners. Touch targets ≥48 dp.
 
 ## Screens
 1. Library pivot: `podcasts` · `new` · `downloads`; podcasts filter: all / downloaded / in progress.
+   Under the header, 96 dp of space (D71: tall phones put the first rows out of reach) holding
+   the current page's label mirrored, faint (14%) and fading out within 40% of the space, so only
+   the letters' feet show (the user: legible upside-down text distracts), like a floor reflection. `new` rows
+   show one line of title (D71). `downloads`: a long press selects a finished download, taps
+   add or remove others, one "delete N" at the bottom (with cancel; back also leaves
+   selecting) deletes them (D71).
    No episode-order indicators here. `podcasts`: your podcasts (56 dp artwork standing on
    its floor reflection, as on now playing, D70; the name lines up with the artwork, with
    "N new" in the accent under it: its episodes on `new` by the same rule, uncapped (`new` lists 30); rows 16 dp apart), then search and
@@ -78,7 +84,9 @@ no rounded corners. Touch targets ≥48 dp.
    "count as played when this much is left", skip intro (off · 15 · 30 · 45 s · 1 · 1:30 · 2 ·
    2:30 · 3 · 4 · 5 min, D67),
    snap to nearest pause (only when skip intro is on), smart single tap (default / on / off).
-3. Now playing (D68): the podcast as a ghost title (80 sp, lowercase, clipped by the right
+3. Now playing slides up from the mini player (250 ms) and back down on back; a drag down
+   follows the finger and closes past a quarter of the way or on a fling; a swipe up on the
+   mini player opens it too (D71). Now playing (D68): the podcast as a ghost title (80 sp, lowercase, clipped by the right
    edge), the artwork centered as large as fits, standing on its reflection below (D69), all
    over the artwork blurred and darkened as a backdrop (darker toward the controls), the
    episode title (opens its

@@ -1283,10 +1283,32 @@ impl App {
     pub async fn download_now(&self, episode: i64) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.run(async move {
+            // Asked for: automatic downloads may want it again (D71).
+            library.set_declined(episode, false)?;
             library.download(episode).await?;
             Ok(())
         })
         .await
+    }
+
+    /// Deletes the downloads the user picked (D71), except `holding` and the player's open
+    /// episode: they're
+    /// marked declined, so automatic downloads leave them alone until the user downloads one
+    /// again. Returns the ones deleted.
+    ///
+    /// # Errors
+    /// [`AppError::Internal`] if the library fails.
+    pub async fn delete_downloads(
+        &self,
+        episodes: Vec<i64>,
+        holding: Vec<i64>,
+    ) -> Result<Vec<i64>, AppError> {
+        let library = Arc::clone(&self.library);
+        // Also the episode the player has open: Kotlin's view of it can lag (D71).
+        let mut holding = holding;
+        holding.extend(self.held_episode());
+        self.blocking(move || Ok(library.delete_by_user(&episodes, &holding)?))
+            .await
     }
 
     /// M0 check that TLS works on the device: GET `url` and return the HTTP status code.
@@ -2010,6 +2032,12 @@ mod tests {
         assert_eq!(downloads[0].bytes, downloads[0].total);
         assert!(downloads[0].bytes.is_some());
         assert_eq!(app.download_progress(999), None);
+        // The user deletes it (D71): held by the player, it stays; otherwise it goes.
+        let id = downloads[0].id;
+        let kept = app.delete_downloads(vec![id], vec![id]).await.unwrap();
+        assert_eq!(kept, Vec::<i64>::new());
+        assert_eq!(app.delete_downloads(vec![id], vec![]).await.unwrap(), [id]);
+        assert_eq!(app.downloads().await.unwrap(), Vec::<DownloadItem>::new());
         let err = app.download_now(999).await.unwrap_err();
         assert!(matches!(err, AppError::Internal(_)), "{err:?}");
         let err = AppError::from(LibraryError::Download(

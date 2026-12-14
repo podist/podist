@@ -40,6 +40,8 @@ pub struct Episode {
     pub failed_at: Option<i64>,
     /// Its file's length, or the feed's (an estimate) when not downloaded.
     pub bytes: Option<u64>,
+    /// The user deleted its download: never downloaded automatically (D71).
+    pub declined: bool,
 }
 
 /// A podcast, its settings and its episodes in its effective order (03).
@@ -102,6 +104,8 @@ pub struct Plan {
 /// Why a download is deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delete {
+    /// The user deleted it (D71).
+    Asked,
     /// Played more than a day ago.
     Played,
     /// Unplayed, not wanted, untouched for 30 days.
@@ -135,8 +139,14 @@ fn reclaimable(inputs: &Inputs, e: &Episode) -> bool {
 #[must_use]
 pub fn wanted(inputs: &Inputs) -> Vec<(i64, Want)> {
     let mut out: Vec<(i64, Want)> = Vec::new();
+    // What the user deleted isn't wanted, whatever the reason (D71).
+    let declined: Vec<i64> = all_episodes(inputs)
+        .iter()
+        .filter(|e| e.declined)
+        .map(|e| e.id)
+        .collect();
     let mut add = |id: i64, why: Want| {
-        if !out.iter().any(|&(i, _)| i == id) {
+        if !declined.contains(&id) && !out.iter().any(|&(i, _)| i == id) {
             out.push((id, why));
         }
     };
@@ -171,7 +181,8 @@ pub fn wanted(inputs: &Inputs) -> Vec<(i64, Want)> {
         for e in p
             .episodes
             .iter()
-            .filter(|e| !e.played && fresh(e))
+            // A declined one doesn't take a place: the next one in order does.
+            .filter(|e| !e.played && !e.declined && fresh(e))
             .take(p.keep_downloaded as usize)
         {
             add(e.id, Want::Upcoming);
@@ -302,6 +313,7 @@ mod tests {
             downloaded_at: None,
             failed_at: None,
             bytes: Some(50 * MB),
+            declined: false,
         }
     }
 
@@ -357,6 +369,20 @@ mod tests {
                 (31, Want::Upcoming)
             ]
         );
+    }
+
+    #[test]
+    fn a_declined_episode_is_never_wanted_and_the_next_takes_its_place() {
+        let p = podcast(1, vec![episode(2), episode(3), listened(episode(4), 1, 0)]);
+        let mut i = inputs(vec![p]);
+        i.podcasts[0].order = EpisodeOrder::OldestFirst;
+        i.podcasts[0].keep_downloaded = 1;
+        assert_eq!(wanted(&i), [(2, Want::Upcoming)]);
+        i.podcasts[0].episodes[0].declined = true;
+        assert_eq!(wanted(&i), [(3, Want::Upcoming)]);
+        // Not as the next episode either (D71).
+        i.next = Some(2);
+        assert_eq!(wanted(&i), [(3, Want::Upcoming)]);
     }
 
     #[test]

@@ -121,7 +121,8 @@ private fun NewRow(
             BasicText(
                 e.title.ifBlank { stringResource(R.string.podcast_untitled) },
                 style = Type.item,
-                maxLines = 2,
+                // One line (D71, the user: the page was crowded).
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             val meta = listOfNotNull(e.podcastTitle, formatDate(e.publishedAt), durationText(e.durationMs))

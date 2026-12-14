@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name" translatable="false">podist</string>
     <string name="version_label">podist %1$s</string>
     <string name="https_check_pending">https check…</string>
@@ -58,6 +58,16 @@
     <plurals name="podcast_new_episodes">
         <item quantity="one">%1$d new</item>
         <item quantity="other">%1$d new</item>
+    </plurals>
+    <plurals name="downloads_delete">
+        <item quantity="one">delete %1$d</item>
+        <item quantity="other">delete %1$d</item>
+    </plurals>
+    <!-- Lowercase, like every action (06). -->
+    <string name="downloads_cancel" tools:ignore="ButtonCase">cancel</string>
+    <plurals name="downloads_kept">
+        <item quantity="one">%1$d kept: playing or in use</item>
+        <item quantity="other">%1$d kept: playing or in use</item>
     </plurals>
     <string name="podcast_episodes">episodes</string>
     <string name="podcast_settings">settings</string>
