@@ -227,8 +227,8 @@ fun SideGlow(
     )
 }
 
-private const val GLOW_ALPHA = 0.35f
-private const val GLOW_REACH = 0.75f
+private const val GLOW_ALPHA = 0.16f
+private const val GLOW_REACH = 0.5f
 private const val GLOW_EDGE = 4
 
 /**

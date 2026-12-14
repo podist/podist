@@ -61,7 +61,7 @@ no rounded corners. Touch targets ≥48 dp.
 ## Screens
 1. Library pivot: `podcasts` · `new` · `downloads`; podcasts filter: all / downloaded / in progress.
    No episode-order indicators here. `podcasts`: your podcasts (56 dp artwork with a faint
-   reflection beside it and its blurred colors glowing out behind the name, fading by 3/4 of
+   reflection beside it and its blurred colors glowing out behind the name, faint and fading by half
    the width, D69; rows 32 dp apart), then search and more; pull down to refresh, with running
    dots while it works (D66). `new`: episodes published (undated: first seen, D67) in the last 14 days and never
    listened to, across every podcast, newest first, at most 30 (D66), with artwork (44 dp),
