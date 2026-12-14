@@ -4,11 +4,13 @@ package io.github.podist.app
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -24,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -100,6 +103,27 @@ fun DownloadsScreen(
                             style = dim,
                             modifier = Modifier.padding(top = 16.dp),
                         )
+                    }
+                    // While selecting: all (or none) of the finished ones, at the top in reach (D72).
+                    if (selected.isNotEmpty()) {
+                        val finished =
+                            downloads
+                                .orEmpty()
+                                .filter { it.download == DownloadState.COMPLETE }
+                                .map { it.id }
+                                .toSet()
+                        val all = selected.containsAll(finished)
+                        Box(
+                            Modifier.fillMaxWidth().heightIn(min = Space.touch).tiltPressable {
+                                selected = if (all) emptySet() else finished
+                            },
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            BasicText(
+                                stringResource(if (all) R.string.select_none else R.string.select_all),
+                                style = Type.body.copy(color = color),
+                            )
+                        }
                     }
                     if (downloads?.isEmpty() == true) {
                         BasicText(stringResource(R.string.downloads_empty), style = style, modifier = Modifier.padding(top = 16.dp))

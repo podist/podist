@@ -77,6 +77,8 @@
         <item quantity="other">show %1$d played</item>
     </plurals>
     <string name="podcast_hide_played">hide played</string>
+    <string name="select_all">select all</string>
+    <string name="select_none">select none</string>
     <string name="select_download">download</string>
     <string name="select_mark_played">mark played</string>
     <string name="select_mark_unplayed">mark unplayed</string>

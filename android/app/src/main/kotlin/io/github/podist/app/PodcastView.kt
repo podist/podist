@@ -178,6 +178,7 @@ fun PodcastScreen(
                         showPlayed,
                         { showPlayed = !showPlayed },
                         selected,
+                        { selected = it },
                     ) {
                         selected = if (it in selected) selected - it else selected + it
                     }
@@ -269,6 +270,7 @@ private fun EpisodesPage(
     showPlayed: Boolean,
     togglePlayed: () -> Unit,
     selected: Set<Long>,
+    select: (Set<Long>) -> Unit,
     toggle: (Long) -> Unit,
 ) {
     val played = episodes.orEmpty().count { it.played }
@@ -288,21 +290,28 @@ private fun EpisodesPage(
             item(key = "empty") { BasicText(stringResource(R.string.podcast_no_episodes), style = style) }
         }
         // Played ones hidden until asked for (D72): the switch is at the top, in reach.
-        if (played > 0) {
+        // The top line, in reach: while selecting, select all (or none) of what's shown
+        // (D72); otherwise played ones hidden until asked for (D72).
+        if (selected.isNotEmpty() || played > 0) {
             item(key = "played") {
+                val all = shown.isNotEmpty() && shown.all { it.id in selected }
                 Box(
-                    Modifier.fillMaxWidth().heightIn(min = Space.touch).tiltPressable(onClick = togglePlayed),
+                    Modifier.fillMaxWidth().heightIn(min = Space.touch).tiltPressable {
+                        when {
+                            selected.isEmpty() -> togglePlayed()
+                            all -> select(emptySet())
+                            else -> select(shown.map { it.id }.toSet())
+                        }
+                    },
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     BasicText(
-                        if (showPlayed) {
-                            stringResource(
-                                R.string.podcast_hide_played,
-                            )
-                        } else {
-                            pluralStringResource(R.plurals.podcast_show_played, played, played)
+                        when {
+                            selected.isNotEmpty() -> stringResource(if (all) R.string.select_none else R.string.select_all)
+                            showPlayed -> stringResource(R.string.podcast_hide_played)
+                            else -> pluralStringResource(R.plurals.podcast_show_played, played, played)
                         },
-                        style = Type.body.copy(color = Palette.secondary),
+                        style = Type.body.copy(color = if (selected.isNotEmpty()) accent else Palette.secondary),
                     )
                 }
             }
