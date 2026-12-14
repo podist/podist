@@ -9,3 +9,6 @@ local.properties
 /android/.idea/
 /build/
 *.swp
+
+# The desktop CLI's default library (just import)
+/rust/podist-data/
