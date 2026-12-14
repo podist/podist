@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.media3.session.MediaController
@@ -129,6 +130,8 @@ private fun Root(app: PodistApplication) {
             val still = animationsOff()
             AnimatedContent(
                 targetState = base,
+                // Under now playing: hidden from TalkBack too, not only from the eye.
+                modifier = if (screen == Screen.NowPlaying) Modifier.clearAndSetSemantics {} else Modifier,
                 transitionSpec = { screenTransition(depth(initialState), depth(targetState), still) },
                 label = "screen",
             ) { base ->

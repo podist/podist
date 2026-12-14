@@ -41,10 +41,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -318,8 +323,15 @@ fun NowPlayingScreen(
                         Modifier
                             .heightIn(min = Space.touch)
                             .widthIn(min = Space.actionRow)
-                            .semantics { contentDescription = speedLabel }
-                            .tiltPressable { pickingSpeed = true },
+                            // One node for TalkBack: "speed 1.4x, button", which opens the picker.
+                            .clearAndSetSemantics {
+                                contentDescription = speedLabel
+                                role = Role.Button
+                                onClick {
+                                    pickingSpeed = true
+                                    true
+                                }
+                            }.tiltPressable { pickingSpeed = true },
                         contentAlignment = Alignment.Center,
                     ) { BasicText(speedText(now.speed), style = Type.item.copy(color = accent)) }
                     val left = if (now.durationMs == C.TIME_UNSET) null else (now.durationMs - now.positionMs).coerceAtLeast(0)
@@ -398,8 +410,15 @@ private fun SeekBar(
         Modifier
             .fillMaxWidth()
             .height(48.dp)
-            .semantics { contentDescription = description }
-            .pointerInput(Unit) {
+            // TalkBack: where it is, and swipe up/down (or set) to move (08: operable end to end).
+            .semantics {
+                contentDescription = description
+                progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f, steps = 0)
+                setProgress { target ->
+                    seek(target.coerceIn(0f, 1f))
+                    true
+                }
+            }.pointerInput(Unit) {
                 detectTapGestures { offset -> seek(offset.x / size.width) }
             }.pointerInput(Unit) {
                 try {
