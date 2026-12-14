@@ -161,7 +161,8 @@ download frontier mid-stream; plan tests pass.
 Accept: zero underruns logged in the long-run test on both devices.
 
 ## M7 — Design pass (06, R13)
-- [ ] Tokens, font (O7), PivotScreen, TiltPressable, MiniPlayer, now playing
+- [ ] Tokens, font (O7), PivotScreen, TiltPressable, MiniPlayer, now playing (tokens and
+      Selawik done, D62: `Theme.kt`, every screen on them; emulator: renders)
 - [ ] `new` view from the library (06 pivot): new episodes across subscriptions, newest
       first, each with its artwork (user, 2026-12-10); same list as Android Auto's "New"
       (D52 browse tree), which gets artwork in M10

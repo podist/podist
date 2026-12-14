@@ -18,12 +18,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
@@ -61,14 +59,14 @@ fun DownloadsScreen(
                 delay(REFRESH_MS)
             }
         }.value
-    val dim = style.copy(color = Color.Gray, fontSize = 15.sp)
+    val dim = Type.body.copy(color = Palette.secondary)
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 20.dp, top = 20.dp, bottom = 20.dp),
     ) {
         item(key = "header") {
             Column {
-                BasicText(stringResource(R.string.library_downloads), style = style.copy(fontSize = 28.sp))
+                BasicText(stringResource(R.string.library_downloads), style = Type.title)
                 failure?.let { BasicText(failureText(it.failure, it.detail), style = style, modifier = Modifier.padding(top = 16.dp)) }
                 if (downloads?.isEmpty() == true) {
                     BasicText(stringResource(R.string.downloads_empty), style = style, modifier = Modifier.padding(top = 16.dp))

@@ -8,10 +8,11 @@ except where accessibility requires.
 Color
 - background `#000000` (true black, OLED)
 - text primary `#FFFFFF`, secondary `#8A8A8A`, disabled `#4A4A4A`, ghost header `#2C2C2C`
-- accent: user-selectable, default magenta `#E8559A`; also orange, blue, green, lime, red
+- accent: user-selectable, default magenta `#E8559A`; also orange `#F09609`, blue `#1BA1E2`,
+  green `#339933`, lime `#8CBF26`, red `#E51400` (the Metro accents; D62)
 - accent only for: progress, active speed, selection, focus, skip feedback
 
-Type (font: Selawik, OFL, or another open humanist sans; O7)
+Type (font: Selawik 1.01, OFL, vendored in `android/app/third_party/selawik`; D62)
 | Token | Size | Weight | Use |
 |-------|------|--------|-----|
 | display | 56 sp | Light | Pivot header (lowercase, bleeds off right edge) |

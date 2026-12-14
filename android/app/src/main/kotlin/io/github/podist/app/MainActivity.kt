@@ -24,12 +24,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.version
@@ -46,7 +44,7 @@ class MainActivity : ComponentActivity() {
         if (app.ready) app.library.rebuildIfRestored()
         // Opened from the notification: straight to now playing (not on a recreate).
         if (savedInstanceState == null) openPlayerIfAsked(intent)
-        setContent { Root(app) }
+        setContent { PodistTheme { Root(app) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -84,7 +82,7 @@ class MainActivity : ComponentActivity() {
 /** The app's screens until the pivot UI (06, M7): library, a podcast, the debug player. */
 @Composable
 private fun Root(app: PodistApplication) {
-    val style = TextStyle(color = Color.White, fontSize = 19.sp)
+    val style = Type.item
     val error = app.startupError
     val model = if (error == null) app.library else null
     model?.let { BackHandler(enabled = it.screen != Screen.Library) { it.back() } }
@@ -95,7 +93,7 @@ private fun Root(app: PodistApplication) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Palette.background)
             .safeDrawingPadding(),
     ) {
         Box(Modifier.weight(1f)) {
@@ -130,7 +128,7 @@ private fun Root(app: PodistApplication) {
                 Column(
                     Modifier
                         .fillMaxSize()
-                        .background(Color.Black)
+                        .background(Palette.background)
                         .padding(start = 20.dp, top = 20.dp, bottom = 20.dp),
                 ) {
                     val rust by app.events.playerState.collectAsState()

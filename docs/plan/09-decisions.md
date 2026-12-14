@@ -169,7 +169,6 @@ this table if a later version is taken.
 | ID | Question | Options | Decide by |
 |----|----------|---------|-----------|
 | O6 | Time-stretch engine | wsola / Signalsmith Stretch (`signalsmith-stretch`, `ssstretch`) | M6 (M1 listen passed: speech clear at 2.0x). Comparison clips ready, user to listen (07) |
-| O7 | Font and default accent | Selawik / alternative; magenta / other | M7 |
 | O11 | Automatic skipping | opt-in per podcast / never | after M8 |
 | O12 | Extra break sources: chapter edges, repeated-audio fingerprints, transcripts | add / skip | after M8 |
 | O16 | Release signing on F-Droid | F-Droid signs / reproducible build verified against our signature (needs our release builds on Linux x86_64, 01) | M9 |
@@ -177,6 +176,7 @@ this table if a later version is taken.
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-14 — D62 — O7: the font is Selawik 1.01 (OFL; Light and Regular, unmodified, checked by `check-vendored.sh`) and the default accent magenta `#E8559A`, with the Metro accents as the others — the user, 2026-12-14: "Yes, that seems like a good starting point" (Claude's recommendation: the closest open match to Segoe UI's Zune/Metro look; Android falls back to system fonts for scripts Selawik lacks).
 - 2026-12-13 — D61 — Kotlin writes logcat lines for counters Rust reports (underruns, xruns) — logging is the JVM's job and the comparison is a subtraction; Rust has no logger and the audio thread must never log.
 - 2026-12-13 — D60 — HE-AAC and Opus decode with `AMediaCodec` on Android, fed packets symphonia demuxed (not `AMediaExtractor`); AAC goes there when its config signals SBR/PS or its LC core is ≤ 24 kHz (implicit SBR), and a symphonia failure isn't retried on the platform — one demuxer keeps probing, seeking, read errors and trimming in one tested path; the low-core rule catches implicitly signalled HE-AAC, which otherwise plays dull at half rate, and the platform decodes a plain low-rate LC stream just as well. Opus seeks there are within 30 ms, not sample-exact.
 - 2026-12-13 — D59 — a resumed `206` is appended only if it carries the same validator, of the same kind, as the response that began the file; none, a weak `ETag`, or another kind restarts — a server that ignores `If-Range` can send a different file of the same length, and start plus total can't tell them apart (L1); the cost is a fresh download where a CDN drops validators from range responses.
