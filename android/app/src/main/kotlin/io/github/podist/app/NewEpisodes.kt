@@ -15,7 +15,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -44,21 +48,26 @@ fun NewPage(
     controller: MediaController?,
     playing: String?,
 ) {
-    // Again after a refresh, and when what plays changes (it's no longer new).
+    var failure by remember { mutableStateOf<Notice.Failed?>(null) }
+    // Again after every load (a refresh) and when what plays changes (it's no longer new).
     val episodes =
-        produceState<List<NewEpisode>?>(null, core, model.podcasts, playing) {
+        produceState<List<NewEpisode>?>(null, core, model.loads, playing) {
             value =
                 try {
-                    core.newEpisodes(NEW_LIMIT)
+                    core.newEpisodes(NEW_LIMIT).also { failure = null }
                 } catch (e: AppException) {
-                    emptyList()
+                    failure = Notice.Failed(e.failure(), e.message.orEmpty())
+                    null
                 }
         }.value
+    // What plays isn't new any more, even before Rust has recorded listening to it.
+    val shown = episodes?.filter { EPISODE_PREFIX + it.id != playing }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = Space.margin, end = Space.margin, top = 8.dp, bottom = 20.dp),
     ) {
-        if (episodes?.isEmpty() == true) {
+        failure?.let { f -> item(key = "failure") { BasicText(failureText(f.failure, f.detail), style = Type.item) } }
+        if (shown?.isEmpty() == true) {
             // 06: an empty state is one line of text plus one action.
             item(key = "empty") {
                 Column {
@@ -71,8 +80,7 @@ fun NewPage(
                 }
             }
         }
-        // What plays isn't new any more, even before Rust has recorded listening to it.
-        items(episodes.orEmpty().filter { EPISODE_PREFIX + it.id != playing }, key = { it.id }) { e ->
+        items(shown.orEmpty(), key = { it.id }) { e ->
             NewRow(core, e) { controller?.let { playEpisode(it, e.id, e.title, e.podcastTitle, null) } }
         }
     }
@@ -103,7 +111,12 @@ private fun NewRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val meta = listOfNotNull(e.podcastTitle, formatDate(e.publishedAt), durationText(e.durationMs))
-            BasicText(meta.joinToString(" · "), style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(
+                meta.joinToString(stringResource(R.string.list_separator)),
+                style = Type.meta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

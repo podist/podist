@@ -1739,6 +1739,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn new_episodes_are_newest_first_with_date_and_length() {
+        let url = serve_with(|base| {
+            vec![format!(
+                "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
+                 <channel><title>S</title>\
+                 <item><guid>old</guid><title>Old</title>\
+                 <pubDate>Mon, 01 Dec 2025 10:00:00 GMT</pubDate><itunes:duration>600</itunes:duration>\
+                 <enclosure url=\"{base}/old.mp3\" type=\"audio/mpeg\"/></item>\
+                 <item><guid>new</guid><title>New</title>\
+                 <pubDate>Mon, 01 Dec 2026 10:00:00 GMT</pubDate><itunes:duration>1:00:00</itunes:duration>\
+                 <enclosure url=\"{base}/new.mp3\" type=\"audio/mpeg\"/></item>\
+                 </channel></rss>"
+            )]
+        })
+        .await;
+        let app = app();
+        app.subscribe(url).await.unwrap();
+        let page = app.new_episodes(10).await.unwrap();
+        let got: Vec<_> = page
+            .iter()
+            .map(|e| (e.title.as_str(), e.published_at, e.duration_ms))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("New", Some(1_796_119_200), Some(3_600_000)),
+                ("Old", Some(1_764_583_200), Some(600_000)),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn download_an_episode() {
         let url = serve_with(|base| {
             vec![

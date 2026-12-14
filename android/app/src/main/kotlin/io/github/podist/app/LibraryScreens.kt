@@ -80,7 +80,6 @@ fun LibraryScreen(
     core: App,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(Unit) { model.reload() }
 
     val link = style.copy(color = LINK)
     Column {

@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -81,7 +82,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** The app's screens until the pivot UI (06, M7): library, a podcast, the debug player. */
+/** The app's screens (06): the library pivot as home, a podcast, search, the debug player, now playing over them. */
 @Composable
 private fun Root(app: PodistApplication) {
     val style = Type.item
@@ -129,6 +130,10 @@ private fun Root(app: PodistApplication) {
                 Column(
                     Modifier
                         .fillMaxSize()
+                        // Takes every touch, so none reaches the screen underneath (still
+                        // composed for back). It only watches, consuming nothing, so its own
+                        // controls work as before.
+                        .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
                         .background(Palette.background)
                         .padding(start = Space.margin, top = 20.dp, bottom = 20.dp),
                 ) {
@@ -200,6 +205,8 @@ private fun LibraryPivot(
             stringResource(R.string.library_downloads),
         )
     val state = rememberPagerState(initialPage = model.pivotPage) { labels.size }
+    // Once per entry to the library, not per page shown.
+    LaunchedEffect(Unit) { model.reload() }
     LaunchedEffect(state.currentPage) { model.pivotPage = state.currentPage }
     PivotScreen(labels, state, Modifier.fillMaxSize().padding(top = 8.dp)) { page ->
         when (page) {

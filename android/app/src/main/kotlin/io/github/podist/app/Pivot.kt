@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -13,6 +16,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,13 +39,27 @@ import kotlinx.coroutines.launch
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-/** Whether the system's "remove animations" is on (06: then crossfades only, no tilt). */
+/**
+ * Whether the system's "remove animations" is on (06: then crossfades only, no tilt);
+ * follows the setting while shown.
+ */
 @Composable
 fun animationsOff(): Boolean {
     val resolver = LocalContext.current.contentResolver
-    return remember(resolver) {
-        Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
+    fun read() = Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    var off by remember(resolver) { mutableStateOf(read()) }
+    DisposableEffect(resolver) {
+        val observer =
+            object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    off = read()
+                }
+            }
+        resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
+        onDispose { resolver.unregisterContentObserver(observer) }
     }
+    return off
 }
 
 /**
@@ -57,8 +75,11 @@ fun PivotScreen(
     page: @Composable (Int) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val still = animationsOff()
     Column(modifier) {
-        PivotHeader(labels, state) { scope.launch { state.animateScrollToPage(it) } }
+        PivotHeader(labels, state) {
+            scope.launch { if (still) state.scrollToPage(it) else state.animateScrollToPage(it) }
+        }
         HorizontalPager(state, Modifier.fillMaxWidth().weight(1f), key = { it }) { page(it) }
     }
 }

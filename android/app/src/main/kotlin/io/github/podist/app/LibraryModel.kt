@@ -231,7 +231,12 @@ class LibraryModel(
         }
     }
 
+    /** Bumped by every load, which follows every refresh: lists across podcasts reload. */
+    var loads by mutableStateOf(0)
+        private set
+
     private suspend fun load() {
+        loads++
         try {
             podcasts = core.podcasts()
         } catch (e: AppException) {
