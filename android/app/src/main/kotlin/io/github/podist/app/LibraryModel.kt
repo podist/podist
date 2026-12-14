@@ -345,6 +345,28 @@ class LibraryModel(
             Notice.Refreshed(r.updated, r.newEpisodes, r.failed)
         }
 
+    /** Set when the activity stops for a rotation: its next start isn't an open. */
+    var rotating = false
+
+    /**
+     * The app was opened (D70, the user 2026-12-14: refresh on every open): a refresh that
+     * says nothing when it ends, not even offline. The "new" marks show what it found.
+     */
+    fun opened() {
+        if (rotating) {
+            rotating = false
+            return
+        }
+        act {
+            try {
+                core.refreshAll()
+            } catch (e: AppException) {
+                // Quiet: opening the app offline isn't a failure worth a notice.
+            }
+            null
+        }
+    }
+
     /** Runs one action at a time, showing that it's busy and how it ended. */
     private fun act(action: suspend () -> Notice?) {
         if (notice == Notice.Busy) return

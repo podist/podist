@@ -287,6 +287,8 @@ pub struct Podcast {
     pub feed_url: String,
     /// Empty until the first successful fetch fills the cache.
     pub title: String,
+    /// Its episodes on the `new` list (D70): what the podcasts page marks as new.
+    pub new_episodes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,6 +395,17 @@ impl Drop for StoppedOnDrop<'_> {
                 .finish(End::Failed("the download stopped".into()));
         }
     }
+}
+
+/// SQL for "on the `new` list" (D66, D67): not played, never listened to, published (or,
+/// undated, first seen) within [`NEW_DAYS`]. Over `e` (episode) and `s` (`episode_state`).
+fn new_filter() -> String {
+    // An integer of our own: no injection.
+    format!(
+        "coalesce(s.played, 0) = 0 AND s.last_listened_at IS NULL
+         AND coalesce(e.published_at, e.first_seen_at) >= {}",
+        now() - NEW_DAYS * 86_400
+    )
 }
 
 fn now() -> i64 {
@@ -1427,12 +1440,7 @@ impl Library {
                 "s.last_listened_at DESC",
             ),
             Listing::New => (
-                // An integer of our own: no injection. Undated: when first seen (D67).
-                format!(
-                    "coalesce(s.played, 0) = 0 AND s.last_listened_at IS NULL
-                     AND coalesce(e.published_at, e.first_seen_at) >= {}",
-                    now() - NEW_DAYS * 86_400
-                ),
+                new_filter(),
                 "coalesce(e.published_at, e.first_seen_at) DESC",
             ),
         };
@@ -1825,16 +1833,23 @@ impl Library {
     pub fn podcasts(&self) -> Result<Vec<Podcast>, LibraryError> {
         self.with_db(|db| {
             let conn = db.conn();
-            let mut stmt = conn.prepare(
-                "SELECT s.id, s.feed_url, coalesce(f.title, '')
-                 FROM subscription s LEFT JOIN cache.feed f ON f.subscription_id = s.id
-                 ORDER BY lower(coalesce(nullif(f.title, ''), s.feed_url))",
-            )?;
+            // Each podcast's count on the `new` list, by the same rule (D70).
+            let mut stmt = conn.prepare(&format!(
+                "SELECT sub.id, sub.feed_url, coalesce(f.title, ''),
+                        (SELECT count(*) FROM cache.episode e
+                         LEFT JOIN episode_state s
+                           ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                         WHERE e.subscription_id = sub.id AND {})
+                 FROM subscription sub LEFT JOIN cache.feed f ON f.subscription_id = sub.id
+                 ORDER BY lower(coalesce(nullif(f.title, ''), sub.feed_url))",
+                new_filter()
+            ))?;
             let rows = stmt.query_map([], |r| {
                 Ok(Podcast {
                     id: r.get(0)?,
                     feed_url: r.get(1)?,
                     title: r.get(2)?,
+                    new_episodes: r.get(3)?,
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
@@ -2123,7 +2138,8 @@ mod tests {
             [Podcast {
                 id,
                 feed_url: feed.clone(),
-                title: "Show".into()
+                title: "Show".into(),
+                new_episodes: 0
             }]
         );
         let episodes = lib.episodes(id).unwrap();
@@ -3156,6 +3172,36 @@ mod tests {
         assert_eq!(lib.position(a).unwrap(), 7_000);
     }
 
+    /// `c` (the only new episode left) leaves `new` when dated before the window, and an
+    /// undated one counts from when it was first seen (D67). Leaves `c` dated 3 days ago.
+    fn check_new_window(lib: &Library, c: i64) {
+        let ids = |l: Vec<Listed>| l.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        // Published before the window: not new any more.
+        let date_c = |days: i64| {
+            lib.with_db(|db| {
+                db.conn().execute(
+                    "UPDATE cache.episode SET published_at = ?1 WHERE id = ?2",
+                    [now() - days * 86_400, c],
+                )
+            })
+            .unwrap();
+        };
+        date_c(NEW_DAYS + 1);
+        assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
+        // Undated: new while first seen within the window (refresh set it to now, D67).
+        let sql = |q: String| lib.with_db(|db| db.conn().execute_batch(&q)).unwrap();
+        sql(format!(
+            "UPDATE cache.episode SET published_at = NULL WHERE id = {c}"
+        ));
+        assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
+        sql(format!(
+            "UPDATE cache.episode SET first_seen_at = {} WHERE id = {c}",
+            now() - (NEW_DAYS + 1) * 86_400
+        ));
+        assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
+        date_c(3);
+    }
+
     #[tokio::test]
     async fn the_next_episode_follows_order_played_and_the_setting() {
         let (url, _s) = serve_seq(vec![ok(&feed_xml(
@@ -3212,6 +3258,9 @@ mod tests {
         let mut new = vec![a, c];
         new.sort_unstable();
         assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), new);
+        // The podcasts page counts the same episodes (D70).
+        let counted = || lib.podcasts().unwrap()[0].new_episodes;
+        assert_eq!(counted(), 2);
         assert_eq!(lib.listed(Listing::InProgress, 10).unwrap(), []);
         lib.save_position(a, 5_000).unwrap();
         assert_eq!(ids(lib.listed(Listing::InProgress, 10).unwrap()), [a]);
@@ -3220,30 +3269,8 @@ mod tests {
         // Listened to back at 0:00, or finished and marked unplayed: not new.
         lib.save_position(a, 0).unwrap();
         assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
-        // Published before the window: not new any more.
-        let date_c = |days: i64| {
-            lib.with_db(|db| {
-                db.conn().execute(
-                    "UPDATE cache.episode SET published_at = ?1 WHERE id = ?2",
-                    [now() - days * 86_400, c],
-                )
-            })
-            .unwrap();
-        };
-        date_c(NEW_DAYS + 1);
-        assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
-        // Undated: new while first seen within the window (refresh set it to now, D67).
-        let sql = |q: String| lib.with_db(|db| db.conn().execute_batch(&q)).unwrap();
-        sql(format!(
-            "UPDATE cache.episode SET published_at = NULL WHERE id = {c}"
-        ));
-        assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
-        sql(format!(
-            "UPDATE cache.episode SET first_seen_at = {} WHERE id = {c}",
-            now() - (NEW_DAYS + 1) * 86_400
-        ));
-        assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
-        date_c(3);
+        assert_eq!(counted(), 1);
+        check_new_window(&lib, c);
         // Downloads: under way first, then finished; episodes without one aren't listed.
         lib.with_db(|db| {
             db.conn()

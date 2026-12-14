@@ -74,11 +74,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Every open refreshes, quietly (D70); a rotation isn't an open. */
+    override fun onStart() {
+        super.onStart()
+        val app = application as PodistApplication
+        if (app.ready) app.library.opened()
+    }
+
     /** In the background a backup may copy userdata.db: its log goes into it first (05). */
     override fun onStop() {
         super.onStop()
         val app = application as PodistApplication
-        if (app.ready) app.core.checkpointDb()
+        if (app.ready) {
+            app.core.checkpointDb()
+            if (isChangingConfigurations) app.library.rotating = true
+        }
     }
 }
 

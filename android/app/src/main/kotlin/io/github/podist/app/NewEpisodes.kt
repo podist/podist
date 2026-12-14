@@ -65,34 +65,38 @@ fun NewPage(
         }.value
     // What plays isn't new any more, even before Rust has recorded listening to it.
     val shown = episodes?.filter { EPISODE_PREFIX + it.id != playing }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        state = list,
-        contentPadding = PaddingValues(start = Space.margin, end = Space.margin, top = 8.dp, bottom = 20.dp),
-    ) {
-        failure?.let { f -> item(key = "failure") { BasicText(failureText(f.failure, f.detail), style = Type.item) } }
-        if (shown?.isEmpty() == true) {
-            // 06: an empty state is one line of text plus one action.
-            item(key = "empty") {
-                Column {
-                    BasicText(stringResource(R.string.new_empty), style = Type.item)
-                    BasicText(
-                        stringResource(R.string.library_refresh),
-                        style = Type.item.copy(color = Palette.secondary),
-                        modifier = Modifier.tiltPressable { model.refresh() }.padding(vertical = 12.dp),
-                    )
+    // Pull down to refresh, as on `podcasts` (D70).
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize().pullToRefresh { model.refresh() },
+            state = list,
+            contentPadding = PaddingValues(start = Space.margin, end = Space.margin, top = 8.dp, bottom = 20.dp),
+        ) {
+            failure?.let { f -> item(key = "failure") { BasicText(failureText(f.failure, f.detail), style = Type.item) } }
+            if (shown?.isEmpty() == true) {
+                // 06: an empty state is one line of text plus one action.
+                item(key = "empty") {
+                    Column {
+                        BasicText(stringResource(R.string.new_empty), style = Type.item)
+                        BasicText(
+                            stringResource(R.string.library_refresh),
+                            style = Type.item.copy(color = Palette.secondary),
+                            modifier = Modifier.tiltPressable { model.refresh() }.padding(vertical = 12.dp),
+                        )
+                    }
+                }
+            }
+            items(shown.orEmpty(), key = { it.id }) { e ->
+                // Plays it and opens now playing (D67, the user 2026-12-14).
+                NewRow(core, e) {
+                    controller?.let {
+                        playEpisode(it, e.id, e.title, e.podcastTitle, null)
+                        model.openNowPlaying()
+                    }
                 }
             }
         }
-        items(shown.orEmpty(), key = { it.id }) { e ->
-            // Plays it and opens now playing (D67, the user 2026-12-14).
-            NewRow(core, e) {
-                controller?.let {
-                    playEpisode(it, e.id, e.title, e.podcastTitle, null)
-                    model.openNowPlaying()
-                }
-            }
-        }
+        if (model.notice == Notice.Busy) ProgressDots(Modifier.padding(top = 2.dp))
     }
 }
 

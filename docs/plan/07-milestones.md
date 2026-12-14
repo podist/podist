@@ -178,6 +178,8 @@ Accept: zero underruns logged in the long-run test on both devices.
       picker (emulator: layout and picker)
 - [x] Artwork depth (D69): floor reflection and blurred backdrop on now playing, side glow on
       the podcasts list (emulator: both screens)
+- [x] Refresh and the podcasts list (D70): floor reflection, "N new" marks, pull on `new`,
+      refresh on open (emulator: marks after an open, pull on `new`)
 - [ ] Developer README and a top-level justfile with the common commands (user, 2026-12-14)
 - [ ] Bug to reproduce (emulator, 2026-12-14): an unsubscribe did nothing (no error) while
       automatic downloads ran for that podcast; after restarting the app it worked at once

@@ -2,6 +2,7 @@
 package io.github.podist.app
 
 import android.os.Bundle
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -84,18 +85,27 @@ fun LibraryScreen(
                     ) {
                         val px = with(LocalDensity.current) { Space.podcastArt.roundToPx() }
                         val art = rememberArtwork(p.id, px) { core.podcastArtwork(p.id, ArtworkSize.SMALL) }
-                        // The player's depth, turned sideways (D69): the blurred artwork glows
-                        // out behind the name, and the artwork's edge is mirrored beside it.
-                        SideGlow(art, Modifier.matchParentSize())
-                        Row(Modifier.padding(end = Space.margin), verticalAlignment = Alignment.CenterVertically) {
-                            ReflectedArtwork(art, Space.podcastArt)
-                            Spacer(Modifier.width(Space.rowGap / 2))
-                            BasicText(
-                                p.title.ifBlank { p.feedUrl },
-                                style = Type.listTitle,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        // Like now playing: the artwork stands on its reflection; the name lines
+                        // up with the artwork, not the reflection.
+                        Row(Modifier.padding(end = Space.margin)) {
+                            ReflectedArtwork(art, Space.podcastArt, Reflection.FLOOR)
+                            Spacer(Modifier.width(Space.rowGap))
+                            Column(Modifier.height(Space.podcastArt), verticalArrangement = Arrangement.Center) {
+                                BasicText(
+                                    p.title.ifBlank { p.feedUrl },
+                                    style = Type.listTitle,
+                                    maxLines = if (p.newEpisodes > 0u) 1 else 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                // Its episodes on `new` (D70): drops as you listen.
+                                if (p.newEpisodes > 0u) {
+                                    val n = p.newEpisodes.toInt()
+                                    BasicText(
+                                        pluralStringResource(R.plurals.podcast_new_episodes, n, n),
+                                        style = Type.body.copy(color = accent),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

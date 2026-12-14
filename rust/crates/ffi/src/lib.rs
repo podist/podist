@@ -60,6 +60,8 @@ pub struct PodcastSummary {
     /// Empty until its feed has been read.
     pub title: String,
     pub feed_url: String,
+    /// Its episodes on the `new` list, marked on the podcasts page (D70).
+    pub new_episodes: u32,
 }
 
 /// An episode of a podcast.
@@ -1242,6 +1244,7 @@ impl App {
                     id: p.id,
                     title: p.title,
                     feed_url: p.feed_url,
+                    new_episodes: p.new_episodes,
                 })
                 .collect())
         })
@@ -1827,7 +1830,8 @@ mod tests {
             [PodcastSummary {
                 id,
                 title: "Show".into(),
-                feed_url: url.clone()
+                feed_url: url.clone(),
+                new_episodes: 0
             }]
         );
         assert_eq!(

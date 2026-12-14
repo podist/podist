@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -195,41 +194,6 @@ fun rememberBlurred(
     }.value
 
 private const val BLUR_EDGE = 10
-
-/**
- * The blurred artwork behind a list row, glowing out to the right and fading (D69: the
- * player's backdrop, turned sideways).
- */
-@Composable
-fun SideGlow(
-    bitmap: ImageBitmap?,
-    modifier: Modifier,
-) {
-    // Fewer pixels than the backdrop: stretched across a wide row, more would streak.
-    val blurred = rememberBlurred(bitmap, GLOW_EDGE) ?: return
-    Image(
-        blurred,
-        null,
-        modifier
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    Brush.horizontalGradient(
-                        listOf(Color.Black.copy(alpha = GLOW_ALPHA), Color.Transparent),
-                        endX = size.width * GLOW_REACH,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-            },
-        contentScale = ContentScale.Crop,
-        filterQuality = FilterQuality.Low,
-    )
-}
-
-private const val GLOW_ALPHA = 0.16f
-private const val GLOW_REACH = 0.5f
-private const val GLOW_EDGE = 4
 
 /**
  * Now playing's backdrop (D69): the artwork blurred across the whole screen, darkened, and

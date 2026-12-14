@@ -55,6 +55,10 @@
     <string name="player_forward">skip forward</string>
     <string name="player_seek">position: tap or drag to seek</string>
     <string name="player_left">−%1$s</string>
+    <plurals name="podcast_new_episodes">
+        <item quantity="one">%1$d new</item>
+        <item quantity="other">%1$d new</item>
+    </plurals>
     <string name="podcast_episodes">episodes</string>
     <string name="podcast_settings">settings</string>
     <string name="setting_order">episode order</string>
