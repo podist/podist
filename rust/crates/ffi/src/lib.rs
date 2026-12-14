@@ -2565,19 +2565,7 @@ mod tests {
         let audio = silence_wav(40);
         let recent = days_ago(1).1;
         let base = serve_raw(move |base| {
-            let feed = format!(
-                "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
-                 <channel><title>S</title><itunes:type>serial</itunes:type>\
-                 <item><guid>e3</guid><title>Three</title><itunes:episode>3</itunes:episode>\
-                 <pubDate>{recent}</pubDate>\
-                 <enclosure url=\"{base}/3.wav\" type=\"audio/wav\"/></item>\
-                 <item><guid>e2</guid><title>Two</title><itunes:episode>2</itunes:episode>\
-                 <pubDate>{recent}</pubDate>\
-                 <enclosure url=\"{base}/2.wav\" type=\"audio/wav\"/></item>\
-                 <item><guid>e1</guid><title>One</title><itunes:episode>1</itunes:episode>\
-                 <pubDate>{recent}</pubDate>\
-                 <enclosure url=\"{base}/1.wav\" type=\"audio/wav\"/></item></channel></rss>"
-            );
+            let feed = serial_feed(base, &recent);
             let file = |audio: &[u8]| {
                 let mut f = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -2690,6 +2678,24 @@ mod tests {
     }
 
     /// The browse tree of a library with one podcast `id` ("S", 3 episodes, none heard).
+    /// A serial of three episodes (Three, Two, One in the feed), dated `recent`, with their
+    /// audio at `<base>/<n>.wav`.
+    fn serial_feed(base: &str, recent: &str) -> String {
+        format!(
+            "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
+                 <channel><title>S</title><itunes:type>serial</itunes:type>\
+                 <item><guid>e3</guid><title>Three</title><itunes:episode>3</itunes:episode>\
+                 <pubDate>{recent}</pubDate>\
+                 <enclosure url=\"{base}/3.wav\" type=\"audio/wav\"/></item>\
+                 <item><guid>e2</guid><title>Two</title><itunes:episode>2</itunes:episode>\
+                 <pubDate>{recent}</pubDate>\
+                 <enclosure url=\"{base}/2.wav\" type=\"audio/wav\"/></item>\
+                 <item><guid>e1</guid><title>One</title><itunes:episode>1</itunes:episode>\
+                 <pubDate>{recent}</pubDate>\
+                 <enclosure url=\"{base}/1.wav\" type=\"audio/wav\"/></item></channel></rss>"
+        )
+    }
+
     async fn check_browse(app: &App, id: i64) {
         // (The fixture's episodes are dated yesterday: new, D66.)
         // The browse tree.
