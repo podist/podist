@@ -9,6 +9,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
@@ -224,6 +225,8 @@ private const val HEADER_FADE = 0.4f
  */
 fun Modifier.tiltPressable(
     onClickLabel: String? = null,
+    // A long press too (D72: selecting), with the same tilt.
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier =
     composed {
@@ -258,7 +261,13 @@ fun Modifier.tiltPressable(
                     rotationX = -dy * MAX_TILT * amount
                 }
                 cameraDistance = CAMERA * density
-            }.clickable(interactionSource = source, indication = null, onClickLabel = onClickLabel, onClick = onClick)
+            }.combinedClickable(
+                interactionSource = source,
+                indication = null,
+                onClickLabel = onClickLabel,
+                onLongClick = onLongClick,
+                onClick = onClick,
+            )
     }
 
 private const val TILT_MS = 120

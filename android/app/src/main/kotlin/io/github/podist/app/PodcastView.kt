@@ -4,7 +4,6 @@ package io.github.podist.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -102,6 +102,11 @@ fun PodcastScreen(
     // Episodes picked with a long press, for one action on them all (D72).
     var selected by remember(podcast.id) { mutableStateOf(emptySet<Long>()) }
     var reloads by remember { mutableIntStateOf(0) }
+    // One scroll position however the pivot's pages loop.
+    val episodeList = rememberLazyListState()
+    val shown = if (showPlayed) episodes.orEmpty() else episodes.orEmpty().filter { !it.played }
+    // What's no longer shown (hidden as played, or gone in a reload) isn't selected.
+    LaunchedEffect(shown) { selected = selected.filter { id -> shown.any { it.id == id } }.toSet() }
     BackHandler(enabled = selected.isNotEmpty() && model.screen is Screen.Podcast) { selected = emptySet() }
 
     /**
@@ -154,9 +159,15 @@ fun PodcastScreen(
             FailureToast(error) { error = null }
             FailureToast(model.podcastFailure?.takeIf { it.first == podcast.id }?.second) { model.clearPodcastFailure() }
             val labels = listOf(stringResource(R.string.podcast_episodes), stringResource(R.string.podcast_settings))
-            PivotScreen(labels, rememberPivotState(labels.size, 0), Modifier.weight(1f)) { page ->
+            val pivot = rememberPivotState(labels.size, 0)
+            // Selecting belongs to the episodes page: leaving it ends it (the bar would cover
+            // settings, and back would clear a selection out of sight).
+            val onEpisodes = pivot.pivotPage(labels.size) == 0
+            LaunchedEffect(onEpisodes) { if (!onEpisodes) selected = emptySet() }
+            PivotScreen(labels, pivot, Modifier.weight(1f)) { page ->
                 if (page == 0) {
                     EpisodesPage(
+                        episodeList,
                         core,
                         model,
                         player,
@@ -178,7 +189,8 @@ fun PodcastScreen(
             }
         }
         if (selected.isNotEmpty()) {
-            val picked = episodes.orEmpty().filter { it.id in selected }
+            // Only what's shown: hidden played ones aren't acted on.
+            val picked = shown.filter { it.id in selected }
             // All played: the action undoes it; otherwise it marks them all played.
             val allPlayed = picked.isNotEmpty() && picked.all { it.played }
             SelectionBar(
@@ -246,6 +258,7 @@ private const val PLAYED_ALPHA = 0.45f
 
 @Composable
 private fun EpisodesPage(
+    list: LazyListState,
     core: App,
     model: LibraryModel,
     player: io.github.podist.app.core.PlayerState?,
@@ -260,7 +273,6 @@ private fun EpisodesPage(
 ) {
     val played = episodes.orEmpty().count { it.played }
     val shown = if (showPlayed) episodes.orEmpty() else episodes.orEmpty().filter { !it.played }
-    val list = rememberLazyListState()
     // The played line arriving above the first row lands just out of sight (a list keeps
     // its first row in place): near the top, bring it into view.
     LaunchedEffect(played > 0) {
@@ -342,7 +354,7 @@ private fun EpisodeRow(
         Modifier
             .fillMaxWidth()
             // A long press selects (D72); while selecting, a tap adds or removes.
-            .combinedClickable(onLongClick = toggle, onClick = { if (selecting) toggle() else play(e) })
+            .tiltPressable(onLongClick = toggle) { if (selecting) toggle() else play(e) }
             // Played: greyed (D72).
             .alpha(if (e.played) PLAYED_ALPHA else 1f)
             .padding(top = EPISODE_GAP / 2, bottom = EPISODE_GAP / 2),
@@ -368,7 +380,10 @@ private fun EpisodeRow(
             Modifier
                 .size(Space.touch)
                 .semantics { contentDescription = details }
-                .tiltPressable { model.screen = Screen.EpisodeDetails(e.id, Screen.Podcast(podcast)) },
+                .tiltPressable {
+                    // While selecting, it selects like the row (details would drop the selection).
+                    if (selecting) toggle() else model.screen = Screen.EpisodeDetails(e.id, Screen.Podcast(podcast))
+                },
             contentAlignment = Alignment.Center,
         ) { Chevron() }
     }

@@ -69,7 +69,6 @@ fun LibraryScreen(
     core: App,
 ) {
     Column {
-        // What the last action said (a refresh's result, a failure); while busy, the dots.
         val list = model.podcasts
         when {
             list == null -> {}

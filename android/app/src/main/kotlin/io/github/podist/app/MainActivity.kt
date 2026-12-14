@@ -306,10 +306,11 @@ private fun screenTransition(
     still: Boolean,
 ): ContentTransform {
     if (still) return ContentTransform(EnterTransition.None, ExitTransition.None)
+    // No enter delay: the new screen takes taps at once, so it shows at once.
     val rise = if (to >= from) 1 else -1
     return (
-        fadeIn(tween(ENTER_MS, delayMillis = EXIT_MS)) +
-            slideInVertically(tween(ENTER_MS, delayMillis = EXIT_MS)) { rise * it / SLIDE_PART }
+        fadeIn(tween(ENTER_MS)) +
+            slideInVertically(tween(ENTER_MS)) { rise * it / SLIDE_PART }
     ).togetherWith(fadeOut(tween(EXIT_MS)))
 }
 

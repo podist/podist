@@ -113,6 +113,8 @@ fun ListPicker(
     val still = animationsOff()
     val shown = remember { Animatable(if (still) 1f else 0f) }
     LaunchedEffect(Unit) { shown.animateTo(1f, tween(PICKER_MS)) }
+    // The touch blocker stays put while the list rises, so nothing leaks through above it.
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
     LazyColumn(
         Modifier
             .fillMaxSize()
@@ -171,11 +173,14 @@ fun FailureToast(
     failure: Notice.Failed?,
     shown: () -> Unit,
 ) {
+    // The same failure again (a reload failing the same way) isn't toasted again.
+    var last by remember { mutableStateOf<Notice.Failed?>(null) }
     val f = failure ?: return
     val text = failureText(f.failure, f.detail)
     val context = LocalContext.current
     LaunchedEffect(f) {
-        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        if (f != last) Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        last = f
         shown()
     }
 }
