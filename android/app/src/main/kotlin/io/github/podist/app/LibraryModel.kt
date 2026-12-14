@@ -26,6 +26,11 @@ sealed interface Screen {
 
     data object Search : Screen
 
+    /** A search result's details (D64): what the podcast is, its newest episodes. */
+    data class SearchDetails(
+        val result: SearchResult,
+    ) : Screen
+
     /** Less-used things: add by feed URL, the debug player (later settings and about). */
     data object More : Screen
 
@@ -86,7 +91,12 @@ class LibraryModel(
 
     /** Back: from now playing to where it was opened, from anything else to the library. */
     fun back() {
-        screen = if (screen == Screen.NowPlaying) returnTo else Screen.Library
+        screen =
+            when (screen) {
+                Screen.NowPlaying -> returnTo
+                is Screen.SearchDetails -> Screen.Search
+                else -> Screen.Library
+            }
     }
 
     var podcasts by mutableStateOf<List<PodcastSummary>?>(null)

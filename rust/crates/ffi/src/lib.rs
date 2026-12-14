@@ -76,6 +76,27 @@ pub struct EpisodeSummary {
     pub played: bool,
 }
 
+/// A podcast's feed read without subscribing, for search's details view (06).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PodcastPreview {
+    pub title: String,
+    pub author: Option<String>,
+    /// Plain text.
+    pub description: Option<String>,
+    pub artwork_url: Option<String>,
+    /// The newest episodes, newest first.
+    pub episodes: Vec<PreviewEpisode>,
+}
+
+/// An episode in a [`PodcastPreview`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PreviewEpisode {
+    pub title: String,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
 /// An episode across podcasts, for the library's `new` page (06).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct NewEpisode {
@@ -819,6 +840,56 @@ impl App {
                 cap_bytes: settings.cap_bytes,
                 mobile_allowed: settings.mobile_allowed,
             })?)
+        })
+        .await
+    }
+
+    /// The feed at `url` read without subscribing, with its `episodes` newest episodes:
+    /// search's details view (06).
+    ///
+    /// # Errors
+    /// [`AppError::Network`] or [`AppError::NotAFeed`] if it can't be fetched or read.
+    pub async fn preview_podcast(
+        &self,
+        url: String,
+        episodes: u32,
+    ) -> Result<PodcastPreview, AppError> {
+        let library = Arc::clone(&self.library);
+        self.run(async move {
+            let p = library.preview(&url, episodes as usize).await?;
+            Ok(PodcastPreview {
+                title: p.title,
+                author: p.author,
+                description: p.description,
+                artwork_url: p.artwork_url,
+                episodes: p
+                    .episodes
+                    .into_iter()
+                    .map(|e| PreviewEpisode {
+                        title: e.title,
+                        published_at: e.published_at,
+                        duration_ms: e.duration_ms,
+                    })
+                    .collect(),
+            })
+        })
+        .await
+    }
+
+    /// The file for artwork at `url` (a search result's) at `size`, fetched and stored the
+    /// first time like a podcast's.
+    ///
+    /// # Errors
+    /// If the image can't be fetched or read.
+    pub async fn artwork_for_url(
+        &self,
+        url: String,
+        size: ArtworkSize,
+    ) -> Result<Option<String>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.run(async move {
+            let stored = library.artwork_for_url(&url).await?;
+            Ok(stored.map(|s| s.path(size.into()).to_string_lossy().into_owned()))
         })
         .await
     }
@@ -1736,6 +1807,39 @@ mod tests {
         );
         let report = app.refresh_all().await.unwrap();
         assert_eq!(report.failed, 1, "the server now answers with junk");
+    }
+
+    #[tokio::test]
+    async fn a_podcast_preview_for_search() {
+        let url = serve_with(|base| {
+            vec![format!(
+                "<rss version=\"2.0\"><channel><title>S</title><description>About</description>\
+                 <item><guid>a</guid><title>A</title><pubDate>Mon, 01 Dec 2026 10:00:00 GMT</pubDate>\
+                 <enclosure url=\"{base}/a.mp3\" type=\"audio/mpeg\"/></item></channel></rss>"
+            )]
+        })
+        .await;
+        let app = app();
+        let p = app.preview_podcast(url, 5).await.unwrap();
+        assert_eq!(
+            (p.title.as_str(), p.description.as_deref(), p.artwork_url),
+            ("S", Some("About"), None)
+        );
+        assert_eq!(
+            p.episodes,
+            [PreviewEpisode {
+                title: "A".into(),
+                published_at: Some(1_796_119_200),
+                duration_ms: None,
+            }]
+        );
+        assert_eq!(app.podcasts().await.unwrap(), []);
+        // An unreachable image is an error, not a crash.
+        assert!(
+            app.artwork_for_url("http://127.0.0.1:9/x.png".into(), ArtworkSize::Small)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

@@ -17,7 +17,7 @@ Type (font: Selawik 1.01, OFL, vendored in `android/app/third_party/selawik`; D6
 |-------|------|--------|-----|
 | display | 56 sp | Light | Pivot header (lowercase, bleeds off right edge) |
 | title | 28 sp | Light | Screen titles, now-playing episode title |
-| action | 32 sp | Light | Actions on the library and `more`: search, refresh, more, subscribe, debug player (rows ≥64 dp; D64; every action follows, 07) |
+| action | 32 sp | Light | Actions: search, refresh, more, subscribe, open, debug player; one `Action` component, rows ≥64 dp (D64; the podcast screen's follow in its restyle) |
 | listTitle | 24 sp | Regular | Podcast names in lists (D64) |
 | item | 19 sp | Regular | Row titles |
 | body | 15 sp | Regular | Descriptions |
@@ -75,7 +75,10 @@ no rounded corners. Touch targets ≥48 dp.
    (no accent color).
 4. Search: one text field and the results list. The keyboard opens with the cursor in the
    field; results come as you type (once typing pauses 400 ms, from 2 characters; enter only
-   puts the keyboard away; D64). "Add by feed URL" is on `more`.
+   puts the keyboard away; D64). "Add by feed URL" is on `more`. Each result: 44 dp
+   artwork, name and who makes it, and `subscribe` (or `open`) beside them; a tap on the
+   rest opens its details (D65): large artwork, name, maker, subscribe, the description
+   (plain text, 8 lines) and its 5 newest episodes, read from the feed without subscribing.
 5. More (from the `podcasts` page's last action, D64): add a podcast by feed URL, the debug
    player; later settings and about.
 6. Settings: storage cap, mobile data, accent, equalizer, skip steps, smart skip

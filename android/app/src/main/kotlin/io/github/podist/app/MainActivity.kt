@@ -121,7 +121,8 @@ private fun Root(app: PodistApplication) {
                             error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
                             model == null -> {}
                             base == Screen.Debug -> DebugScreen(app.core, app.events, style)
-                            base == Screen.Search -> SearchScreen(model, style)
+                            base == Screen.Search -> SearchScreen(app.core, model, style)
+                            base is Screen.SearchDetails -> SearchDetailsScreen(app.core, model, base.result)
                             base == Screen.More -> MoreScreen(model, style)
                         }
                     }
