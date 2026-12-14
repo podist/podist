@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -23,14 +28,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -89,6 +97,12 @@ fun PodcastScreen(
     LaunchedEffect(model.screen) { if (model.screen !is Screen.Podcast) picking = null }
     val scope = rememberCoroutineScope()
     var changing by remember { mutableStateOf(false) }
+    // Played episodes are hidden until asked for (D72).
+    var showPlayed by remember(podcast.id) { mutableStateOf(false) }
+    // Episodes picked with a long press, for one action on them all (D72).
+    var selected by remember(podcast.id) { mutableStateOf(emptySet<Long>()) }
+    var reloads by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = selected.isNotEmpty() && model.screen is Screen.Podcast) { selected = emptySet() }
 
     /**
      * Runs a settings change, then reloads the settings (and with them the episode order).
@@ -123,7 +137,7 @@ fun PodcastScreen(
         }
     }
     // Also when playback pauses or stops: the "resume" positions change then.
-    LaunchedEffect(podcast.id, model.downloadsChanged, settings?.effectiveOrder, player?.state) {
+    LaunchedEffect(podcast.id, model.downloadsChanged, settings?.effectiveOrder, player?.state, reloads) {
         try {
             episodes = core.episodes(podcast.id)
             // Positions are saved off the player's thread: read once more after that lands.
@@ -136,20 +150,58 @@ fun PodcastScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             PodcastHeader(core, podcast)
-            val podcastFailure = model.podcastFailure?.takeIf { it.first == podcast.id }?.second
-            (error ?: podcastFailure)?.let {
-                BasicText(failureText(it.failure, it.detail), style = style, modifier = Modifier.padding(start = Space.margin))
-            }
+            // Failures are toasts (D72).
+            FailureToast(error) { error = null }
+            FailureToast(model.podcastFailure?.takeIf { it.first == podcast.id }?.second) { model.clearPodcastFailure() }
             val labels = listOf(stringResource(R.string.podcast_episodes), stringResource(R.string.podcast_settings))
             PivotScreen(labels, rememberPivotState(labels.size, 0), Modifier.weight(1f)) { page ->
                 if (page == 0) {
-                    EpisodesPage(core, model, player, podcast, episodes, style, ::play)
+                    EpisodesPage(
+                        core,
+                        model,
+                        player,
+                        podcast,
+                        episodes,
+                        style,
+                        ::play,
+                        showPlayed,
+                        { showPlayed = !showPlayed },
+                        selected,
+                    ) {
+                        selected = if (it in selected) selected - it else selected + it
+                    }
                 } else {
                     settings?.let { s ->
                         SettingsPage(s, core, model, podcast.id, ::change) { picking = it }
                     }
                 }
             }
+        }
+        if (selected.isNotEmpty()) {
+            val picked = episodes.orEmpty().filter { it.id in selected }
+            // All played: the action undoes it; otherwise it marks them all played.
+            val allPlayed = picked.isNotEmpty() && picked.all { it.played }
+            SelectionBar(
+                Modifier.align(Alignment.BottomStart),
+                listOf(
+                    stringResource(R.string.select_download) to {
+                        picked.filter { it.download != DownloadState.COMPLETE }.forEach { model.download(podcast.id, it.id) }
+                        selected = emptySet()
+                    },
+                    stringResource(if (allPlayed) R.string.select_mark_unplayed else R.string.select_mark_played) to {
+                        selected = emptySet()
+                        scope.launch {
+                            try {
+                                picked.forEach { core.markPlayed(it.id, !allPlayed) }
+                            } catch (e: AppException) {
+                                error = Notice.Failed(e.failure(), e.message.orEmpty())
+                            }
+                            reloads++
+                        }
+                    },
+                    stringResource(R.string.downloads_cancel) to { selected = emptySet() },
+                ),
+            )
         }
         picking?.let { p ->
             ListPicker(p.title, p.options, p.selected, pick = {
@@ -186,6 +238,12 @@ private fun PodcastHeader(
 
 private val HEADER_ART = 72.dp
 
+/** Between episodes (D72: a little more than other lists). */
+private val EPISODE_GAP = 24.dp
+
+/** A played episode, when shown: greyed. */
+private const val PLAYED_ALPHA = 0.45f
+
 @Composable
 private fun EpisodesPage(
     core: App,
@@ -195,16 +253,74 @@ private fun EpisodesPage(
     episodes: List<EpisodeSummary>?,
     style: TextStyle,
     play: (EpisodeSummary) -> Unit,
+    showPlayed: Boolean,
+    togglePlayed: () -> Unit,
+    selected: Set<Long>,
+    toggle: (Long) -> Unit,
 ) {
+    val played = episodes.orEmpty().count { it.played }
+    val shown = if (showPlayed) episodes.orEmpty() else episodes.orEmpty().filter { !it.played }
+    val list = rememberLazyListState()
+    // The played line arriving above the first row lands just out of sight (a list keeps
+    // its first row in place): near the top, bring it into view.
+    LaunchedEffect(played > 0) {
+        if (played > 0 && list.firstVisibleItemIndex <= 1) list.scrollToItem(0)
+    }
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = Space.margin, top = 8.dp, bottom = 20.dp),
+        state = list,
+        // Room at the end for the selection bar.
+        contentPadding = PaddingValues(start = Space.margin, top = 8.dp, bottom = if (selected.isEmpty()) 20.dp else 96.dp),
     ) {
         if (episodes?.isEmpty() == true) {
             item(key = "empty") { BasicText(stringResource(R.string.podcast_no_episodes), style = style) }
         }
-        items(episodes.orEmpty(), key = { it.id }) { e ->
-            EpisodeRow(core, model, player, podcast, e, play)
+        // Played ones hidden until asked for (D72): the switch is at the top, in reach.
+        if (played > 0) {
+            item(key = "played") {
+                Box(
+                    Modifier.fillMaxWidth().heightIn(min = Space.touch).tiltPressable(onClick = togglePlayed),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    BasicText(
+                        if (showPlayed) {
+                            stringResource(
+                                R.string.podcast_hide_played,
+                            )
+                        } else {
+                            pluralStringResource(R.plurals.podcast_show_played, played, played)
+                        },
+                        style = Type.body.copy(color = Palette.secondary),
+                    )
+                }
+            }
+        }
+        items(shown, key = { it.id }) { e ->
+            EpisodeRow(core, model, player, podcast, e, play, e.id in selected, selecting = selected.isNotEmpty()) { toggle(e.id) }
+        }
+    }
+}
+
+/** Actions on what's selected, along the bottom (D72): text buttons, evenly spread. */
+@Composable
+private fun SelectionBar(
+    modifier: Modifier,
+    actions: List<Pair<String, () -> Unit>>,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(Palette.background)
+            .padding(horizontal = Space.margin / 2),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        for ((label, act) in actions) {
+            Box(
+                Modifier.heightIn(min = Space.actionRow).tiltPressable(onClick = act).padding(horizontal = Space.margin / 2),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(label, style = Type.listTitle)
+            }
         }
     }
 }
@@ -217,20 +333,26 @@ private fun EpisodeRow(
     podcast: PodcastSummary,
     e: EpisodeSummary,
     play: (EpisodeSummary) -> Unit,
+    picked: Boolean,
+    selecting: Boolean,
+    toggle: () -> Unit,
 ) {
     val current = player?.itemId == e.id.toULong()
     Row(
         Modifier
             .fillMaxWidth()
-            .tiltPressable { play(e) }
-            .padding(top = Space.rowGap / 2, bottom = Space.rowGap / 2),
+            // A long press selects (D72); while selecting, a tap adds or removes.
+            .combinedClickable(onLongClick = toggle, onClick = { if (selecting) toggle() else play(e) })
+            // Played: greyed (D72).
+            .alpha(if (e.played) PLAYED_ALPHA else 1f)
+            .padding(top = EPISODE_GAP / 2, bottom = EPISODE_GAP / 2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             BasicText(
                 e.title.ifBlank { stringResource(R.string.podcast_untitled) },
-                // The one playing, in the accent (06: selection).
-                style = if (current) Type.item.copy(color = accent) else Type.item,
+                // Selected, or the one playing, in the accent (06: selection).
+                style = if (picked || (current && !selecting)) Type.item.copy(color = accent) else Type.item,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +19,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,8 +31,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
@@ -103,10 +109,17 @@ fun ListPicker(
 ) {
     BackHandler(onBack = dismiss)
     val color = accent
+    // It rises in and fades up (D72), like a screen going deeper.
+    val still = animationsOff()
+    val shown = remember { Animatable(if (still) 1f else 0f) }
+    LaunchedEffect(Unit) { shown.animateTo(1f, tween(PICKER_MS)) }
     LazyColumn(
         Modifier
             .fillMaxSize()
-            .background(Palette.background)
+            .graphicsLayer {
+                alpha = shown.value
+                translationY = (1 - shown.value) * PICKER_RISE.toPx()
+            }.background(Palette.background)
             // Takes every touch: nothing reaches the screen underneath.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
         contentPadding = PaddingValues(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
@@ -123,6 +136,9 @@ fun ListPicker(
         }
     }
 }
+
+private const val PICKER_MS = 180
+private val PICKER_RISE = 48.dp
 
 /** The speeds the speed pickers offer (D68, the user's pick: the common ones, 0.8–2.5x). */
 val SPEED_CHOICES = listOf(0.8f, 0.9f, 1.0f, 1.1f, 1.2f, 1.3f, 1.4f, 1.5f, 1.6f, 1.7f, 1.8f, 2.0f, 2.2f, 2.5f)
@@ -145,3 +161,21 @@ fun speedText(speed: Float): String {
 fun speedIndex(speed: Float): Int = SPEED_CHOICES.indexOfFirst { kotlin.math.abs(it - speed) < SPEED_MATCH }
 
 private const val SPEED_MATCH = 0.01f
+
+/**
+ * A failure as a toast (D72, the user: errors as toasts, no refresh summary): shown once
+ * when [failure] arrives, then [shown] clears it.
+ */
+@Composable
+fun FailureToast(
+    failure: Notice.Failed?,
+    shown: () -> Unit,
+) {
+    val f = failure ?: return
+    val text = failureText(f.failure, f.detail)
+    val context = LocalContext.current
+    LaunchedEffect(f) {
+        Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+        shown()
+    }
+}

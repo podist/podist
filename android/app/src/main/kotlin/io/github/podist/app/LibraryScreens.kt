@@ -69,7 +69,6 @@ fun LibraryScreen(
 ) {
     Column {
         // What the last action said (a refresh's result, a failure); while busy, the dots.
-        if (model.notice != Notice.Busy) Notice(model, style)
         val list = model.podcasts
         when {
             list == null -> {}
@@ -119,27 +118,14 @@ fun LibraryScreen(
     }
 }
 
-/** The library's last notice (busy, a failure, what a refresh did). */
+/** That a library action is under way (failures are toasts, D72). */
 @Composable
 private fun Notice(
     model: LibraryModel,
     style: TextStyle,
 ) {
-    when (val n = model.notice) {
-        null -> {}
-        Notice.Busy -> BasicText(stringResource(R.string.library_busy), style = style)
-        is Notice.Failed -> BasicText(failureText(n.failure, n.detail), style = style)
-        is Notice.Refreshed ->
-            BasicText(
-                stringResource(
-                    R.string.library_refreshed,
-                    n.updated.toInt(),
-                    n.newEpisodes.toInt(),
-                    n.failed.toInt(),
-                ),
-                style = style,
-            )
-    }
+    // Busy only: failures are toasts (D72).
+    if (model.notice == Notice.Busy) BasicText(stringResource(R.string.library_busy), style = style)
 }
 
 /** Less-used things (D64): add a podcast by its feed URL, the debug player. */

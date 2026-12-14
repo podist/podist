@@ -58,9 +58,8 @@ sealed interface Notice {
         val detail: String,
     ) : Notice
 
-    data class Refreshed(
-        val updated: UInt,
-        val newEpisodes: UInt,
+    /** Podcasts a refresh couldn't read (D72: said only when some failed). */
+    data class RefreshFailed(
         val failed: UInt,
     ) : Notice
 }
@@ -235,9 +234,14 @@ class LibraryModel(
         }
     }
 
-    /** Forgets the library screen's last notice (it belongs to that screen). */
+    /** Forgets the last notice once it's been shown (a toast) or its screen has gone. */
     fun clearNotice() {
         if (notice != Notice.Busy) notice = null
+    }
+
+    /** Forgets the last podcast-screen failure once it's been shown (a toast, D72). */
+    fun clearPodcastFailure() {
+        podcastFailure = null
     }
 
     /** Episodes downloading now, started from the podcast screen. */
@@ -328,7 +332,8 @@ class LibraryModel(
             // Counts for the open's 5 minutes too: coming back right after doesn't redo it.
             lastQuietRefresh = SystemClock.elapsedRealtime()
             val r = core.refreshAll()
-            Notice.Refreshed(r.updated, r.newEpisodes, r.failed)
+            // Nothing to say when it worked: the "new" marks show what it found (D72).
+            if (r.failed > 0u) Notice.RefreshFailed(r.failed) else null
         }
 
     /** Set when the activity stops for a rotation: its next start isn't an open. */
