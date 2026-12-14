@@ -10,6 +10,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -54,7 +55,15 @@ object Type {
     val display = base.copy(fontSize = 56.sp, fontWeight = FontWeight.Light)
 
     /** Actions: search, refresh, more (D64, Windows Phone's "extra large"). */
-    val action = base.copy(fontSize = 32.sp, fontWeight = FontWeight.Light)
+    val action =
+        base.copy(
+            fontSize = 32.sp,
+            fontWeight = FontWeight.Light,
+            // The glyphs centered in their line, not riding low on Selawik's tall line box:
+            // an action lines up with what's beside it (D66).
+            lineHeight = 36.sp,
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
+        )
 
     /** Podcast names in lists (D64). */
     val listTitle = base.copy(fontSize = 24.sp, fontWeight = FontWeight.Normal)
@@ -88,6 +97,13 @@ object Space {
 
     /** An action's row (D64). */
     val actionRow = 64.dp
+
+    /** Your podcasts' artwork on the library, and the space between them (D66). */
+    val podcastArt = 56.dp
+    val podcastGap = 20.dp
+
+    /** Between a list and the actions after it (D66). */
+    val sectionGap = 40.dp
 }
 
 private val LocalAccent = staticCompositionLocalOf { Accent.MAGENTA }

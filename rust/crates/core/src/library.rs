@@ -234,7 +234,8 @@ pub struct Listed {
 pub enum Listing {
     /// Started and not played, most recently listened first.
     InProgress,
-    /// Never listened to and not played, newest first.
+    /// Published in the last [`NEW_DAYS`] days, never listened to and not played, newest
+    /// first (D66).
     New,
 }
 
@@ -258,6 +259,9 @@ pub struct PreviewEpisode {
     pub published_at: Option<i64>,
     pub duration_ms: Option<i64>,
 }
+
+/// How recent an episode is to count as new (D66).
+pub const NEW_DAYS: i64 = 14;
 
 /// A podcast in the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1361,11 +1365,16 @@ impl Library {
     pub fn listed(&self, listing: Listing, limit: u32) -> Result<Vec<Listed>, LibraryError> {
         let (filter, order) = match listing {
             Listing::InProgress => (
-                "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) > 0",
+                "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) > 0".to_owned(),
                 "s.last_listened_at DESC",
             ),
             Listing::New => (
-                "coalesce(s.played, 0) = 0 AND s.last_listened_at IS NULL",
+                // An integer of our own: no injection.
+                format!(
+                    "coalesce(s.played, 0) = 0 AND s.last_listened_at IS NULL
+                     AND e.published_at >= {}",
+                    now() - NEW_DAYS * 86_400
+                ),
                 "e.published_at DESC",
             ),
         };
@@ -3116,7 +3125,15 @@ mod tests {
         assert_eq!(lib.next_episode(a).unwrap(), None, "auto-play off");
         assert!(matches!(lib.next_episode(999), Err(LibraryError::NotFound)));
         assert_eq!(lib.titles(a).unwrap(), ("A".into(), "Show".into()));
-        // Listings: b is played; a and c are new. A start makes a in progress.
+        // Listings: b is played; a and c are new (published this week; d is older). A start
+        // makes a in progress.
+        lib.with_db(|db| {
+            db.conn().execute(
+                "UPDATE cache.episode SET published_at = ?1",
+                [now() - 3 * 86_400],
+            )
+        })
+        .unwrap();
         let ids = |l: Vec<Listed>| {
             let mut ids: Vec<i64> = l.into_iter().map(|e| e.id).collect();
             ids.sort_unstable();

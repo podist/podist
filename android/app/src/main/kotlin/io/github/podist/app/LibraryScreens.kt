@@ -2,7 +2,6 @@
 package io.github.podist.app
 
 import android.os.Bundle
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -37,7 +35,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
@@ -86,28 +83,27 @@ fun LibraryScreen(
     core: App,
 ) {
     Column {
-        Action(stringResource(R.string.library_search)) { model.openSearch() }
-        Action(stringResource(R.string.library_refresh)) { model.refresh() }
-        Notice(model, style)
-        Spacer(Modifier.height(Space.rowGap))
+        // What the last action said (a refresh's result, a failure); while busy, the dots.
+        if (model.notice != Notice.Busy) Notice(model, style)
         val list = model.podcasts
         when {
             list == null -> {}
             list.isEmpty() -> BasicText(stringResource(R.string.library_empty), style = style)
             else ->
                 list.forEach { p ->
-                    // Row artwork: 44 dp, square, no rounded corners (06); rows 14 dp apart.
+                    // Your podcasts first (D66): bigger artwork with its reflection, rows
+                    // further apart than other lists.
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .tiltPressable { model.screen = Screen.Podcast(p) }
-                            .padding(end = Space.margin, top = Space.rowGap / 2, bottom = Space.rowGap / 2),
+                            .padding(end = Space.margin, top = Space.podcastGap / 2, bottom = Space.podcastGap / 2),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val px = with(LocalDensity.current) { Space.rowArt.roundToPx() }
+                        val px = with(LocalDensity.current) { Space.podcastArt.roundToPx() }
                         val art = rememberArtwork(p.id, px) { core.podcastArtwork(p.id, ArtworkSize.SMALL) }
-                        Box(Modifier.size(Space.rowArt)) { Artwork(art, Modifier.size(Space.rowArt)) }
-                        Spacer(Modifier.width(Space.rowGap))
+                        ReflectedArtwork(art, Space.podcastArt)
+                        Spacer(Modifier.width(Space.rowGap / 2))
                         BasicText(
                             p.title.ifBlank { p.feedUrl },
                             style = Type.listTitle,
@@ -117,7 +113,9 @@ fun LibraryScreen(
                     }
                 }
         }
-        Spacer(Modifier.height(Space.rowGap))
+        // Then the actions, set apart from your podcasts (D66); refresh is a pull down.
+        Spacer(Modifier.height(Space.sectionGap))
+        Action(stringResource(R.string.library_search)) { model.openSearch() }
         Action(stringResource(R.string.library_more)) { model.screen = Screen.More }
     }
 }
@@ -158,19 +156,11 @@ fun MoreScreen(
         BasicText(stringResource(R.string.more_title), style = Type.title)
         Spacer(Modifier.height(Space.rowGap))
         BasicText(stringResource(R.string.library_feed_url), style = Type.body.copy(color = Palette.secondary))
-        BasicTextField(
+        LineField(
             value = url,
             onValueChange = { url = it },
-            singleLine = true,
-            textStyle = style,
-            cursorBrush = SolidColor(style.color),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(end = Space.margin)
-                    .border(1.dp, Palette.secondary)
-                    .padding(8.dp),
+            modifier = Modifier.padding(end = Space.margin),
         )
         Action(stringResource(R.string.library_subscribe)) {
             // Done: back to the library, where the new podcast shows.
@@ -239,12 +229,9 @@ fun SearchScreen(
             Column {
                 BasicText(stringResource(R.string.search_title), style = Type.title)
                 Spacer(Modifier.height(16.dp))
-                BasicTextField(
+                LineField(
                     value = term,
                     onValueChange = { term = it },
-                    singleLine = true,
-                    textStyle = style,
-                    cursorBrush = SolidColor(style.color),
                     // Enter puts the keyboard away (the search already runs), and retries a
                     // search that failed.
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -254,13 +241,7 @@ fun SearchScreen(
                             val t = term.trim()
                             if (model.searchFailure != null && t.length >= MIN_SEARCH) model.search(t)
                         }),
-                    modifier =
-                        Modifier
-                            .focusRequester(focus)
-                            .fillMaxWidth()
-                            .padding(end = Space.margin)
-                            .border(1.dp, Palette.secondary)
-                            .padding(8.dp),
+                    modifier = Modifier.focusRequester(focus).padding(end = Space.margin),
                 )
                 model.searchFailure?.let {
                     val text =

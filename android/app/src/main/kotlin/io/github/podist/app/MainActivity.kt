@@ -220,12 +220,17 @@ private fun LibraryPivot(
     PivotScreen(labels, state, Modifier.fillMaxSize().padding(top = 8.dp)) { page ->
         when (page) {
             0 ->
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(podcastsScroll)
-                        .padding(start = Space.margin, top = 8.dp, bottom = 20.dp),
-                ) { LibraryScreen(model, style, core) }
+                Box(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .pullToRefresh { model.refresh() }
+                            .verticalScroll(podcastsScroll)
+                            .padding(start = Space.margin, top = 8.dp, bottom = 20.dp),
+                    ) { LibraryScreen(model, style, core) }
+                    // A refresh under way (pulled, or the empty `new` page's action).
+                    if (model.notice == Notice.Busy) ProgressDots(Modifier.padding(top = 2.dp))
+                }
             1 -> NewPage(core, model, controller, playing, newList)
             else -> DownloadsScreen(core, model, controller, style, downloadsList)
         }
