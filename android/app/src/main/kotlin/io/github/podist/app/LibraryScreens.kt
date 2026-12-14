@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -90,7 +91,8 @@ fun LibraryScreen(
                         Row(Modifier.padding(end = Space.margin)) {
                             ReflectedArtwork(art, Space.podcastArt, Reflection.FLOOR)
                             Spacer(Modifier.width(Space.rowGap))
-                            Column(Modifier.height(Space.podcastArt), verticalArrangement = Arrangement.Center) {
+                            // At least the artwork's height, centered on it; taller for long names or large text.
+                            Column(Modifier.heightIn(min = Space.podcastArt), verticalArrangement = Arrangement.Center) {
                                 BasicText(
                                     p.title.ifBlank { p.feedUrl },
                                     style = Type.listTitle,

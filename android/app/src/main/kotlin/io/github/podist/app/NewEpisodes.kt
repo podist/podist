@@ -96,7 +96,7 @@ fun NewPage(
                 }
             }
         }
-        if (model.notice == Notice.Busy) ProgressDots(Modifier.padding(top = 2.dp))
+        if (model.refreshing) ProgressDots(Modifier.padding(top = 2.dp))
     }
 }
 
