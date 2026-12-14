@@ -136,6 +136,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_named_entity_decodes_to_one_character() {
+        for name in [
+            "amp", "lt", "gt", "quot", "apos", "nbsp", "rsquo", "lsquo", "rdquo", "ldquo", "mdash",
+            "ndash", "hellip", "bull", "middot", "laquo", "raquo", "copy", "reg", "trade", "deg",
+            "times", "euro", "pound", "cent", "eacute", "egrave", "aacute", "agrave", "iacute",
+            "oacute", "uacute", "ntilde", "ccedil", "auml", "ouml", "uuml", "szlig",
+        ] {
+            let decoded = plain_text(&format!("x&{name};x"));
+            assert_eq!(decoded.chars().count(), 3, "&{name}; gave {decoded:?}");
+            assert_ne!(decoded, format!("x&{name};x"), "&{name}; wasn't decoded");
+        }
+    }
+
+    #[test]
     fn html_becomes_plain_text() {
         assert_eq!(
             plain_text(
