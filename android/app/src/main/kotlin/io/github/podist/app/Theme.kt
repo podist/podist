@@ -21,7 +21,7 @@ object Palette {
     val primary = Color(0xFFFFFFFF)
     val secondary = Color(0xFF8A8A8A)
 
-    /** The ghost header behind now playing, and the progress line's track. */
+    /** The progress line's track (now playing's ghost title is white at low alpha over its backdrop, D69). */
     val ghost = Color(0xFF2C2C2C)
 }
 
@@ -98,9 +98,9 @@ object Space {
     /** An action's row (D64). */
     val actionRow = 64.dp
 
-    /** Your podcasts' artwork on the library, and the space between them (D66). */
+    /** Your podcasts' artwork on the library, and the space between them (D66, D69). */
     val podcastArt = 56.dp
-    val podcastGap = 20.dp
+    val podcastGap = 32.dp
 
     /** Between a list and the actions after it (D66). */
     val sectionGap = 40.dp

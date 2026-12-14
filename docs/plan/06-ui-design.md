@@ -55,13 +55,14 @@ no rounded corners. Touch targets ≥48 dp.
 
 ## Components
 `PivotScreen`, `PivotHeader`, `TiltPressable`, `PodcastRow`, `EpisodeRow`, `MiniPlayer`
-(one-line strip, no card), `ProgressLine` (2 dp), `SpeedControl`, `GhostTitle`,
+(one-line strip, no card), `ProgressLine` (2 dp), `ListPicker`, `GhostTitle`,
 `FromStartButton`.
 
 ## Screens
 1. Library pivot: `podcasts` · `new` · `downloads`; podcasts filter: all / downloaded / in progress.
    No episode-order indicators here. `podcasts`: your podcasts (56 dp artwork with a faint
-   reflection, rows 20 dp apart), then search and more; pull down to refresh, with running
+   reflection beside it and its blurred colors glowing out behind the name, faint and fading by half
+   the width, D69; rows 32 dp apart), then search and more; pull down to refresh, with running
    dots while it works (D66). `new`: episodes published (undated: first seen, D67) in the last 14 days and never
    listened to, across every podcast, newest first, at most 30 (D66), with artwork (44 dp),
    title and podcast · date · length; a tap plays (the same list as Android Auto's "New"). The page last open is kept while a podcast or now
@@ -76,12 +77,17 @@ no rounded corners. Touch targets ≥48 dp.
    "count as played when this much is left", skip intro (off · 15 · 30 · 45 s · 1 · 1:30 · 2 ·
    2:30 · 3 · 4 · 5 min, D67),
    snap to nearest pause (only when skip intro is on), smart single tap (default / on / off).
-3. Now playing: ghost title, full-bleed artwork, title, progress, speed, back/forward, play/pause.
-   The podcast name opens its page, the episode title its details (D67).
+3. Now playing (D68): the podcast as a ghost title (80 sp, lowercase, clipped by the right
+   edge), the artwork centered as large as fits, standing on its reflection below (D69), all
+   over the artwork blurred and darkened as a backdrop (darker toward the controls), the
+   episode title (opens its
+   details) and podcast (opens its page, 48 dp target), the seek bar, the times with the speed
+   between them, and back · play/pause · forward in thin 2 dp circles (60 · 84 · 60 dp).
    Episode details (D67): artwork, title, podcast (a tap opens it), date · length, play or
    resume (opens now playing), download, mark played, the description. The mini player shows
    the episode's artwork (56 dp).
-   `SpeedControl` steps 0.1x across 0.5–3.0x (02); the value is saved for the podcast (D39).
+   The speed (accent) opens a list picker of common speeds, 0.8–1.8x by 0.1, 2.0, 2.2, 2.5x
+   (D68; the podcast's speed setting offers the same); the value is saved for the podcast (D39).
    When an intro was skipped, a small "from start" text button shows for the first 10 s
    (no accent color).
 4. Search: one text field and the results list. The keyboard opens with the cursor in the

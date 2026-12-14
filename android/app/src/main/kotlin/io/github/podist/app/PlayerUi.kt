@@ -6,14 +6,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -29,21 +30,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -181,7 +187,12 @@ fun MiniPlayer(
 private val MINI_ART = 56.dp
 private val MINI_TARGET = 76.dp
 
-/** 06 now playing (interim: no design pass until M7). */
+/**
+ * 06 now playing (D68, the user's pick): the podcast as a ghost title bleeding off the right
+ * edge, the artwork with its reflection, the episode title (opens its details) and podcast
+ * (opens its page), the seek bar with the times and speed (a tap opens a picker), and circled
+ * controls in thumb reach.
+ */
 @Composable
 fun NowPlayingScreen(
     now: NowPlaying?,
@@ -195,91 +206,129 @@ fun NowPlayingScreen(
     // No controller yet (connecting, e.g. after a rotation): nothing to say.
     if (controller == null) return
     if (now == null) {
-        BasicText(stringResource(R.string.player_nothing), style = style)
+        BasicText(stringResource(R.string.player_nothing), style = style, modifier = Modifier.padding(Space.margin))
         return
     }
-    Column(Modifier.fillMaxSize().padding(end = Space.margin)) {
-        // The top gives way first: the controls below keep their size (06), so a long title
-        // or a large font never pushes them off the screen.
-        Column(Modifier.weight(1f)) {
-            // The podcast and the episode lead to their pages (D67, the user 2026-12-14).
-            val episode = episodeOf(now.mediaId)
-            val linked = { open: ((Long) -> Unit)? ->
-                if (episode != null && open != null) Modifier.tiltPressable { open(episode) } else Modifier
-            }
-            BasicText(
-                now.podcast,
-                style = Type.item.copy(color = Palette.secondary),
-                maxLines = 1,
-                modifier = linked(openPodcast).padding(vertical = 8.dp),
-            )
-            BasicText(
-                now.title,
-                style = Type.title,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = linked(openEpisode).padding(vertical = 4.dp),
-            )
-            now.error?.let { BasicText(it, style = Type.body, modifier = Modifier.padding(top = 16.dp)) }
-            // While a stream catches up with where it plays: how far it has got (D55).
-            val loading = rememberLoadingProgress(core, episodeOf(now.mediaId), now.buffering)
-            if (now.buffering) {
+    var pickingSpeed by remember { mutableStateOf(false) }
+    val episode = episodeOf(now.mediaId)
+    val linked = { open: ((Long) -> Unit)? ->
+        if (episode != null && open != null) Modifier.tiltPressable { open(episode) } else Modifier
+    }
+    // Decoded once at the window's short edge (stable while the layout shifts; the artwork
+    // is never larger), shown smaller.
+    val px = LocalWindowInfo.current.containerSize.let { minOf(it.width, it.height) }
+    val art = rememberArtwork(episode, px) { episode?.let { core.episodeArtwork(it, ArtworkSize.ORIGINAL) } }
+    Box(Modifier.fillMaxSize()) {
+        BlurredBackdrop(art, Modifier.fillMaxSize())
+        Column(Modifier.fillMaxSize().padding(bottom = 20.dp)) {
+            // The top gives way first: everything below keeps its size (06), so the artwork
+            // shrinks (and the ghost clips) before a long title or a large font pushes the
+            // controls off the screen.
+            Column(Modifier.weight(1f).clipToBounds()) {
+                // Clipped by the screen's right edge, like the pivot headers. Decoration: the
+                // podcast's name is read out below.
                 BasicText(
-                    loadingText(loading, now.positionMs, now.durationMs.takeIf { it != C.TIME_UNSET }),
-                    style = Type.body.copy(color = Palette.secondary),
-                    modifier = Modifier.padding(top = 16.dp),
+                    now.podcast.lowercase(),
+                    style = Type.display.copy(color = GHOST, fontSize = GHOST_SIZE),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier.padding(start = Space.margin).clearAndSetSemantics {},
                 )
-            }
-            // An intro was skipped: offer the very start for a moment (06, no accent).
-            if (skippedIntro) {
-                BasicText(
-                    stringResource(R.string.player_from_start),
-                    style = Type.body.copy(color = Palette.secondary),
-                    modifier = Modifier.clickable { controller.seekTo(0) }.padding(top = 16.dp, bottom = 8.dp),
-                )
-            }
-            // The original artwork, as large as the space allows (R9, M4); the controls
-            // below stay in the bottom third, in thumb reach.
-            val px = LocalWindowInfo.current.containerSize.width
-            val art =
-                rememberArtwork(episode, px) {
-                    episode?.let { core.episodeArtwork(it, ArtworkSize.ORIGINAL) }
+                // Centered, standing on its reflection (D69).
+                BoxWithConstraints(
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = Space.margin),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ReflectedArtwork(art, minOf(maxWidth, maxHeight / (1 + REFLECTION) - 4.dp).coerceAtLeast(0.dp), Reflection.FLOOR)
                 }
-            Artwork(
-                art,
-                Modifier.weight(1f).fillMaxWidth().padding(top = 16.dp, bottom = 16.dp),
-                ContentScale.Fit,
-            )
+            }
+            Column(Modifier.padding(horizontal = Space.margin)) {
+                // Generous targets: both lead somewhere (D67).
+                BasicText(
+                    now.title,
+                    style = Type.title,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = linked(openEpisode).fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
+                )
+                Box(linked(openPodcast).fillMaxWidth().heightIn(min = Space.touch), contentAlignment = Alignment.CenterStart) {
+                    BasicText(
+                        now.podcast,
+                        style = Type.item.copy(color = Palette.secondary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                now.error?.let { BasicText(it, style = Type.body, modifier = Modifier.padding(top = 8.dp)) }
+                // While a stream catches up with where it plays: how far it has got (D55).
+                val loading = rememberLoadingProgress(core, episode, now.buffering)
+                if (now.buffering) {
+                    BasicText(
+                        loadingText(loading, now.positionMs, now.durationMs.takeIf { it != C.TIME_UNSET }),
+                        style = Type.body.copy(color = Palette.secondary),
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                // An intro was skipped: offer the very start for a moment (06, no accent).
+                if (skippedIntro) {
+                    Box(
+                        Modifier.heightIn(min = Space.touch).clickable { controller.seekTo(0) },
+                        contentAlignment = Alignment.CenterStart,
+                    ) { BasicText(stringResource(R.string.player_from_start), style = Type.body.copy(color = Palette.secondary)) }
+                }
+                SeekBar(now, controller)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val meta = Type.meta
+                    BasicText(formatClock(now.positionMs), style = meta, modifier = Modifier.weight(1f))
+                    // The speed, in the accent (06); a tap offers the others.
+                    // Read out with its value: "speed 1.4x".
+                    val speedLabel = stringResource(R.string.player_speed_label, speedText(now.speed))
+                    Box(
+                        Modifier
+                            .heightIn(min = Space.touch)
+                            .widthIn(min = Space.actionRow)
+                            .semantics { contentDescription = speedLabel }
+                            .tiltPressable { pickingSpeed = true },
+                        contentAlignment = Alignment.Center,
+                    ) { BasicText(speedText(now.speed), style = Type.item.copy(color = accent)) }
+                    val left = if (now.durationMs == C.TIME_UNSET) null else (now.durationMs - now.positionMs).coerceAtLeast(0)
+                    BasicText(
+                        left?.let { stringResource(R.string.player_left, formatClock(it)) }.orEmpty(),
+                        style = meta.copy(textAlign = TextAlign.End),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                // The controls row spans the width, targets touching, no dead zones (06).
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Control(
+                        stringResource(R.string.player_back),
+                        88.dp,
+                        { controller.seekBack() },
+                        Modifier.weight(1f),
+                        glyph = 24.dp,
+                        ring = 60.dp,
+                    ) { drawSkip(back = true) }
+                    PlayPause(now, controller, target = 96.dp, glyph = 30.dp, ring = 84.dp)
+                    Control(
+                        stringResource(R.string.player_forward),
+                        88.dp,
+                        { controller.seekForward() },
+                        Modifier.weight(1f),
+                        glyph = 24.dp,
+                        ring = 60.dp,
+                    ) { drawSkip(back = false) }
+                }
+            }
         }
-        SeekBar(now, controller)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val meta = Type.meta
-            BasicText(formatClock(now.positionMs), style = meta)
-            val left = if (now.durationMs == C.TIME_UNSET) null else (now.durationMs - now.positionMs).coerceAtLeast(0)
-            BasicText(left?.let { stringResource(R.string.player_left, formatClock(it)) }.orEmpty(), style = meta)
+        if (pickingSpeed) {
+            val names = SPEED_CHOICES.map { speedText(it) }
+            ListPicker(stringResource(R.string.setting_speed), names, speedIndex(now.speed), pick = {
+                controller.setPlaybackSpeed(SPEED_CHOICES[it])
+                pickingSpeed = false
+            }) { pickingSpeed = false }
         }
-        Spacer(Modifier.height(32.dp))
-        // The controls row spans the width, targets touching, no dead zones (06).
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Control(
-                stringResource(R.string.player_back),
-                80.dp,
-                { controller.seekBack() },
-                Modifier.weight(1f),
-                glyph = 44.dp,
-            ) { drawSkip(back = true) }
-            PlayPause(now, controller, target = 96.dp, glyph = 56.dp)
-            Control(
-                stringResource(R.string.player_forward),
-                80.dp,
-                { controller.seekForward() },
-                Modifier.weight(1f),
-                glyph = 44.dp,
-            ) { drawSkip(back = false) }
-        }
-        Spacer(Modifier.height(16.dp))
-        SpeedControl(now.speed) { controller.setPlaybackSpeed(it) }
-        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -343,38 +392,21 @@ private fun SeekBar(
     }
 }
 
-/** 06 `SpeedControl`: the speed in accent, −/+ in 0.1x steps across 0.5–3.0x. */
-@Composable
-private fun SpeedControl(
-    speed: Float,
-    set: (Float) -> Unit,
-) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        val step = { delta: Float -> set((Math.round((speed + delta) * 10) / 10f).coerceIn(0.5f, 3.0f)) }
-        Control(stringResource(R.string.player_slower), 64.dp, { step(-0.1f) }) { drawMinus() }
-        BasicText(
-            stringResource(R.string.player_speed, speed),
-            style = Type.item.copy(color = accent),
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        Control(stringResource(R.string.player_faster), 64.dp, { step(0.1f) }) { drawPlus() }
-    }
-}
-
 @Composable
 private fun PlayPause(
     now: NowPlaying,
     controller: MediaController,
     target: Dp,
     glyph: Dp,
+    ring: Dp? = null,
 ) {
     val label = stringResource(if (now.playing) R.string.player_pause else R.string.player_play)
-    Control(label, target, { if (now.playing) controller.pause() else controller.play() }, glyph = glyph) {
+    Control(label, target, { if (now.playing) controller.pause() else controller.play() }, glyph = glyph, ring = ring) {
         if (now.playing) drawPause() else drawPlay()
     }
 }
 
-/** A glyph in a touch target, no background or circle (06). */
+/** A glyph in a touch target; with [ring], inside a thin circle (D68, Zune's controls). */
 @Composable
 private fun Control(
     label: String,
@@ -382,6 +414,7 @@ private fun Control(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     glyph: Dp = target * 0.55f,
+    ring: Dp? = null,
     draw: DrawScope.() -> Unit,
 ) {
     Box(
@@ -392,9 +425,21 @@ private fun Control(
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
+        if (ring != null) {
+            Canvas(Modifier.size(ring)) {
+                val stroke = RING_STROKE.toPx()
+                drawCircle(Palette.primary, radius = (size.minDimension - stroke) / 2, style = Stroke(stroke))
+            }
+        }
         Canvas(Modifier.size(glyph), onDraw = draw)
     }
 }
+
+private val RING_STROKE = 2.dp
+
+/** The ghost title: larger than a pivot header, background more than text; faint white over the backdrop. */
+private val GHOST_SIZE = 80.sp
+private val GHOST = Color.White.copy(alpha = 0.16f)
 
 private fun DrawScope.drawPlay() {
     val p =
@@ -431,15 +476,6 @@ private fun DrawScope.drawSkip(back: Boolean) {
     }
     head(0f)
     head(size.width / 2)
-}
-
-private fun DrawScope.drawMinus() {
-    drawRect(Palette.primary, topLeft = Offset(0f, size.height * 0.45f), size = size.copy(height = size.height * 0.1f))
-}
-
-private fun DrawScope.drawPlus() {
-    drawMinus()
-    drawRect(Palette.primary, topLeft = Offset(size.width * 0.45f, 0f), size = size.copy(width = size.width * 0.1f))
 }
 
 private fun fraction(now: NowPlaying): Float =

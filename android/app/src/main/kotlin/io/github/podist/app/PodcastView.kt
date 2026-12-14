@@ -329,6 +329,8 @@ private fun SettingsPage(
     val skipNames = SKIPS.map { secondsText(it) }
     val tailNames = TAILS.map { tailText(it) }
     val orderTitle = stringResource(R.string.setting_order)
+    val speedTitle = stringResource(R.string.setting_speed)
+    val speedNames = SPEED_CHOICES.map { speedText(it) }
     val skipTitle = stringResource(R.string.setting_skip)
     val tailTitle = stringResource(R.string.setting_tail)
     Column(
@@ -340,17 +342,8 @@ private fun SettingsPage(
         SettingRow(orderTitle, orderNames[orders.indexOf(s.order)]) {
             open(Picking(orderTitle, orderNames, orders.indexOf(s.order)) { i -> change { core.setPodcastOrder(podcast, orders[i]) } })
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.weight(1f),
-            ) { SettingRow(stringResource(R.string.setting_speed), stringResource(R.string.value_speed, s.speed)) }
-            for ((label, step) in listOf(R.string.settings_slower to -0.1f, R.string.settings_faster to 0.1f)) {
-                Action(stringResource(label), fill = false) {
-                    // Steps of 0.1x within 0.5–3.0x (06); rounded so steps don't drift.
-                    val next = (Math.round((s.speed + step) * 10) / 10f).coerceIn(0.5f, 3.0f)
-                    change { core.setPodcastSpeed(podcast, next) }
-                }
-            }
+        SettingRow(speedTitle, speedText(s.speed)) {
+            open(Picking(speedTitle, speedNames, speedIndex(s.speed)) { i -> change { core.setPodcastSpeed(podcast, SPEED_CHOICES[i]) } })
         }
         SettingRow(
             stringResource(R.string.setting_auto_play),

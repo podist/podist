@@ -53,9 +53,6 @@
     <string name="player_pause">pause</string>
     <string name="player_back">skip back</string>
     <string name="player_forward">skip forward</string>
-    <string name="player_slower">slower</string>
-    <string name="player_faster">faster</string>
-    <string name="player_speed">%1$.1fx</string>
     <string name="player_seek">position: tap or drag to seek</string>
     <string name="player_left">−%1$s</string>
     <string name="podcast_episodes">episodes</string>
@@ -65,7 +62,8 @@
     <string name="setting_auto_play">auto-play next</string>
     <string name="setting_skip">skip intro</string>
     <string name="setting_tail">count as played</string>
-    <string name="value_speed">%1$.1fx</string>
+    <string name="value_speed">%1$sx</string>
+    <string name="player_speed_label">speed %1$s</string>
     <string name="value_on">on</string>
     <string name="value_off">off</string>
     <string name="value_seconds">%1$d s</string>
@@ -79,8 +77,6 @@
     <string name="order_oldest_first">oldest first</string>
     <string name="order_newest_first">newest first</string>
     <string name="order_from_feed">%1$s (from the feed)</string>
-    <string name="settings_slower">−</string>
-    <string name="settings_faster">+</string>
     <string name="episode_played">played</string>
     <string name="episode_mark_played">mark played</string>
     <string name="episode_mark_unplayed">mark unplayed</string>
