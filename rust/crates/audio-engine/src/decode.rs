@@ -627,6 +627,33 @@ mod tests {
         fn reset(&mut self) {}
     }
 
+    /// An MP3 behind an `ID3v2` tag larger than the probe's 1 MB scan (cover art; Darknet
+    /// Diaries' is 1.36 MB): the tag is read and skipped, not scanned as junk.
+    #[test]
+    fn an_mp3_behind_a_large_id3_tag_opens() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/tone_44k_stereo.mp3");
+        let audio = std::fs::read(path).unwrap();
+        // ID3v2.3, no flags, 1.2 MB of padding (zeros), the size as a synchsafe integer.
+        let size: u32 = 1_200_000;
+        let mut file = b"ID3\x03\x00\x00".to_vec();
+        file.extend(
+            [
+                (size >> 21) & 0x7f,
+                (size >> 14) & 0x7f,
+                (size >> 7) & 0x7f,
+                size & 0x7f,
+            ]
+            .map(|b| u8::try_from(b).unwrap()),
+        );
+        file.extend(std::iter::repeat_n(0u8, size as usize));
+        file.extend(audio);
+        let mut d = SymphoniaDecoder::open(Box::new(std::io::Cursor::new(file))).unwrap();
+        let mut out = Vec::new();
+        assert!(d.next_chunk(&mut out).unwrap(), "it decodes");
+        assert_ne!(out.len(), 0);
+    }
+
     fn open(name: &str, lag: Option<usize>) -> SymphoniaDecoder {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
