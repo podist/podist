@@ -69,6 +69,8 @@ pub struct PlayerState {
     /// The number of the last control call handled (each returns its number): this state
     /// already reflects it. `RustPlayer` holds Media3's expected state until then.
     pub last_command: u64,
+    /// Times the audio output ran dry since the player started (08: none in an 8 h run).
+    pub underruns: u64,
 }
 
 impl PlayerState {
@@ -81,6 +83,7 @@ impl PlayerState {
         audio_session_id: None,
         skipped_intro_ms: None,
         last_command: 0,
+        underruns: 0,
     };
 }
 
@@ -1204,6 +1207,7 @@ impl Control {
                 audio_session_id: session,
                 skipped_intro_ms: None,
                 last_command: self.last_command,
+                underruns: status.underruns,
             };
         }
         let key = status.position.map(|p| p.source);
@@ -1225,6 +1229,7 @@ impl Control {
                 .skipped_intro
                 .and_then(|(k, at, _)| (key == Some(k)).then_some(at)),
             last_command: self.last_command,
+            underruns: status.underruns,
         }
     }
 

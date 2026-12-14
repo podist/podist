@@ -138,6 +138,8 @@ fun DebugPlayer(
             stringResource(R.string.debug_session, s?.audioSessionId?.toString() ?: unknown),
             style = style,
         )
+        // The 8 h test's number (08): none expected.
+        BasicText(stringResource(R.string.debug_underruns, (s?.underruns ?: 0uL).toString()), style = style)
         lastError?.let { BasicText(stringResource(R.string.debug_error, it), style = style) }
 
         Spacer(Modifier.height(16.dp))

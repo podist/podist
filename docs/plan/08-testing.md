@@ -73,7 +73,9 @@ At least one recent Pixel and one Samsung mid-range; one device on minSdk.
 
 ## Performance targets
 Cold start to library <600 ms; CPU while playing at 1.0x <3% on mid-range;
-no underruns in an 8 h run.
+no underruns in an 8 h run. The count since the player started is on the debug screen
+(`underruns N`), and each one is logged: `adb logcat -s podist` shows
+`underrun: N in total, item … at … ms`.
 
 ## CI
 In CI now (`.github/workflows/ci.yml`): `cargo test`, `clippy -D warnings`, `cargo deny check`,
