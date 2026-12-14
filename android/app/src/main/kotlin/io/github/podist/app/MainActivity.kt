@@ -160,6 +160,8 @@ private fun Root(app: PodistApplication) {
                     }
                 }
             }
+            // Nothing in the player (the app was gone): the last episode back, paused (D72).
+            LaunchedEffect(controller) { controller?.let { restoreLastPlayed(it, app.core) } }
             // The library's failures, wherever you are (D72).
             if (model != null) {
                 when (val n = model.notice) {

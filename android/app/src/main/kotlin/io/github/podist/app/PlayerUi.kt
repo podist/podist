@@ -418,7 +418,16 @@ private fun PlayPause(
     ring: Dp? = null,
 ) {
     val label = stringResource(if (now.playing) R.string.player_pause else R.string.player_play)
-    Control(label, target, { if (now.playing) controller.pause() else controller.play() }, glyph = glyph, ring = ring) {
+    val toggle = {
+        if (now.playing) {
+            controller.pause()
+        } else {
+            // Restored but not loaded yet (D72): load it now.
+            if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
+            controller.play()
+        }
+    }
+    Control(label, target, toggle, glyph = glyph, ring = ring) {
         if (now.playing) drawPause() else drawPlay()
     }
 }

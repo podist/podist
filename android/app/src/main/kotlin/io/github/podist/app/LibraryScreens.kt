@@ -45,6 +45,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
+import io.github.podist.app.core.AppException
 import io.github.podist.app.core.ArtworkSize
 import io.github.podist.app.core.PodcastSummary
 import io.github.podist.app.core.SearchResult
@@ -387,19 +388,49 @@ fun playEpisode(
     podcastTitle: String,
     positionMs: Long?,
 ) {
+    controller.setMediaItem(episodeItem(id, title, podcastTitle, positionMs))
+    controller.prepare()
+    controller.play()
+}
+
+/** A library episode as the session's item; [positionMs] is shown while it opens. */
+fun episodeItem(
+    id: Long,
+    title: String,
+    podcastTitle: String,
+    positionMs: Long?,
+): MediaItem {
     val metadata =
         MediaMetadata
             .Builder()
             .setTitle(title)
             .setArtist(podcastTitle)
     positionMs?.let { ms -> metadata.setExtras(Bundle().apply { putLong(EXTRA_POSITION, ms) }) }
-    controller.setMediaItem(
-        MediaItem
-            .Builder()
-            .setMediaId(EPISODE_PREFIX + id)
-            .setMediaMetadata(metadata.build())
-            .build(),
-    )
-    controller.prepare()
-    controller.play()
+    return MediaItem
+        .Builder()
+        .setMediaId(EPISODE_PREFIX + id)
+        .setMediaMetadata(metadata.build())
+        .build()
+}
+
+/**
+ * Opened with nothing in the player (the app was gone, D72): the episode played last goes
+ * back in, paused where it stopped, so the mini player shows it. Not loaded: nothing is read
+ * or fetched until play.
+ */
+suspend fun restoreLastPlayed(
+    controller: MediaController,
+    core: App,
+) {
+    if (controller.currentMediaItem != null) return
+    val last =
+        try {
+            core.lastPlayed()
+        } catch (e: AppException) {
+            null
+        } ?: return
+    // Something may have started meanwhile.
+    if (controller.currentMediaItem != null) return
+    val at = last.positionMs.toLong()
+    controller.setMediaItem(episodeItem(last.episode, last.title, last.podcastTitle, at), at)
 }
