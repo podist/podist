@@ -38,12 +38,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.version
+import io.github.podist.app.playback.CLEAR
 import io.github.podist.app.playback.EXTRA_OPEN_PLAYER
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.episodeOf
@@ -129,6 +131,8 @@ private fun Root(app: PodistApplication) {
             val still = animationsOff()
             AnimatedContent(
                 targetState = base,
+                // Under now playing: hidden from TalkBack too, not only from the eye.
+                modifier = if (screen == Screen.NowPlaying) Modifier.clearAndSetSemantics {} else Modifier,
                 transitionSpec = { screenTransition(depth(initialState), depth(targetState), still) },
                 label = "screen",
             ) { base ->
@@ -162,6 +166,21 @@ private fun Root(app: PodistApplication) {
             }
             // Nothing in the player (the app was gone): the last episode back, paused (D72).
             LaunchedEffect(controller) { controller?.let { restoreLastPlayed(it, app.core) } }
+            // Its podcast unsubscribed: the player's episode is gone, so it goes too (D75; a
+            // play would fail). Only a missing episode counts: a failing library leaves it be.
+            LaunchedEffect(controller, model?.podcasts) {
+                val c = controller ?: return@LaunchedEffect
+                val episode = c.currentMediaItem?.mediaId?.let(::episodeOf) ?: return@LaunchedEffect
+                val gone =
+                    try {
+                        !app.core.episodeExists(episode)
+                    } catch (e: AppException) {
+                        false
+                    }
+                if (gone && c.currentMediaItem?.mediaId?.let(::episodeOf) == episode) {
+                    c.sendCustomCommand(CLEAR, Bundle.EMPTY)
+                }
+            }
             // The library's failures, wherever you are (D72).
             if (model != null) {
                 when (val n = model.notice) {

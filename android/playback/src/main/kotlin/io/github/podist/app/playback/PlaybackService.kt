@@ -39,6 +39,9 @@ import java.io.File
 /** The notification's speed button (05, D44). */
 private val SPEED = SessionCommand("io.github.podist.app.SPEED", Bundle.EMPTY)
 
+/** The app asks: drop the item (its episode is gone, D75). */
+val CLEAR = SessionCommand("io.github.podist.app.CLEAR", Bundle.EMPTY)
+
 /** An activity intent extra: open the app on now playing (from the notification). */
 const val EXTRA_OPEN_PLAYER = "io.github.podist.app.OPEN_PLAYER"
 
@@ -193,6 +196,8 @@ class PlaybackService : MediaLibraryService() {
                     MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                         .buildUpon()
                         .add(SPEED)
+                        // Only the app itself may clear the player.
+                        .apply { if (controller.packageName == service.packageName) add(CLEAR) }
                         .build(),
                 ).build()
 
@@ -202,6 +207,10 @@ class PlaybackService : MediaLibraryService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
+            if (customCommand == CLEAR) {
+                (session.player as? SkipInputs)?.player?.clear()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
             if (customCommand != SPEED) {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }

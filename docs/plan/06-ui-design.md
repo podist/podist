@@ -30,11 +30,11 @@ no rounded corners. Touch targets ≥48 dp.
 ## Playback controls (R13)
 | Control | Touch target | Glyph | Where |
 |---------|--------------|-------|-------|
-| Play/pause | 96 dp | 56 dp | Now playing |
-| Back / forward | 80 dp | 44 dp | Now playing |
-| Speed | 64 dp | text 19 sp, accent | Now playing |
-| Play/pause | 64 dp | 32 dp | Mini player (full height of the strip) |
-- No circles or button backgrounds; size and spacing make them prominent.
+| Play/pause | 96 dp | 30 dp in an 84 dp ring | Now playing |
+| Back / forward | 88 dp | 24 dp in a 60 dp ring | Now playing |
+| Speed | 64 × 48 dp | text 19 sp, accent; a tap opens the picker | Now playing |
+| Play/pause | 76 dp | 32 dp | Mini player (full height of the strip) |
+- Now playing's controls sit in thin 2 dp circles (D68, Zune's), no fills.
 - Controls row spans the full width, targets touching, no dead zones.
 - Double-tap on now-playing artwork toggles play/pause.
 - Controls sit in the bottom third of the screen, within thumb reach.
@@ -50,8 +50,18 @@ no rounded corners. Touch targets ≥48 dp.
   swiping on from the last page comes back to the first. Android's own back gesture takes
   the screen edges before the pager does, which keeps the 24 dp gutter free of it.
 - Tilt on press: item scales to 0.97 and tilts toward the touch point (≤6°), 120 ms.
-- Page enter: turnstile-style rotate-in from the left edge, 250–300 ms, ease-out.
-- "Remove animations" accessibility setting → crossfade only.
+- Screen change: the old screen fades out (90 ms) as the new one rises 1/16 of its height
+  and fades in (200 ms); coming back it sinks (D72). Now playing slides up from the mini
+  player and drags back down (D71). The header reflection slides with its label (D72).
+- "Remove animations" accessibility setting: screens, pickers and now playing switch
+  without motion; the pivot still follows the finger (it is direct manipulation).
+
+## Accessibility
+- TalkBack operates playback end to end: play/pause, skip back/forward and speed are
+  buttons with their action in the label ("speed 1.4x"); the seek bar is a SeekBar
+  (position, and set progress); the screen under now playing is hidden while it's covered.
+- Decoration (the ghost title, reflections, artwork) is hidden from TalkBack.
+- At 200% font scale titles wrap and controls keep their size (checked on the emulator).
 
 ## Components
 `PivotScreen`, `PivotHeader`, `TiltPressable`, `PodcastRow`, `EpisodeRow`, `MiniPlayer`
