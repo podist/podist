@@ -16,6 +16,8 @@
     <string name="library_empty">no podcasts yet: paste a feed URL above</string>
     <string name="library_debug_player">debug player</string>
     <string name="library_downloads">downloads</string>
+    <string name="library_new">new</string>
+    <string name="new_empty">nothing new: you\'ve heard it all</string>
     <string name="downloads_empty">Nothing downloaded yet.</string>
     <string name="download_done_size">downloaded · %1$s</string>
     <string name="download_queued">waiting to download</string>

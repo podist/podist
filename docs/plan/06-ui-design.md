@@ -41,7 +41,10 @@ no rounded corners. Touch targets ≥48 dp.
   silence (10). Light haptic tick when a jump lands on a silence. No markers on the progress line.
 
 ## Motion
-- Pivot: header slides at 0.5× content speed (parallax) on horizontal swipe.
+- Pivot: header slides at 0.5× content speed (parallax) on horizontal swipe. Built as: the
+  header moves from one label's start to the next's while a page swipes, about half the
+  content's travel at these label widths; no wrap-around. Android's own back gesture takes
+  the screen edges before the pager does, which keeps the 24 dp gutter free of it.
 - Tilt on press: item scales to 0.97 and tilts toward the touch point (≤6°), 120 ms.
 - Page enter: turnstile-style rotate-in from the left edge, 250–300 ms, ease-out.
 - "Remove animations" accessibility setting → crossfade only.
@@ -53,7 +56,10 @@ no rounded corners. Touch targets ≥48 dp.
 
 ## Screens
 1. Library pivot: `podcasts` · `new` · `downloads`; podcasts filter: all / downloaded / in progress.
-   No episode-order indicators here.
+   No episode-order indicators here. `new`: episodes never listened to across every podcast,
+   newest first, with artwork (44 dp), title and podcast · date · length; a tap plays (the
+   same list as Android Auto's "New"). The page last open is kept while a podcast or now
+   playing is open.
 2. Podcast: header art + title, episode list, settings section:
    order (oldest/newest first), auto-play next, auto-download, keep N, speed (the last speed
    used for this podcast, D39; changing it here or while playing is the same value),

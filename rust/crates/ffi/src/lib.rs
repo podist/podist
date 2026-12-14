@@ -76,6 +76,17 @@ pub struct EpisodeSummary {
     pub played: bool,
 }
 
+/// An episode across podcasts, for the library's `new` page (06).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NewEpisode {
+    pub id: i64,
+    pub title: String,
+    pub podcast_title: String,
+    /// Unix seconds.
+    pub published_at: Option<i64>,
+    pub duration_ms: Option<i64>,
+}
+
 /// Whether an episode's file is here (04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DownloadState {
@@ -808,6 +819,29 @@ impl App {
                 cap_bytes: settings.cap_bytes,
                 mobile_allowed: settings.mobile_allowed,
             })?)
+        })
+        .await
+    }
+
+    /// Up to `limit` episodes never listened to and not played, across every podcast,
+    /// newest first: the library's `new` page (06), the same list as Android Auto's "New".
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn new_episodes(&self, limit: u32) -> Result<Vec<NewEpisode>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library
+                .listed(library::Listing::New, limit)?
+                .into_iter()
+                .map(|e| NewEpisode {
+                    id: e.id,
+                    title: e.title,
+                    podcast_title: e.podcast_title,
+                    published_at: e.published_at,
+                    duration_ms: e.duration_ms,
+                })
+                .collect())
         })
         .await
     }
@@ -2504,6 +2538,10 @@ mod tests {
         assert_eq!(episodes.len(), 3);
         let new = app.browse_children(BrowseNode::New).await.unwrap().unwrap();
         assert_eq!(new.len(), 3, "nothing listened to yet");
+        // The library's `new` page: the same list, with what a row shows.
+        let page = app.new_episodes(2).await.unwrap();
+        assert_eq!(page.len(), 2, "limited");
+        assert!(page.iter().all(|e| e.podcast_title == "S"));
         assert_eq!(
             app.browse_children(BrowseNode::InProgress).await.unwrap(),
             Some(vec![])

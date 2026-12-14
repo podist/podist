@@ -13,8 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** The app's screens until the pivot UI (06, M7). */
+/** The app's screens: the library pivot is home, everything else one level deep (06). */
 sealed interface Screen {
+    /** The library pivot (`podcasts`, `new`, `downloads`): [LibraryModel.pivotPage]. */
     data object Library : Screen
 
     data class Podcast(
@@ -24,8 +25,6 @@ sealed interface Screen {
     data object Debug : Screen
 
     data object Search : Screen
-
-    data object Downloads : Screen
 
     data object NowPlaying : Screen
 }
@@ -69,6 +68,9 @@ class LibraryModel(
     private val startDownload: (Long) -> Unit,
 ) {
     var screen by mutableStateOf<Screen>(Screen.Library)
+
+    /** The library pivot's page, kept while a podcast or now playing is open. */
+    var pivotPage by mutableStateOf(0)
 
     /** Where back goes from now playing: the screen it was opened from. */
     var returnTo: Screen = Screen.Library

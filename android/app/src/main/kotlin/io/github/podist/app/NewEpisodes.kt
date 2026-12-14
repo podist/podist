@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.podist.app
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.media3.session.MediaController
+import io.github.podist.app.core.App
+import io.github.podist.app.core.AppException
+import io.github.podist.app.core.ArtworkSize
+import io.github.podist.app.core.NewEpisode
+import io.github.podist.app.playback.EPISODE_PREFIX
+
+/** How many the `new` page lists. */
+private const val NEW_LIMIT = 100u
+
+/**
+ * The library's `new` page (06, user 2026-12-10): episodes never listened to across every
+ * podcast, newest first, each with its artwork. A tap plays it. [playing] is the playing
+ * item's id.
+ */
+@Composable
+fun NewPage(
+    core: App,
+    model: LibraryModel,
+    controller: MediaController?,
+    playing: String?,
+) {
+    // Again after a refresh, and when what plays changes (it's no longer new).
+    val episodes =
+        produceState<List<NewEpisode>?>(null, core, model.podcasts, playing) {
+            value =
+                try {
+                    core.newEpisodes(NEW_LIMIT)
+                } catch (e: AppException) {
+                    emptyList()
+                }
+        }.value
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = Space.margin, end = Space.margin, top = 8.dp, bottom = 20.dp),
+    ) {
+        if (episodes?.isEmpty() == true) {
+            // 06: an empty state is one line of text plus one action.
+            item(key = "empty") {
+                Column {
+                    BasicText(stringResource(R.string.new_empty), style = Type.item)
+                    BasicText(
+                        stringResource(R.string.library_refresh),
+                        style = Type.item.copy(color = Palette.secondary),
+                        modifier = Modifier.tiltPressable { model.refresh() }.padding(vertical = 12.dp),
+                    )
+                }
+            }
+        }
+        // What plays isn't new any more, even before Rust has recorded listening to it.
+        items(episodes.orEmpty().filter { EPISODE_PREFIX + it.id != playing }, key = { it.id }) { e ->
+            NewRow(core, e) { controller?.let { playEpisode(it, e.id, e.title, e.podcastTitle, null) } }
+        }
+    }
+}
+
+@Composable
+private fun NewRow(
+    core: App,
+    e: NewEpisode,
+    play: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .tiltPressable(onClick = play)
+            .padding(vertical = Space.rowGap / 2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val px = with(LocalDensity.current) { Space.rowArt.roundToPx() }
+        val art = rememberArtwork(e.id, px) { core.episodeArtwork(e.id, ArtworkSize.SMALL) }
+        Box(Modifier.size(Space.rowArt)) { Artwork(art, Modifier.size(Space.rowArt)) }
+        Spacer(Modifier.width(Space.rowGap))
+        Column {
+            BasicText(
+                e.title.ifBlank { stringResource(R.string.podcast_untitled) },
+                style = Type.item,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = listOfNotNull(e.podcastTitle, formatDate(e.publishedAt), durationText(e.durationMs))
+            BasicText(meta.joinToString(" · "), style = Type.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

@@ -50,6 +50,9 @@ val Selawik =
 object Type {
     private val base = TextStyle(fontFamily = Selawik, color = Palette.primary)
 
+    /** Pivot header: lowercase, bleeds off the right edge. */
+    val display = base.copy(fontSize = 56.sp, fontWeight = FontWeight.Light)
+
     /** Screen titles, the now-playing episode title. */
     val title = base.copy(fontSize = 28.sp, fontWeight = FontWeight.Light)
 
