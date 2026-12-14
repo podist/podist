@@ -186,7 +186,7 @@ Accept: zero underruns logged in the long-run test on both devices.
 - [x] Round five (D72): toasts instead of the refresh summary, podcast screen spacing,
       hidden played episodes, multi-select download / mark played, screen transitions
       (emulator: each; transition frames recorded)
-- [ ] Developer README and a top-level justfile with the common commands (user, 2026-12-14)
+- [x] Developer README and a top-level justfile with the common commands (user, 2026-12-14)
 - [ ] Bug to reproduce (emulator, 2026-12-14): an unsubscribe did nothing (no error) while
       automatic downloads ran for that podcast; after restarting the app it worked at once
 - [x] `new` view from the library (06 pivot): new episodes across subscriptions, newest
