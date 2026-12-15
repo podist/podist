@@ -207,19 +207,23 @@ pub fn skip_start_ms(start: StartKind, skip_start_s: u32, duration_ms: Option<u6
     (start == StartKind::Fresh && target > 0 && fits).then_some(target)
 }
 
-/// Spoken or typed words as comparable text: lowercase letters and digits, one space
-/// between words ("Planet Money!" and "planet  money" match).
+/// Spoken or typed words as comparable text: lowercase letters and digits ("Planet
+/// Money!" and "planet  money" match). Apostrophes go ("Carlin's" is "carlins", as speech
+/// gives it), and so does "and" (titles write "&").
 fn words(s: &str) -> Vec<String> {
-    s.split(|c: char| !c.is_alphanumeric())
+    s.replace(['\'', '\u{2019}'], "")
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
+        .filter(|w| w != "and")
         .collect()
 }
 
 /// The podcast a voice search means ("play X on podist", D79): a title the same as `query`,
-/// else one containing it, else one with all its words, else one whose words all appear in
-/// it ("planet money podcast"). Ties go to the shorter title (the closer match). `None` when
-/// nothing matches or `query` has no words.
+/// else one containing its words in a row, else one with all its words, else one whose
+/// words all appear in it ("planet money podcast"). Ties go to the closer match: the
+/// shorter title, or for the last kind the longer one. `None` when nothing matches or
+/// `query` has no words.
 #[must_use]
 pub fn podcast_for_query<'a>(
     podcasts: impl IntoIterator<Item = (i64, &'a str)>,
@@ -229,26 +233,27 @@ pub fn podcast_for_query<'a>(
     if q.is_empty() {
         return None;
     }
-    let joined = q.join(" ");
     podcasts
         .into_iter()
         .filter_map(|(id, title)| {
             let t = words(title);
-            let tj = t.join(" ");
-            let rank = if tj == joined {
-                4
-            } else if tj.contains(&joined) {
-                3
+            let len = i64::try_from(t.len()).unwrap_or(i64::MAX);
+            // Within a rank, the closer match: the shorter title, except where the title is
+            // the part (the one covering more of what was said).
+            let (rank, closer) = if t == q {
+                (4, 0)
+            } else if t.windows(q.len()).any(|w| w == q.as_slice()) {
+                (3, -len)
             } else if q.iter().all(|w| t.contains(w)) {
-                2
+                (2, -len)
             } else if !t.is_empty() && t.iter().all(|w| q.contains(w)) {
-                1
+                (1, len)
             } else {
                 return None;
             };
-            Some((rank, std::cmp::Reverse(tj.len()), id))
+            Some((rank, closer, id))
         })
-        .max_by_key(|&(rank, len, _)| (rank, len))
+        .max_by_key(|&(rank, closer, _)| (rank, closer))
         .map(|(_, _, id)| id)
 }
 
@@ -589,6 +594,11 @@ mod tests {
             (3, "Radiolab"),
             (4, "Serial"),
             (5, ""),
+            (6, "Dan Carlin's Hardcore History"),
+            (7, "Conan O’Brien Needs a Friend"),
+            (8, "StartUp"),
+            (10, "Tom & Jerry"),
+            (9, "The Art of Manliness"),
         ];
         let cases = [
             ("planet money", Some(1)),
@@ -599,6 +609,13 @@ mod tests {
             ("planet money podcast", Some(1)),
             ("radio lab", None),
             ("radiolab", Some(3)),
+            ("lab", None),
+            ("money", Some(1)),
+            ("dan carlins hardcore history", Some(6)),
+            ("conan obrien", Some(7)),
+            ("startup", Some(8)),
+            ("tom and jerry", Some(10)),
+            ("art", Some(9)),
             ("", None),
             ("  ?! ", None),
             ("unknown show", None),
@@ -606,6 +623,9 @@ mod tests {
         for (query, want) in cases {
             assert_eq!(podcast_for_query(podcasts, query), want, "{query:?}");
         }
+        // Titles that are parts of what was said: the one covering more of it.
+        let parts = [(1, "Money"), (2, "Planet Money")];
+        assert_eq!(podcast_for_query(parts, "planet money podcast"), Some(2));
     }
 
     #[test]

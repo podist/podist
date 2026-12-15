@@ -4,6 +4,7 @@ package io.github.podist.app
 import android.app.SearchManager
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -51,6 +52,7 @@ import io.github.podist.app.playback.CLEAR
 import io.github.podist.app.playback.EXTRA_OPEN_PLAYER
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.episodeOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /** M0 check URL: the search API host the app will use (03). */
@@ -85,7 +87,7 @@ class MainActivity : ComponentActivity() {
         val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         val query = intent.getStringExtra(SearchManager.QUERY).orEmpty()
         intent.action = Intent.ACTION_MAIN
-        if (app.ready && !fromRecents) app.library.voiceQuery = query
+        if (app.ready && !fromRecents) app.library.voiceQuery = query to SystemClock.elapsedRealtime()
     }
 
     /**
@@ -192,18 +194,22 @@ private fun Root(app: PodistApplication) {
             LaunchedEffect(controller) { controller?.let { restoreLastPlayed(it, app.core) } }
             LaunchedEffect(controller, model?.voiceQuery) {
                 val c = controller ?: return@LaunchedEffect
-                val query = model?.voiceQuery ?: return@LaunchedEffect
+                val (query, at) = model?.voiceQuery ?: return@LaunchedEffect
                 // Cleared once done: clearing changes this effect's key, which would cancel it.
                 val found =
                     try {
-                        app.core.voiceSearch(query)
-                    } catch (e: AppException) {
+                        // Asked a while ago (the app was stopped meanwhile): not now, unasked.
+                        if (SystemClock.elapsedRealtime() - at > VOICE_FRESH_MS) null else app.core.voiceSearch(query)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A failed search plays nothing; it never crashes the app.
                         null
                     }
                 model.voiceQuery = null
                 if (found == null) return@LaunchedEffect
-                // No position: Rust resumes where listening stopped.
-                playEpisode(c, found.episode, found.title, found.podcastTitle, null)
+                // Shown from where it resumes while it opens; Rust picks the start.
+                playEpisode(c, found.episode, found.title, found.podcastTitle, found.positionMs.toLong())
                 model.openNowPlaying()
             }
             // Its podcast unsubscribed: the player's episode is gone, so it goes too (D75; a
@@ -349,6 +355,9 @@ private fun LibraryPivot(
         }
     }
 }
+
+/** How long a voice search waits for the player before it's dropped. */
+private const val VOICE_FRESH_MS = 30_000L
 
 /** How deep a screen is: the library, one level in, details beyond (for the transition). */
 private fun depth(screen: Screen?): Int =

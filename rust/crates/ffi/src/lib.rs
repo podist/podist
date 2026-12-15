@@ -1604,7 +1604,7 @@ impl App {
                 episode,
                 title,
                 podcast_title,
-                position_ms: library.position(episode).unwrap_or(0),
+                position_ms: library.position(episode)?,
             }))
         })
         .await

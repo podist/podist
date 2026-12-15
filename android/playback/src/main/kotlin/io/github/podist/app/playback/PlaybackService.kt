@@ -32,6 +32,7 @@ import io.github.podist.app.core.BrowseNode
 import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.core.nextSpeedPreset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -398,7 +399,10 @@ class PlaybackService : MediaLibraryService() {
                     val found =
                         try {
                             podist.core.voiceSearch(query)
-                        } catch (e: AppException) {
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // Like answer(): a browser never crashes the app.
                             null
                         }
                     if (found == null) {
