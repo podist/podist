@@ -83,7 +83,8 @@ no rounded corners. Touch targets ≥48 dp.
    add or remove others, one "delete N" at the bottom (with cancel; back also leaves
    selecting) deletes them (D71).
    No episode-order indicators here. `podcasts`: first, while anything is in progress, an
-   "in progress" row (a white ring-and-play glyph, "N episodes" in the accent; D87) that
+   "in progress" row (the latest four in-progress episodes' artwork in a 2×2 grid,
+   "N episodes" in the accent; D87) that
    opens the in-progress page (like `new`: artwork, title, podcast · time left, a 2 dp
    progress line; most recently listened first; a tap resumes); then your podcasts (56 dp artwork standing on
    its floor reflection, as on now playing, D70; the name lines up with the artwork, with

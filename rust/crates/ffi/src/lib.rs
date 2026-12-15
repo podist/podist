@@ -1376,16 +1376,19 @@ impl App {
         .await
     }
 
-    /// The episodes in progress, most recently listened first: the in-progress page (D87),
-    /// the same list as Android Auto's "In progress".
+    /// Up to `limit` (at most 50) episodes in progress, most recently listened first: the
+    /// in-progress page (D87), the same list as Android Auto's "In progress".
     ///
     /// # Errors
     /// If the library fails.
-    pub async fn in_progress_episodes(&self) -> Result<Vec<InProgressEpisode>, AppError> {
+    pub async fn in_progress_episodes(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<InProgressEpisode>, AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || {
             Ok(library
-                .listed(library::Listing::InProgress, IN_PROGRESS_LISTED)?
+                .listed(library::Listing::InProgress, limit.min(IN_PROGRESS_LISTED))?
                 .into_iter()
                 .map(|e| InProgressEpisode {
                     id: e.id,
@@ -3492,9 +3495,10 @@ mod tests {
         let app = app();
         let id = app.subscribe(format!("{base}/feed")).await.unwrap();
         let episode = app.episodes(id).await.unwrap()[0].id;
-        assert_eq!(app.in_progress_episodes().await.unwrap(), []);
+        assert_eq!(app.in_progress_episodes(50).await.unwrap(), []);
         app.library.save_position(episode, 61_000).unwrap();
-        let listed = app.in_progress_episodes().await.unwrap();
+        let listed = app.in_progress_episodes(50).await.unwrap();
+        assert_eq!(app.in_progress_episodes(0).await.unwrap(), [], "limited");
         assert_eq!(
             listed
                 .iter()
@@ -3826,12 +3830,14 @@ mod tests {
         wait_until("and plays", || {
             app.player_state().item_id == Some(item(two))
         });
+        // Saved on the saver thread, a moment after the move (Finished(1) before Played(2)).
+        poll(
+            || async { app.last_played().await.unwrap().map(|l| l.episode) },
+            |&e| e == Some(two),
+        )
+        .await;
         let eps = app.episodes(id).await.unwrap();
         assert!(eps[0].played, "episode 1 played to its end");
-        assert_eq!(
-            app.last_played().await.unwrap().map(|l| l.episode),
-            Some(two)
-        );
         // Near the end of 2, episode 3 is opened (its download starts) and queued...
         app.seek_to(15_000);
         let mut downloaded = false;

@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -73,6 +74,21 @@ fun LibraryScreen(
         // In progress first (D87), when something is: one tap from opening the app.
         // Capped like the page it opens.
         val startedTotal = minOf(list.orEmpty().sumOf { it.inProgress.toInt() }, IN_PROGRESS_LISTED)
+        // Their artwork for the row's glyph: the latest four, again after every load.
+        // Null until first read; a failed read keeps what was shown.
+        val latest =
+            produceState<List<Long>?>(null, core, model.loads, startedTotal) {
+                try {
+                    value =
+                        if (startedTotal > 0) {
+                            core.inProgressEpisodes(IN_PROGRESS_SHOWN.toUInt()).map { it.id }
+                        } else {
+                            emptyList()
+                        }
+                } catch (e: AppException) {
+                    // The artwork is decoration: the row still opens the page.
+                }
+            }.value
         if (startedTotal > 0) {
             Row(
                 Modifier
@@ -81,7 +97,7 @@ fun LibraryScreen(
                     .padding(top = Space.podcastGap / 2, bottom = Space.podcastGap / 2, end = Space.margin),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ResumeGlyph(Space.podcastArt)
+                InProgressArtwork(core, latest, Space.podcastArt)
                 Spacer(Modifier.width(Space.rowGap))
                 Column {
                     BasicText(stringResource(R.string.in_progress_title), style = Type.listTitle)
