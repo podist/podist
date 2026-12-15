@@ -49,6 +49,9 @@ sealed interface Screen {
     /** Settings (06), from [More]. */
     data object Settings : Screen
 
+    /** In progress (D87), from the top of the `podcasts` page. */
+    data object InProgress : Screen
+
     /** About (06), from [Settings]. */
     data object About : Screen
 

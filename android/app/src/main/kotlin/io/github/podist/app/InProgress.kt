@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.podist.app
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.media3.session.MediaController
+import io.github.podist.app.core.App
+import io.github.podist.app.core.AppException
+import io.github.podist.app.core.ArtworkSize
+import io.github.podist.app.core.InProgressEpisode
+
+/**
+ * In progress (D87): the episodes started and not played, most recently listened first,
+ * like `new` with how much is left and a thin progress line. A tap resumes and opens now
+ * playing. The same list as Android Auto's "In progress".
+ */
+@Composable
+fun InProgressScreen(
+    core: App,
+    model: LibraryModel,
+    controller: MediaController?,
+    playing: String?,
+) {
+    var failure by remember { mutableStateOf<Notice.Failed?>(null) }
+    // Again after every load and when what plays changes (its position moves on).
+    val episodes =
+        produceState<List<InProgressEpisode>?>(null, core, model.loads, playing) {
+            value =
+                try {
+                    core.inProgressEpisodes().also { failure = null }
+                } catch (e: AppException) {
+                    failure = Notice.Failed(e.failure(), e.message.orEmpty())
+                    null
+                }
+        }.value
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
+        ) {
+            item(key = "title") {
+                BasicText(stringResource(R.string.in_progress_title), style = Type.title)
+                Spacer(Modifier.height(Space.rowGap))
+            }
+            if (episodes?.isEmpty() == true) {
+                item(key = "empty") { BasicText(stringResource(R.string.in_progress_empty), style = Type.item) }
+            }
+            items(episodes.orEmpty(), key = { it.id }) { e ->
+                InProgressRow(core, e) {
+                    controller?.let {
+                        playEpisode(it, e.id, e.title, e.podcastTitle, e.positionMs.toLong())
+                        model.openNowPlaying()
+                    }
+                }
+            }
+        }
+        FailureToast(failure) { failure = null }
+    }
+}
+
+@Composable
+private fun InProgressRow(
+    core: App,
+    e: InProgressEpisode,
+    resume: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .tiltPressable(onClick = resume)
+            .padding(vertical = NEW_GAP / 2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val px = with(LocalDensity.current) { NEW_ART.roundToPx() }
+        val art = rememberArtwork(e.id, px) { core.episodeArtwork(e.id, ArtworkSize.SMALL) }
+        Box(Modifier.size(NEW_ART)) { Artwork(art, Modifier.size(NEW_ART)) }
+        Spacer(Modifier.width(Space.rowGap))
+        Column {
+            BasicText(
+                e.title.ifBlank { stringResource(R.string.podcast_untitled) },
+                style = Type.item.copy(fontSize = NEW_TITLE),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val duration = e.durationMs
+            val left = duration?.let { durationText(it - e.positionMs.toLong()) }?.let { stringResource(R.string.in_progress_left, it) }
+            BasicText(
+                listOfNotNull(e.podcastTitle, left).joinToString(stringResource(R.string.list_separator)),
+                style = Type.meta.copy(fontSize = NEW_META),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // How far in (D87): the accent over the ghost line, when the length is known.
+            if (duration != null && duration > 0) {
+                val fraction = (e.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+                val color = accent
+                Canvas(
+                    Modifier
+                        .padding(top = 6.dp)
+                        .fillMaxWidth()
+                        .height(PROGRESS_LINE),
+                ) {
+                    drawRect(Palette.ghost)
+                    drawRect(color, size = size.copy(width = size.width * fraction))
+                }
+            }
+        }
+    }
+}
+
+private val PROGRESS_LINE = 2.dp
+
+/** The podcasts page's way in (D87): a resume glyph where artwork would be. */
+@Composable
+fun ResumeGlyph(size: Dp) {
+    val color = Palette.primary
+    Canvas(Modifier.size(size)) {
+        val stroke = 2.dp.toPx()
+        val r = this.size.minDimension / 2 - stroke
+        drawCircle(color, radius = r, style = Stroke(stroke))
+        val c = center
+        val k = r * 0.42f
+        val play =
+            Path().apply {
+                moveTo(c.x - k * 0.6f, c.y - k)
+                lineTo(c.x - k * 0.6f, c.y + k)
+                lineTo(c.x + k, c.y)
+                close()
+            }
+        drawPath(play, color)
+    }
+}

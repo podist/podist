@@ -80,9 +80,12 @@ no rounded corners. Touch targets ≥48 dp.
    apart (D73). `downloads`: a long press selects a finished download, taps
    add or remove others, one "delete N" at the bottom (with cancel; back also leaves
    selecting) deletes them (D71).
-   No episode-order indicators here. `podcasts`: your podcasts (56 dp artwork standing on
+   No episode-order indicators here. `podcasts`: first, while anything is in progress, an
+   "in progress" row (a white ring-and-play glyph, "N episodes" in the accent; D87) that
+   opens the in-progress page (like `new`: artwork, title, podcast · time left, a 2 dp
+   progress line; most recently listened first; a tap resumes); then your podcasts (56 dp artwork standing on
    its floor reflection, as on now playing, D70; the name lines up with the artwork, with
-   "N new" in the accent under it: its episodes on `new` by the same rule, uncapped (`new` lists 30); rows 16 dp apart), then search and
+   "N new · N in progress" in the accent under it (each part only above 0): its episodes on `new` by the same rule, uncapped (`new` lists 30); rows 16 dp apart), then search and
    more; pull down to refresh, here and on `new`, with running dots while it works (D66,
    D70). Opening the app refreshes, quietly (D70); the 6-hour background refresh stays (04). `new`: episodes published (undated: first seen, D67) in the last 14 days and never
    listened to, across every podcast, newest first, at most 30 (D66), with artwork (44 dp),

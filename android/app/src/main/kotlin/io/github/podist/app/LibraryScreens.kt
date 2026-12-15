@@ -70,6 +70,27 @@ fun LibraryScreen(
 ) {
     Column {
         val list = model.podcasts
+        // In progress first (D87), when something is: one tap from opening the app.
+        val started = list.orEmpty().sumOf { it.inProgress.toInt() }
+        if (started > 0) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .tiltPressable { model.screen = Screen.InProgress }
+                    .padding(top = Space.podcastGap / 2, bottom = Space.podcastGap / 2, end = Space.margin),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ResumeGlyph(Space.podcastArt)
+                Spacer(Modifier.width(Space.rowGap))
+                Column {
+                    BasicText(stringResource(R.string.in_progress_title), style = Type.listTitle)
+                    BasicText(
+                        pluralStringResource(R.plurals.in_progress_episodes, started, started),
+                        style = Type.body.copy(color = accent),
+                    )
+                }
+            }
+        }
         when {
             list == null -> {}
             list.isEmpty() -> BasicText(stringResource(R.string.library_empty), style = style)
@@ -92,17 +113,23 @@ fun LibraryScreen(
                             Spacer(Modifier.width(Space.rowGap))
                             // At least the artwork's height, centered on it; taller for long names or large text.
                             Column(Modifier.heightIn(min = Space.podcastArt), verticalArrangement = Arrangement.Center) {
+                                // Its episodes on `new` (D70) and in progress (D87), one line.
+                                val new = p.newEpisodes.toInt()
+                                val started = p.inProgress.toInt()
+                                val counts =
+                                    listOfNotNull(
+                                        new.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.podcast_new_episodes, it, it) },
+                                        started.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.podcast_in_progress, it, it) },
+                                    )
                                 BasicText(
                                     p.title.ifBlank { p.feedUrl },
                                     style = Type.listTitle,
-                                    maxLines = if (p.newEpisodes > 0u) 1 else 2,
+                                    maxLines = if (counts.isNotEmpty()) 1 else 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                // Its episodes on `new` (D70): drops as you listen.
-                                if (p.newEpisodes > 0u) {
-                                    val n = p.newEpisodes.toInt()
+                                if (counts.isNotEmpty()) {
                                     BasicText(
-                                        pluralStringResource(R.plurals.podcast_new_episodes, n, n),
+                                        counts.joinToString(stringResource(R.string.list_separator)),
                                         style = Type.body.copy(color = accent),
                                     )
                                 }

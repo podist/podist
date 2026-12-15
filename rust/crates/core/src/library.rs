@@ -233,6 +233,8 @@ pub struct Listed {
     /// Unix seconds.
     pub published_at: Option<i64>,
     pub duration_ms: Option<i64>,
+    /// Where listening stopped; 0 if never started.
+    pub position_ms: u64,
 }
 
 /// Lists of episodes across podcasts (the browse tree, 05).
@@ -312,6 +314,8 @@ pub struct Podcast {
     pub title: String,
     /// Its episodes on the `new` list (D70): what the podcasts page marks as new.
     pub new_episodes: u32,
+    /// Its episodes in progress (D87): started and not played.
+    pub in_progress: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -419,6 +423,9 @@ impl Drop for StoppedOnDrop<'_> {
         }
     }
 }
+
+/// SQL for "in progress" (05, D87): started and not played. Over `s` (`episode_state`).
+const IN_PROGRESS: &str = "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) > 0";
 
 /// SQL for "on the `new` list" (D66, D67): not played, never listened to, published (or,
 /// undated, first seen) within the last `days`. Over `e` (episode) and `s` (`episode_state`).
@@ -1763,10 +1770,7 @@ impl Library {
     /// If the database fails.
     pub fn listed(&self, listing: Listing, limit: u32) -> Result<Vec<Listed>, LibraryError> {
         let (filter, order) = match listing {
-            Listing::InProgress => (
-                "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) > 0".to_owned(),
-                "s.last_listened_at DESC",
-            ),
+            Listing::InProgress => (IN_PROGRESS.to_owned(), "s.last_listened_at DESC"),
             Listing::New => (
                 new_filter(self.new_list()?.days),
                 "coalesce(e.published_at, e.first_seen_at) DESC",
@@ -1776,7 +1780,7 @@ impl Library {
             let conn = db.conn();
             let mut stmt = conn.prepare(&format!(
                 "SELECT e.id, e.title, coalesce(nullif(f.title, ''), sub.feed_url), e.published_at,
-                        e.duration_ms
+                        e.duration_ms, coalesce(s.position_ms, 0)
                  FROM cache.episode e
                  JOIN subscription sub ON sub.id = e.subscription_id
                  LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
@@ -1790,6 +1794,7 @@ impl Library {
                     podcast_title: r.get(2)?,
                     published_at: r.get(3)?,
                     duration_ms: r.get(4)?,
+                    position_ms: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
@@ -2220,7 +2225,11 @@ impl Library {
                         (SELECT count(*) FROM cache.episode e
                          LEFT JOIN episode_state s
                            ON s.subscription_id = e.subscription_id AND s.guid = e.guid
-                         WHERE e.subscription_id = sub.id AND {})
+                         WHERE e.subscription_id = sub.id AND {}),
+                        (SELECT count(*) FROM cache.episode e
+                         JOIN episode_state s
+                           ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                         WHERE e.subscription_id = sub.id AND {IN_PROGRESS})
                  FROM subscription sub LEFT JOIN cache.feed f ON f.subscription_id = sub.id
                  ORDER BY lower(coalesce(nullif(f.title, ''), sub.feed_url))",
                 new_filter(days)
@@ -2231,6 +2240,7 @@ impl Library {
                     feed_url: r.get(1)?,
                     title: r.get(2)?,
                     new_episodes: r.get(3)?,
+                    in_progress: r.get(4)?,
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
@@ -2665,7 +2675,8 @@ mod tests {
                 id,
                 feed_url: feed.clone(),
                 title: "Show".into(),
-                new_episodes: 0
+                new_episodes: 0,
+                in_progress: 0,
             }]
         );
         let episodes = lib.episodes(id).unwrap();
@@ -3868,8 +3879,15 @@ mod tests {
         let counted = || lib.podcasts().unwrap()[0].new_episodes;
         assert_eq!(counted(), 2);
         assert_eq!(lib.listed(Listing::InProgress, 10).unwrap(), []);
+        assert_eq!(lib.podcasts().unwrap()[0].in_progress, 0);
         lib.save_position(a, 5_000).unwrap();
         assert_eq!(ids(lib.listed(Listing::InProgress, 10).unwrap()), [a]);
+        // With where it stopped, and counted on its podcast (D87).
+        assert_eq!(
+            lib.listed(Listing::InProgress, 10).unwrap()[0].position_ms,
+            5_000
+        );
+        assert_eq!(lib.podcasts().unwrap()[0].in_progress, 1);
         let new = lib.listed(Listing::New, 1).unwrap();
         assert_eq!((new[0].id, new[0].podcast_title.as_str()), (c, "Show"));
         // Listened to back at 0:00, or finished and marked unplayed: not new.
