@@ -355,6 +355,15 @@ class LibraryModel(
     /** Picked this session: the stored one, read at start, no longer applies. */
     private var accentChosen = false
 
+    /**
+     * The accent the user has picked (stored or this session), for the launcher icon (D88);
+     * null while none has been. [accentKnown] says whether it has been read yet.
+     */
+    var pickedAccent by mutableStateOf<Accent?>(null)
+        private set
+    var accentKnown by mutableStateOf(false)
+        private set
+
     /** One write at a time, in the order picked: the last pick is what's stored. */
     private val accentWrites = Mutex()
 
@@ -362,6 +371,8 @@ class LibraryModel(
         val before = accent
         accent = chosen
         accentChosen = true
+        pickedAccent = chosen
+        accentKnown = true
         scope.launch {
             accentWrites.withLock {
                 try {
@@ -380,9 +391,13 @@ class LibraryModel(
             try {
                 val name = core.accent()
                 val stored = Accent.entries.find { it.name.equals(name, ignoreCase = true) }
-                if (stored != null && !accentChosen) accent = stored
+                if (stored != null && !accentChosen) {
+                    accent = stored
+                    pickedAccent = stored
+                }
+                accentKnown = true
             } catch (_: AppException) {
-                // The default stays.
+                // The default stays; the icon is left as it is.
             }
         }
         scope.launch {
