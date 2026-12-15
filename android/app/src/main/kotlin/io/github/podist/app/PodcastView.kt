@@ -508,6 +508,21 @@ private fun SettingsPage(
                 },
             )
         }
+        SettingRow(stringResource(R.string.setting_auto_download), onOff(s.autoDownload)) {
+            change { core.setPodcastDownloads(podcast, !s.autoDownload, s.keepDownloaded) }
+        }
+        // How many only matters while it downloads automatically.
+        if (s.autoDownload) {
+            val keepTitle = stringResource(R.string.setting_keep)
+            val keepNames = KEEPS.map { keepText(it) }
+            SettingRow(keepTitle, keepText(s.keepDownloaded)) {
+                open(
+                    Picking(keepTitle, keepNames, KEEPS.indexOf(s.keepDownloaded)) { i ->
+                        change { core.setPodcastDownloads(podcast, true, KEEPS[i]) }
+                    },
+                )
+            }
+        }
         SettingRow(tailTitle, tailText(s.playedTailS)) {
             open(
                 Picking(tailTitle, tailNames, TAILS.indexOf(s.playedTailS)) { i ->

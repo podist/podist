@@ -114,6 +114,20 @@
         <item quantity="other">the last %1$d days</item>
     </plurals>
     <string name="value_last_month">the last month</string>
+    <string name="settings_downloads">downloads</string>
+    <string name="setting_cap">storage for downloads</string>
+    <string name="setting_mobile_data">use mobile data</string>
+    <string name="value_mobile_next">for the next episode only</string>
+    <string name="setting_keep_default">new podcasts keep</string>
+    <string name="setting_auto_download">auto-download</string>
+    <string name="setting_keep">keep downloaded</string>
+    <string name="value_no_limit">no limit</string>
+    <string name="value_megabytes">%1$d MB</string>
+    <string name="value_gigabytes">%1$d GB</string>
+    <plurals name="value_keep">
+        <item quantity="one">the next unplayed episode</item>
+        <item quantity="other">the next %1$d unplayed episodes</item>
+    </plurals>
     <string name="settings_look">look</string>
     <string name="setting_accent">accent color</string>
     <string name="accent_magenta">magenta</string>

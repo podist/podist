@@ -77,7 +77,9 @@ counts as 0. Newest-first episodes without a publish date aren't "fresh". Deleti
 the file first and clears the row only once it's gone; a download being written is left
 alone. Cleanup runs when the app starts and when an episode plays to its end (from Rust);
 the download plan runs from WorkManager (D57). Settings: cap (default 2 GB) and mobile
-data (on, D58: only the next episode), in `setting`.
+data (on, D58: only the next episode), in `setting`, and how many episodes new
+subscriptions keep (2; D84); each podcast's own auto-download and keep N are in
+`subscription`.
 
 ## Cleanup policy v1 (pure function)
 Delete a downloaded file when any of:
