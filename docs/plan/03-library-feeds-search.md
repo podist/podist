@@ -185,8 +185,11 @@ There is no global queue: each podcast continues to its own next episode.
 
 ## Import (R8)
 - Paste a URL. If not a feed, try `<link rel="alternate" type="application/rss+xml">`
-  discovery on the HTML page, then Apple Podcasts links via Podcast Index
-  `/podcasts/byitunesid`. No requests go to Apple.
+  discovery on the HTML page (D80: Atom if there's no RSS link; the page's first 512 KB,
+  comments and scripts skipped, `<base href>` honoured; followed once; a feed already
+  subscribed is that podcast), then Apple Podcasts links via Podcast Index
+  `/podcasts/byitunesid` (with the key). No requests go to Apple. The same applies to an
+  OPML outline whose URL is a page.
 - OPML import (subscribe to each outline with an `xmlUrl`, however nested, 4 at a time;
   ones already subscribed aren't fetched; reports added / already / failed) and export
   (all subscriptions, OPML 2.0). Files go through the system file picker (SAF).

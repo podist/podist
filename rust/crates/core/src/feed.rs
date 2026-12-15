@@ -218,41 +218,71 @@ fn rss_enclosure(e: &quick_xml::events::BytesStart) -> Option<Enclosure> {
     })
 }
 
+/// How much of a page is looked through for its feed link: links are in the head, and a
+/// file pasted by mistake (an episode) isn't read whole.
+const DISCOVER_BYTES: usize = 512 * 1024;
+
 /// The feed a web page names (03: subscribing by a podcast's site): the first
-/// `<link rel="alternate">` of type RSS, else Atom, its `href` resolved against `page`.
+/// `<link rel="alternate">` of type RSS, else Atom, its `href` resolved against the page's
+/// `<base href>` or `page`. Comments, scripts, styles and templates are skipped.
 #[must_use]
 pub fn discover(html: &[u8], page: &str) -> Option<String> {
-    let text = String::from_utf8_lossy(html);
+    let head = &html[..html.len().min(DISCOVER_BYTES)];
+    let text = String::from_utf8_lossy(head);
+    // ASCII lowercasing keeps byte offsets, so `lower` indexes `text` too.
     let lower = text.to_ascii_lowercase();
-    let base = reqwest::Url::parse(page).ok()?;
+    let mut base = reqwest::Url::parse(page).ok()?;
+    let mut base_set = false;
     let mut atom = None;
     let mut at = 0;
-    while let Some(i) = lower[at..].find("<link") {
+    while let Some(i) = lower[at..].find('<') {
         let start = at + i;
-        let end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
-        at = end;
-        let tag = &text[start + 5..end];
-        let attrs = tag_attributes(tag);
-        let get = |name: &str| {
-            attrs
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v.as_str())
-        };
-        let alternate = get("rel").is_some_and(|r| {
+        let rest = &lower[start..];
+        if rest.starts_with("<!--") {
+            at = rest.find("-->").map_or(lower.len(), |e| start + e + 3);
+            continue;
+        }
+        if let Some(skip) = ["script", "style", "template"]
+            .into_iter()
+            .find(|t| is_tag(rest, t))
+        {
+            let close = format!("</{skip}");
+            at = rest
+                .find(&close)
+                .map_or(lower.len(), |e| start + e + close.len());
+            continue;
+        }
+        let end = rest.find('>').map_or(lower.len(), |e| start + e);
+        let tag = &text[start + 1..end];
+        at = end.max(start + 1);
+        if is_tag(rest, "base") && !base_set {
+            if let Some(b) = attribute(tag, "href").and_then(|h| base.join(h.trim()).ok()) {
+                base = b;
+            }
+            base_set = true;
+            continue;
+        }
+        if !is_tag(rest, "link") {
+            continue;
+        }
+        let alternate = attribute(tag, "rel").is_some_and(|r| {
             r.split_ascii_whitespace()
                 .any(|w| w.eq_ignore_ascii_case("alternate"))
         });
-        let kind = get("type").map(str::to_ascii_lowercase);
-        let Some(href) = get("href").filter(|_| alternate) else {
+        let kind = attribute(tag, "type").map(|t| {
+            t.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        });
+        let Some(url) = attribute(tag, "href")
+            .filter(|_| alternate)
+            .and_then(|h| base.join(h.trim()).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+        else {
             continue;
         };
-        let Ok(url) = base.join(href.trim()) else {
-            continue;
-        };
-        if !matches!(url.scheme(), "http" | "https") {
-            continue;
-        }
         match kind.as_deref() {
             Some("application/rss+xml") => return Some(url.into()),
             Some("application/atom+xml") if atom.is_none() => atom = Some(url.into()),
@@ -262,17 +292,31 @@ pub fn discover(html: &[u8], page: &str) -> Option<String> {
     atom
 }
 
-/// An HTML tag's attributes (`name="v"`, `name='v'`, `name=v`), entities `&amp;` decoded.
-fn tag_attributes(tag: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut rest = tag;
+/// Whether `rest` (lowercase, from a `<`) opens a `name` tag: `<name` then a space, `/` or
+/// `>` (not `<link-preview`).
+fn is_tag(rest: &str, name: &str) -> bool {
+    rest.get(1..=name.len()) == Some(name)
+        && rest[name.len() + 1..]
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == '/' || c == '>')
+}
+
+/// An HTML tag's attribute value (`name="v"`, `name='v'`, `name=v`), character references
+/// decoded.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let mut rest = tag.split_once(char::is_whitespace).map_or("", |(_, r)| r);
     loop {
         rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
-        let Some(eq) = rest.find('=') else {
-            return out;
+        let key_end = rest.find(|c: char| c == '=' || c.is_whitespace())?;
+        let key = &rest[..key_end];
+        let after_key = rest[key_end..].trim_start();
+        let Some(after_eq) = after_key.strip_prefix('=') else {
+            // A bare attribute (`async`): no value.
+            rest = after_key;
+            continue;
         };
-        let name = rest[..eq].trim().to_owned();
-        let after = rest[eq + 1..].trim_start();
+        let after = after_eq.trim_start();
         let (value, next) = if let Some(q @ ('"' | '\'')) = after.chars().next() {
             let body = &after[1..];
             let close = body.find(q).unwrap_or(body.len());
@@ -281,15 +325,44 @@ fn tag_attributes(tag: &str) -> Vec<(String, String)> {
             let stop = after.find(char::is_whitespace).unwrap_or(after.len());
             (&after[..stop], &after[stop..])
         };
-        // A name with spaces holds a bare attribute before it (`async rel=…`): its last word.
-        let name = name
-            .rsplit(char::is_whitespace)
-            .next()
-            .unwrap_or("")
-            .to_owned();
-        out.push((name, value.replace("&amp;", "&")));
+        if key.eq_ignore_ascii_case(name) {
+            return Some(decode_references(value));
+        }
         rest = next;
     }
+}
+
+/// HTML character references in an attribute: numeric ones and the few named ones a URL
+/// holds (`&amp;`, `&quot;`, `&apos;`, `&lt;`, `&gt;`).
+fn decode_references(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let decoded = tail.find(';').filter(|&e| e <= 10).and_then(|e| {
+            let name = &tail[1..e];
+            let c = match name {
+                "amp" => Some('&'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                _ => name
+                    .strip_prefix("#x")
+                    .or_else(|| name.strip_prefix("#X"))
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .or_else(|| name.strip_prefix('#').and_then(|d| d.parse().ok()))
+                    .and_then(char::from_u32),
+            }?;
+            Some((c, e + 1))
+        });
+        let (c, len) = decoded.unwrap_or(('&', 1));
+        out.push(c);
+        rest = &tail[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// How playable an enclosure is by its type: audio, then video, then untyped or other;
@@ -806,6 +879,29 @@ mod tests {
             discover(b"<link rel=alternate type=application/rss+xml href=f", page).as_deref(),
             Some("https://show.example/about/f"),
             "an unclosed tag still reads"
+        );
+        // Not links: commented out, in a script, a similar tag name.
+        let hidden = br#"<!-- <link rel="alternate" type="application/rss+xml" href="/old"> -->
+            <script>var s = '<link rel="alternate" type="application/rss+xml" href="/js">';</script>
+            <link-preview rel="alternate" type="application/rss+xml" href="/preview">
+            <link async rel="alternate" type=" application/RSS+xml; charset=utf-8" href="/feed?id=5&#38;f=&#x72;ss">"#;
+        assert_eq!(
+            discover(hidden, page).as_deref(),
+            Some("https://show.example/feed?id=5&f=rss")
+        );
+        // A base href moves relative links.
+        let based = br#"<base href="https://cdn.example/shows/"><link rel=alternate type=application/rss+xml href=feed.xml>"#;
+        assert_eq!(
+            discover(based, page).as_deref(),
+            Some("https://cdn.example/shows/feed.xml")
+        );
+        // Only the start of a big body is read.
+        let mut big = vec![b' '; DISCOVER_BYTES];
+        big.extend_from_slice(b"<link rel=alternate type=application/rss+xml href=late>");
+        assert_eq!(discover(&big, page), None);
+        assert_eq!(
+            decode_references("a&amp;b&quot;&#65;&#x42;&bogus;&"),
+            "a&b\"AB&bogus;&"
         );
     }
 }

@@ -19,7 +19,7 @@ use crate::stream::{Cancel, End, Frontier, PartFileSource};
 
 /// A fetched feed (parsed, validators, URL), or why it isn't one and the feed a web page
 /// names.
-type Fetched2 = Result<(ParsedFeed, Validators, String), (FeedError, Option<String>)>;
+type FeedOrPage = Result<(ParsedFeed, Validators, String), (FeedError, Option<String>)>;
 
 mod housekeeping;
 mod smart_skip;
@@ -854,7 +854,8 @@ impl Library {
         f(&mut self.db.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Subscribes to the feed at `url` and fills its episodes. Subscribing to a feed
+    /// Subscribes to the feed at `url` and fills its episodes. A web page instead of a feed
+    /// (a podcast's site) subscribes to the feed it names (03). Subscribing to a feed
     /// already in the library returns its id. Nothing is stored if the feed can't be
     /// fetched or read.
     ///
@@ -866,11 +867,16 @@ impl Library {
         }
         let (parsed, validators, fetched_url) = match self.fetch_feed(url).await? {
             Ok(found) => found,
-            // A web page that names its feed (03): that feed, once.
-            Err((_, Some(feed_url))) => match self.fetch_feed(&feed_url).await? {
-                Ok(found) => found,
-                Err((e, _)) => return Err(e.into()),
-            },
+            // A web page that names its feed (03): that feed, once; one already here is it.
+            Err((_, Some(feed_url))) => {
+                if let Some(id) = self.with_db(|db| find(db, &feed_url))? {
+                    return Ok(id);
+                }
+                match self.fetch_feed(&feed_url).await? {
+                    Ok(found) => found,
+                    Err((e, _)) => return Err(e.into()),
+                }
+            }
             Err((e, None)) => return Err(e.into()),
         };
         let feed_url = match self.announced_move(&parsed, &fetched_url).await {
@@ -902,18 +908,18 @@ impl Library {
         })
     }
 
-    /// The feed's `itunes:new-feed-url`, if it names another http(s) URL that serves a feed
-    /// right now. Moving to anything else could break the subscription for good.
-    /// Fetches and parses the feed at `url`: the feed, its validators and the URL it came
-    /// from (after redirects). Not a feed: the error, and the feed a web page names, if any.
+    /// Fetches and parses the feed at `url`: the feed, its validators and the URL it lives
+    /// at (after permanent redirects). Not a feed: the error, and the feed a web page names,
+    /// if any (resolved against where the page really came from).
     ///
     /// # Errors
     /// If it can't be fetched.
-    async fn fetch_feed(&self, url: &str) -> Result<Fetched2, LibraryError> {
+    async fn fetch_feed(&self, url: &str) -> Result<FeedOrPage, LibraryError> {
         let Fetched::Body {
             body,
             validators,
             moved_to,
+            url: fetched_from,
         } = self
             .http
             .get_conditional(url, &Validators::default())
@@ -925,10 +931,12 @@ impl Library {
         let fetched_url = moved_to.unwrap_or_else(|| url.to_owned());
         Ok(match feed::parse(&body) {
             Ok(parsed) => Ok((parsed, validators, fetched_url)),
-            Err(e) => Err((e, feed::discover(&body, &fetched_url))),
+            Err(e) => Err((e, feed::discover(&body, &fetched_from))),
         })
     }
 
+    /// The feed's `itunes:new-feed-url`, if it names another http(s) URL that serves a feed
+    /// right now. Moving to anything else could break the subscription for good.
     async fn announced_move(&self, feed: &ParsedFeed, current: &str) -> Option<String> {
         let to = feed.new_feed_url.as_deref()?;
         let url = reqwest::Url::parse(to).ok()?;
@@ -993,6 +1001,7 @@ impl Library {
                 body,
                 validators,
                 moved_to,
+                ..
             } => {
                 let parsed = feed::parse(&body)?;
                 let current = moved_to.unwrap_or(url);
@@ -2258,6 +2267,31 @@ mod tests {
             lib.subscribe(&format!("{url}/other")).await,
             Err(LibraryError::Feed(_))
         ));
+    }
+
+    /// After a temporary redirect, the page's links are relative to where it came from; a
+    /// page naming a feed already here gives that podcast, without fetching it.
+    #[tokio::test]
+    async fn a_redirected_page_and_a_feed_already_here() {
+        let page = "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"feed.xml\">";
+        let feed = ok(&feed_xml(&[("a", "A")], ""));
+        let (url, _server) = serve_seq(vec![
+            response("302 Found", "Location: /shows/x/\r\n", ""),
+            response("200 OK", "", page),
+            feed,
+            response("200 OK", "", page),
+        ])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&format!("{url}/site")).await.unwrap();
+        assert_eq!(
+            lib.podcasts().unwrap()[0].feed_url,
+            format!("{url}/shows/x/feed.xml")
+        );
+        // The page again (no redirect now: served at its own URL).
+        let again = lib.subscribe(&format!("{url}/shows/x/")).await.unwrap();
+        assert_eq!(again, id);
+        assert_eq!(lib.podcasts().unwrap().len(), 1);
     }
 
     #[tokio::test]
