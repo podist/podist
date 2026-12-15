@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -21,12 +23,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.SkipSettings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 
 /** Fixed skip steps' choices, in seconds (10). */
@@ -87,8 +93,19 @@ fun SettingsScreen(
         }
     }
     Box(Modifier.fillMaxSize()) {
-        skip?.let { s -> SkipSection(s, ::change) { picking = it } }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
+        ) {
+            BasicText(stringResource(R.string.settings_title), style = Type.title)
+            skip?.let { s -> SkipSection(s, ::change) { picking = it } }
+            Spacer(Modifier.height(Space.sectionGap))
+            OpmlSection(model)
+        }
         FailureToast(error) { error = null }
+        FailureToast(model.opmlFailure) { model.opmlFailure = null }
         picking?.let { p ->
             ListPicker(p.title, p.options, p.selected, pick = {
                 p.pick(it)
@@ -120,13 +137,7 @@ private fun SkipSection(
     }
     val seconds: @Composable (ULong) -> String = { secondsText((it / 1000uL).toUInt()) }
     val ms = { list: List<ULong> -> list.map { it * 1000uL } }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
-    ) {
-        BasicText(stringResource(R.string.settings_title), style = Type.title)
+    Column {
         Spacer(Modifier.height(Space.rowGap))
         BasicText(stringResource(R.string.settings_skip), style = Type.item.copy(color = accent))
         Choice(stringResource(R.string.setting_back_step), s.backMs, ms(STEPS), seconds) { s.copy(backMs = it) }
@@ -149,6 +160,74 @@ private fun SkipSection(
         BasicText(stringResource(R.string.settings_skip_help), style = Type.body.copy(color = Palette.secondary))
     }
 }
+
+/**
+ * OPML (R8): import subscribes to every podcast in a file another app exported; export
+ * saves the subscriptions for one. Files come and go through the system's file picker.
+ */
+@Composable
+private fun OpmlSection(model: LibraryModel) {
+    // The app's context, not the activity: the import outlives this screen.
+    val context = LocalContext.current.applicationContext
+    val open =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            model.importOpml {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { decodeText(it.readBytes()) }
+                }
+            }
+        }
+    val save =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(OPML_TYPE)) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            model.exportOpml { xml ->
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(xml.encodeToByteArray()) } != null
+                }
+            }
+        }
+    BasicText(stringResource(R.string.settings_podcasts), style = Type.item.copy(color = accent))
+    val state = model.opml
+    val separator = stringResource(R.string.list_separator)
+    val result =
+        when (state) {
+            Opml.Importing -> stringResource(R.string.opml_importing)
+            Opml.NotOpml -> stringResource(R.string.opml_not_opml)
+            is Opml.Imported -> {
+                val r = state.report
+                listOfNotNull(
+                    pluralStringResource(R.plurals.opml_added, r.added.toInt(), r.added.toInt()),
+                    r.already.takeIf { it > 0u }?.let { pluralStringResource(R.plurals.opml_already, it.toInt(), it.toInt()) },
+                    r.failed.size
+                        .takeIf { it > 0 }
+                        ?.let { pluralStringResource(R.plurals.opml_failed, it, it) },
+                ).joinToString(separator)
+            }
+            else -> stringResource(R.string.opml_import_hint)
+        }
+    SettingRow(stringResource(R.string.opml_import), result) {
+        if (state != Opml.Importing) open.launch(arrayOf("text/x-opml", "text/xml", "application/xml", "application/octet-stream", "*/*"))
+    }
+    SettingRow(
+        stringResource(R.string.opml_export),
+        stringResource(if (state == Opml.Exported) R.string.opml_exported else R.string.opml_export_hint),
+    ) { save.launch(OPML_NAME) }
+}
+
+/** A text file's bytes as text: UTF-16 by its byte order mark, else UTF-8. */
+private fun decodeText(bytes: ByteArray): String {
+    val ff = 0xFF.toByte()
+    val fe = 0xFE.toByte()
+    return when {
+        bytes.size >= 2 && bytes[0] == ff && bytes[1] == fe -> String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        bytes.size >= 2 && bytes[0] == fe && bytes[1] == ff -> String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        else -> bytes.decodeToString()
+    }
+}
+
+private const val OPML_TYPE = "text/x-opml"
+private const val OPML_NAME = "podist.opml"
 
 /** A setting: its name, its value under it; a tap changes it. */
 @Composable

@@ -102,6 +102,26 @@
     <string name="settings_skip_help">A double tap on back or forward jumps to the previous or next pause, such as the gap before an ad break. With smart single tap, a single tap does too, over a shorter reach. With no pause in reach, they skip the steps above.</string>
     <string name="value_seconds_tenths">%1$s s</string>
     <string name="more_settings">settings</string>
+    <string name="settings_podcasts">podcasts</string>
+    <string name="opml_import">import from OPML</string>
+    <string name="opml_import_hint">subscribe to the podcasts another app exported</string>
+    <string name="opml_importing">subscribing…</string>
+    <string name="opml_not_opml">that file isn\'t an OPML list</string>
+    <plurals name="opml_added">
+        <item quantity="one">%1$d podcast added</item>
+        <item quantity="other">%1$d podcasts added</item>
+    </plurals>
+    <plurals name="opml_already">
+        <item quantity="one">%1$d already here</item>
+        <item quantity="other">%1$d already here</item>
+    </plurals>
+    <plurals name="opml_failed">
+        <item quantity="one">%1$d couldn\'t be read</item>
+        <item quantity="other">%1$d couldn\'t be read</item>
+    </plurals>
+    <string name="opml_export">export to OPML</string>
+    <string name="opml_export_hint">save your podcasts to a file another app can import</string>
+    <string name="opml_exported">saved</string>
     <string name="value_speed">%1$sx</string>
     <string name="player_speed_label">speed %1$s</string>
     <string name="value_on">on</string>

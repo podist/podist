@@ -74,8 +74,8 @@ impl App {
     pub fn podcast_settings(&self, podcast: PodcastId) -> PodcastSettings;
     pub fn set_podcast_settings(&self, podcast: PodcastId, s: PodcastSettings) -> Result<(), AppError>;
     pub fn mark_played(&self, episode: EpisodeId, played: bool) -> Result<(), AppError>;
-    pub async fn import_opml(&self, path: String) -> Result<ImportReport, AppError>;
-    pub fn export_opml(&self, path: String) -> Result<(), AppError>;
+    pub async fn import_opml(&self, xml: String) -> Result<OpmlImport, AppError>;  // file text:
+    pub async fn export_opml(&self) -> Result<String, AppError>;  // Kotlin reads/writes via SAF
 
     // playback
     pub fn play(&self, episode: EpisodeId) -> Result<(), AppError>;

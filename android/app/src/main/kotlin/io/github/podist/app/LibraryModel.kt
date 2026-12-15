@@ -8,12 +8,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.OpmlImport
 import io.github.podist.app.core.PodcastSummary
 import io.github.podist.app.core.SearchResult
 import io.github.podist.app.work.UserDownloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 /** The app's screens: the library pivot is home, everything else one level deep (06). */
 sealed interface Screen {
@@ -46,6 +48,19 @@ sealed interface Screen {
     data object Settings : Screen
 
     data object NowPlaying : Screen
+}
+
+/** The last OPML import or export (R8). */
+sealed interface Opml {
+    data object Importing : Opml
+
+    data class Imported(
+        val report: OpmlImport,
+    ) : Opml
+
+    data object NotOpml : Opml
+
+    data object Exported : Opml
 }
 
 /** Why a library action failed, shown from string resources. */
@@ -217,6 +232,57 @@ class LibraryModel(
             }
             subscribing = subscribing - url
             load()
+        }
+    }
+
+    /** Where an OPML import or export stands (R8): kept here, so it goes on off settings. */
+    var opml by mutableStateOf<Opml?>(null)
+        private set
+
+    /** An OPML import or export that failed, until shown (a toast). */
+    var opmlFailure by mutableStateOf<Notice.Failed?>(null)
+
+    /**
+     * Imports the OPML file [read] returns (null: it couldn't be opened), subscribing to its
+     * podcasts. Keeps going if the screen goes away.
+     */
+    fun importOpml(read: suspend () -> String?) {
+        if (opml == Opml.Importing) return
+        opml = Opml.Importing
+        scope.launch {
+            opml =
+                try {
+                    val xml = read() ?: throw IOException("can't open the file")
+                    Opml.Imported(core.importOpml(xml))
+                } catch (e: AppException.NotAFeed) {
+                    Opml.NotOpml
+                } catch (e: AppException) {
+                    opmlFailure = Notice.Failed(e.failure(), e.message.orEmpty())
+                    null
+                } catch (e: IOException) {
+                    opmlFailure = Notice.Failed(Failure.INTERNAL, e.message.orEmpty())
+                    null
+                } catch (e: SecurityException) {
+                    opmlFailure = Notice.Failed(Failure.INTERNAL, e.message.orEmpty())
+                    null
+                }
+            load()
+        }
+    }
+
+    /** Exports the subscriptions with [write] (false: it couldn't be saved). */
+    fun exportOpml(write: suspend (String) -> Boolean) {
+        scope.launch {
+            try {
+                if (!write(core.exportOpml())) throw IOException("can't save the file")
+                opml = Opml.Exported
+            } catch (e: AppException) {
+                opmlFailure = Notice.Failed(e.failure(), e.message.orEmpty())
+            } catch (e: IOException) {
+                opmlFailure = Notice.Failed(Failure.INTERNAL, e.message.orEmpty())
+            } catch (e: SecurityException) {
+                opmlFailure = Notice.Failed(Failure.INTERNAL, e.message.orEmpty())
+            }
         }
     }
 

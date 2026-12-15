@@ -220,8 +220,17 @@ Accept: on 5 test episodes, double tap never jumps further than the setting, nev
 mid-word (manual check of 20 jumps), and falls back to the fixed step when no silence qualifies.
 
 ## M9 — Release prep
-- [ ] OPML import/export
+- [x] OPML import/export
 - [ ] Settings and About complete
+- [ ] New-episode notifications (user, 2026-12-15): a notification when a refresh finds new
+      episodes, with a per-podcast setting (on/off). To settle when built: default per podcast,
+      one notification per podcast or a summary, what a tap opens, the notification channel
+- [ ] Auto-download settings at the top level (user, 2026-12-15): what can be exposed beyond
+      on/off, e.g. the storage cap, mobile data, how many unplayed episodes per podcast
+      (`keep_downloaded`, today per podcast), the default for new subscriptions; options to
+      be put to the user (04)
+- [ ] `new` list settings (user, 2026-12-15): how many episodes to show (today 30, D73) and
+      how new counts as new (today 14 days, D67)
 - [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
 - [ ] App icon and wordmark
 - [ ] R8 minify verified on release build; reproducible build comparison passes
