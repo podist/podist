@@ -238,9 +238,6 @@ pub enum BrowseItem {
 /// How many episodes "in progress" lists.
 const IN_PROGRESS_LISTED: u32 = 50;
 
-/// How many episodes "new" lists, in the car and on the library's `new` page (D66).
-const NEW_LISTED: u32 = 30;
-
 /// Which artwork file (03): the original, or a size derived from it by its long edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ArtworkSize {
@@ -347,6 +344,15 @@ pub struct DownloadSettings {
     pub cap_bytes: u64,
     /// Automatic downloads may use mobile data (only the next episode).
     pub mobile_allowed: bool,
+}
+
+/// The `new` list's settings (D83).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct NewListSettings {
+    /// How many episodes it shows.
+    pub count: u32,
+    /// Published (or first seen) this many days ago or less counts as new.
+    pub days: u32,
 }
 
 /// The skip settings (10), in ms.
@@ -717,7 +723,8 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
             folder(BrowseNode::Podcasts),
         ],
         BrowseNode::InProgress => listed(library::Listing::InProgress, IN_PROGRESS_LISTED)?,
-        BrowseNode::New => listed(library::Listing::New, NEW_LISTED)?,
+        // As many as the app's `new` page (D83).
+        BrowseNode::New => listed(library::Listing::New, library.new_list()?.count)?,
         BrowseNode::Podcasts => library
             .podcasts()?
             .iter()
@@ -1439,6 +1446,42 @@ impl App {
         })
         .await?;
         self.player.skip_settings_changed();
+        Ok(())
+    }
+
+    /// The `new` list's settings (D83).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn new_list_settings(&self) -> Result<NewListSettings, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let s = library.new_list()?;
+            Ok(NewListSettings {
+                count: s.count,
+                days: s.days,
+            })
+        })
+        .await
+    }
+
+    /// Stores the `new` list's settings; the lists and the podcasts' "N new" change with
+    /// them.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn set_new_list_settings(&self, settings: NewListSettings) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        let touched = self
+            .blocking(move || {
+                library.set_new_list(library::NewList {
+                    count: settings.count,
+                    days: settings.days,
+                })?;
+                Ok(library.podcasts()?.into_iter().map(|p| p.id).collect())
+            })
+            .await?;
+        self.library_changed(touched);
         Ok(())
     }
 
@@ -3123,6 +3166,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_accent_round_trips() {
         let app = app();
+        let new = NewListSettings { count: 10, days: 7 };
+        app.set_new_list_settings(new).await.unwrap();
+        assert_eq!(app.new_list_settings().await.unwrap(), new);
         assert_eq!(app.accent().await.unwrap(), None);
         app.set_accent("orange".into()).await.unwrap();
         assert_eq!(app.accent().await.unwrap().as_deref(), Some("orange"));

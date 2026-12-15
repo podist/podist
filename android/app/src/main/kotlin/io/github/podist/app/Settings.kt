@@ -34,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.NewListSettings
 import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.playback.PlayerEvents
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,11 @@ private val DOUBLE_REACH = listOf(30uL, 60uL, 90uL, 120uL, 180uL, 300uL)
 
 /** The shortest silence skips use, in ms (10: 600 ms to start; Rust keeps from 300 ms). */
 private val MIN_SILENCE = listOf(300uL, 400uL, 500uL, 600uL, 800uL, 1000uL, 1500uL)
+
+/** The `new` list's choices (D83): how many episodes, and how many days count as new. */
+private val NEW_COUNTS = listOf(10u, 20u, 30u, 50u, 100u)
+private const val MONTH_DAYS = 30u
+private val NEW_DAYS = listOf(1u, 3u, 7u, 14u, MONTH_DAYS)
 
 /** A setting's list picker while it's open. */
 class Picking(
@@ -113,6 +119,8 @@ fun SettingsScreen(
             Spacer(Modifier.height(Space.rowGap))
             LookSection(model) { picking = it }
             SoundSection(events)
+            Spacer(Modifier.height(Space.sectionGap))
+            NewSection(core, model, { error = it }) { picking = it }
             Spacer(Modifier.height(Space.sectionGap))
             skip?.let { s -> SkipSection(s, ::change) { picking = it } }
             Spacer(Modifier.height(Space.sectionGap))
@@ -226,6 +234,60 @@ private fun SoundSection(events: PlayerEvents) {
         }
     }
 }
+
+/** The `new` list (D83): how many it shows, and how recent counts as new. */
+@Composable
+private fun NewSection(
+    core: App,
+    model: LibraryModel,
+    failed: (Notice.Failed) -> Unit,
+    open: (Picking) -> Unit,
+) {
+    var settings by remember { mutableStateOf<NewListSettings?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        try {
+            settings = core.newListSettings()
+        } catch (e: AppException) {
+            failed(Notice.Failed(e.failure(), e.message.orEmpty()))
+        }
+    }
+    val s = settings ?: return
+
+    fun change(new: NewListSettings) {
+        settings = new
+        scope.launch {
+            try {
+                core.setNewListSettings(new)
+                // The page and the podcasts' "N new" follow.
+                model.reload()
+            } catch (e: AppException) {
+                settings = s
+                failed(Notice.Failed(e.failure(), e.message.orEmpty()))
+            }
+        }
+    }
+    val countTitle = stringResource(R.string.setting_new_count)
+    val countNames = NEW_COUNTS.map { pluralStringResource(R.plurals.value_episodes, it.toInt(), it.toInt()) }
+    val daysTitle = stringResource(R.string.setting_new_days)
+    val daysNames = NEW_DAYS.map { daysText(it) }
+    SectionTitle(stringResource(R.string.settings_new))
+    SettingRow(countTitle, pluralStringResource(R.plurals.value_episodes, s.count.toInt(), s.count.toInt())) {
+        open(Picking(countTitle, countNames, NEW_COUNTS.indexOf(s.count)) { change(s.copy(count = NEW_COUNTS[it])) })
+    }
+    SettingRow(daysTitle, daysText(s.days)) {
+        open(Picking(daysTitle, daysNames, NEW_DAYS.indexOf(s.days)) { change(s.copy(days = NEW_DAYS[it])) })
+    }
+}
+
+/** A window in days: "the last day", "the last 3 days", "the last month" (30 days). */
+@Composable
+private fun daysText(days: UInt): String =
+    if (days == MONTH_DAYS) {
+        stringResource(R.string.value_last_month)
+    } else {
+        pluralStringResource(R.plurals.value_last_days, days.toInt(), days.toInt())
+    }
 
 /** Android Auto's help (only with Android Auto installed) and about (06). */
 @Composable
