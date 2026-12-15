@@ -412,13 +412,21 @@ class PlaybackService : MediaLibraryService() {
                 service.scope.launch {
                     try {
                         val next = podist.core.nextEpisode(episode).also { podist.core.markPlayed(episode, true) }
-                        // Changed meanwhile (another episode chosen): that one stays.
-                        if (player.currentMediaItem?.mediaId?.let(::episodeOf) != episode) {
+                        // Changed meanwhile (another episode chosen, or Rust moved on at the
+                        // end before Kotlin heard): that one stays.
+                        val heard =
+                            podist.events.playerState.value
+                                ?.itemId
+                        if (player.currentMediaItem?.mediaId?.let(::episodeOf) != episode ||
+                            (heard != null && heard != episode.toULong())
+                        ) {
                             result.set(SessionResult(SessionResult.RESULT_SUCCESS))
                             return@launch
                         }
                         if (next == null) {
+                            // Stopped where a played episode starts over: its start.
                             player.pause()
+                            player.seekTo(0)
                         } else {
                             val titles = podist.core.episodeTitles(next)
                             val playing = player.playWhenReady
@@ -434,8 +442,11 @@ class PlaybackService : MediaLibraryService() {
                                             .build(),
                                     ).build(),
                             )
-                            player.prepare()
-                            player.playWhenReady = playing
+                            // Paused: shown, not opened (nothing fetched until play, D72).
+                            if (playing) {
+                                player.prepare()
+                                player.play()
+                            }
                         }
                         result.set(SessionResult(SessionResult.RESULT_SUCCESS))
                     } catch (e: CancellationException) {
