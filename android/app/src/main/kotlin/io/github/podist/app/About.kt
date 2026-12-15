@@ -26,7 +26,7 @@ const val ANDROID_AUTO = "com.google.android.projection.gearhead"
 
 /** About (06): version, license, where the source is and issues go, credits. */
 @Composable
-fun AboutScreen() {
+fun AboutScreen(model: LibraryModel) {
     val context = LocalContext.current
     Column(Modifier.padding(end = Space.margin)) {
         BasicText(stringResource(R.string.about_title), style = Type.title)
@@ -37,6 +37,9 @@ fun AboutScreen() {
         SettingRow(stringResource(R.string.about_issue), ISSUES_URL) { open(context, ISSUES_URL) }
         SettingRow(stringResource(R.string.about_search), stringResource(R.string.about_search_value)) {
             open(context, PODCAST_INDEX_URL)
+        }
+        SettingRow(stringResource(R.string.about_licenses), stringResource(R.string.about_licenses_value)) {
+            model.screen = Screen.Licenses
         }
     }
 }

@@ -4,6 +4,13 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ktlint)
+    // Third-party licenses (About, 06): the list of what the app ships, from Gradle's own
+    // dependency data, offline (F-Droid builds without network).
+    alias(libs.plugins.aboutlibraries)
+}
+
+aboutLibraries {
+    offlineMode = true
 }
 
 android {
@@ -53,4 +60,5 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.activity.compose)
     implementation(libs.coroutines.android)
+    implementation(libs.aboutlibraries.core)
 }

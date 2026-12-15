@@ -55,6 +55,9 @@ sealed interface Screen {
     /** About (06), from [Settings]. */
     data object About : Screen
 
+    /** About › third-party licenses (06). */
+    data object Licenses : Screen
+
     /** Settings › android auto (06): how to show podist in the car. */
     data object AndroidAuto : Screen
 
@@ -148,6 +151,7 @@ class LibraryModel(
                 is Screen.EpisodeDetails -> s.from
                 Screen.Settings -> Screen.More
                 Screen.About, Screen.AndroidAuto -> Screen.Settings
+                Screen.Licenses -> Screen.About
                 else -> Screen.Library
             }
     }
