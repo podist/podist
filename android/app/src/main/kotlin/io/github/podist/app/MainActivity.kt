@@ -52,6 +52,8 @@ import io.github.podist.app.playback.CLEAR
 import io.github.podist.app.playback.EXTRA_OPEN_PLAYER
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.episodeOf
+import io.github.podist.app.work.EXTRA_OPEN_NEW
+import io.github.podist.app.work.cancelNewEpisodes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -65,6 +67,7 @@ class MainActivity : ComponentActivity() {
         // Opened from the notification: straight to now playing (not on a recreate).
         if (savedInstanceState == null) {
             openPlayerIfAsked(intent)
+            openNewIfAsked(intent)
             playIfSearched(intent)
         }
         setContent { PodistTheme(if (app.ready) app.library.accent else Accent.MAGENTA) { Root(app) } }
@@ -74,7 +77,17 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         openPlayerIfAsked(intent)
+        openNewIfAsked(intent)
         playIfSearched(intent)
+    }
+
+    /** From the new-episode notification (D85): the `new` page. Once, like the player's. */
+    private fun openNewIfAsked(intent: Intent?) {
+        val app = application as PodistApplication
+        if (intent == null || !intent.getBooleanExtra(EXTRA_OPEN_NEW, false)) return
+        intent.removeExtra(EXTRA_OPEN_NEW)
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (app.ready && !fromRecents) app.library.openNew()
     }
 
     /**
@@ -112,7 +125,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val app = application as PodistApplication
-        if (app.ready) app.library.opened()
+        if (app.ready) {
+            app.library.opened()
+            // Open: what refreshes found shows as "N new", so it isn't announced (D85).
+            cancelNewEpisodes(this)
+        }
     }
 
     /** In the background a backup may copy userdata.db: its log goes into it first (05). */
@@ -336,6 +353,11 @@ private fun LibraryPivot(
         model.reload()
     }
     LaunchedEffect(state.currentPage) { model.pivotPage = state.pivotPage(labels.size) }
+    // Asked for from outside (the new-episode notification, D85): the nearest slot showing it.
+    LaunchedEffect(model.pivotPage) {
+        val shown = state.pivotPage(labels.size)
+        if (shown != model.pivotPage) state.scrollToPage(state.currentPage + model.pivotPage - shown)
+    }
     PivotScreen(labels, state, Modifier.fillMaxSize().padding(top = 8.dp)) { page ->
         when (page) {
             0 ->

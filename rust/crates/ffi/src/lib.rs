@@ -188,6 +188,10 @@ impl From<EpisodeOrder> for podist_core::policy::EpisodeOrder {
 }
 
 /// A podcast's settings that work so far (06; more come with their features).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a record of the podcast's settings, each an on/off the user sets"
+)]
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PodcastSettings {
     /// The user's choice; `None` follows the feed (`itunes:type`).
@@ -211,6 +215,17 @@ pub struct PodcastSettings {
     pub auto_download: bool,
     /// How many unplayed episodes it keeps downloaded (04, D84).
     pub keep_downloaded: u32,
+    /// Its new episodes are announced (D85), while `notifications_on`.
+    pub notify: bool,
+    /// New-episode notifications are on in settings: only then does `notify` count.
+    pub notifications_on: bool,
+}
+
+/// New episodes to announce (D85): how many, and their podcasts, most first.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NewEpisodeNotice {
+    pub count: u32,
+    pub podcasts: Vec<String>,
 }
 
 /// A node of the browse tree (05): root → in progress, new, podcasts → a podcast.
@@ -1384,6 +1399,8 @@ impl App {
             let (skip_start_s, played_tail_s) = library.skip_and_tail(podcast)?;
             let own = library.podcast_skip(podcast)?;
             let (auto_download, keep_downloaded) = library.podcast_downloads(podcast)?;
+            let notify = library.podcast_notify(podcast)?;
+            let notifications_on = library.notifications()?;
             Ok(PodcastSettings {
                 order: library.chosen_order(podcast)?.map(Into::into),
                 effective_order: library.episode_order(podcast)?.into(),
@@ -1395,6 +1412,8 @@ impl App {
                 skip_start_snap: own.snap,
                 auto_download,
                 keep_downloaded,
+                notify,
+                notifications_on,
             })
         })
         .await
@@ -1527,6 +1546,63 @@ impl App {
         let library = Arc::clone(&self.library);
         self.blocking(move || {
             Ok(library.set_podcast_downloads(podcast, auto_download, keep_downloaded)?)
+        })
+        .await
+    }
+
+    /// Whether new-episode notifications are on (D85).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn new_episode_notifications(&self) -> Result<bool, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.notifications()?)).await
+    }
+
+    /// Turns new-episode notifications on (from now) or off.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn set_new_episode_notifications(&self, on: bool) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.set_notifications(on)?))
+            .await
+    }
+
+    /// Sets whether the podcast's new episodes are announced.
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn set_podcast_notify(&self, podcast: i64, on: bool) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.set_podcast_notify(podcast, on)?))
+            .await
+    }
+
+    /// The app is open and shows the "N new" marks: what refreshes found so far isn't
+    /// announced (D85).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn new_episodes_seen(&self) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.new_episodes_seen()?))
+            .await
+    }
+
+    /// What a background refresh announces (D85): the new episodes since the last notice,
+    /// or `None`. Each is announced once.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn take_new_episode_notice(&self) -> Result<Option<NewEpisodeNotice>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let found = library.take_new_episode_notice()?;
+            Ok((!found.is_empty()).then(|| NewEpisodeNotice {
+                count: found.iter().map(|(_, n)| n).sum(),
+                podcasts: found.into_iter().map(|(title, _)| title).collect(),
+            }))
         })
         .await
     }
@@ -3021,6 +3097,8 @@ mod tests {
                 skip_start_snap: false,
                 auto_download: true,
                 keep_downloaded: 2,
+                notify: false,
+                notifications_on: false,
             }
         );
         app.set_podcast_downloads(id, false, 4).await.unwrap();
@@ -3028,6 +3106,15 @@ mod tests {
         assert_eq!((s.auto_download, s.keep_downloaded), (false, 4));
         app.set_podcast_downloads(id, true, 2).await.unwrap();
         assert!(app.set_podcast_downloads(999, true, 2).await.is_err());
+        // Notifications (D85): settings round-trip; nothing new to announce here.
+        app.set_new_episode_notifications(true).await.unwrap();
+        assert!(app.new_episode_notifications().await.unwrap());
+        app.set_podcast_notify(id, true).await.unwrap();
+        let s = app.podcast_settings(id).await.unwrap();
+        assert!(s.notify && s.notifications_on);
+        assert_eq!(app.take_new_episode_notice().await.unwrap(), None);
+        app.new_episodes_seen().await.unwrap();
+        assert!(app.set_podcast_notify(999, true).await.is_err());
         // The podcast's speed is where its episodes start (D39).
         app.set_podcast_speed(id, 1.5).await.unwrap();
         let episode = app.episodes(id).await.unwrap()[0].id;

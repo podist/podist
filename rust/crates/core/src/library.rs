@@ -1470,6 +1470,132 @@ impl Library {
         Ok(crate::policy::episode_for_voice(&episodes))
     }
 
+    /// Whether new-episode notifications are on (D85; off until turned on).
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn notifications(&self) -> Result<bool, LibraryError> {
+        Ok(self.setting("notify_new")?.is_some_and(|v| v == "1"))
+    }
+
+    /// Turns new-episode notifications on or off. Turned on, they start from now: what
+    /// arrived before isn't announced.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn set_notifications(&self, on: bool) -> Result<(), LibraryError> {
+        self.with_db(|db| {
+            let tx = db.conn().unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO setting (key, value) VALUES ('notify_new', ?1)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [if on { "1" } else { "0" }],
+            )?;
+            if on {
+                tx.execute(
+                    "UPDATE cache.episode SET announce = 0 WHERE announce = 1",
+                    [],
+                )?;
+            }
+            tx.commit()
+        })?;
+        Ok(())
+    }
+
+    /// Whether the podcast's new episodes are announced (D85).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn podcast_notify(&self, id: SubscriptionId) -> Result<bool, LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row("SELECT notify FROM subscription WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
+    /// Sets whether the podcast's new episodes are announced.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn set_podcast_notify(&self, id: SubscriptionId, on: bool) -> Result<(), LibraryError> {
+        let changed = self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE subscription SET notify = ?2 WHERE id = ?1",
+                params![id, on],
+            )
+        })?;
+        if changed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// What to announce (D85): episodes refreshes found since the last notice (or since the
+    /// app was last open), still on the `new` list, of podcasts that notify, per podcast
+    /// (title, count), most first; empty when notifications are off or nothing is new.
+    /// Taking it counts every found episode as announced.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn take_new_episode_notice(&self) -> Result<Vec<(String, u32)>, LibraryError> {
+        let days = self.new_list()?.days;
+        Ok(self.with_db(|db| {
+            // Read, then cleared, in one transaction: a change meanwhile can't slip between.
+            let tx = db.conn().unchecked_transaction()?;
+            let on = tx
+                .query_row(
+                    "SELECT value FROM setting WHERE key = 'notify_new'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .is_some_and(|v| v == "1");
+            let found = if on {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT coalesce(nullif(f.title, ''), sub.feed_url), count(*)
+                     FROM cache.episode e
+                     JOIN subscription sub ON sub.id = e.subscription_id
+                     LEFT JOIN cache.feed f ON f.subscription_id = sub.id
+                     LEFT JOIN episode_state s
+                       ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                     WHERE e.announce = 1 AND sub.notify = 1 AND {}
+                     GROUP BY sub.id
+                     ORDER BY count(*) DESC, lower(coalesce(nullif(f.title, ''), sub.feed_url))",
+                    new_filter(days)
+                ))?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<Result<Vec<(String, u32)>, _>>()?
+            } else {
+                Vec::new()
+            };
+            tx.execute(
+                "UPDATE cache.episode SET announce = 0 WHERE announce = 1",
+                [],
+            )?;
+            tx.commit()?;
+            Ok::<_, rusqlite::Error>(found)
+        })?)
+    }
+
+    /// The app was open and showed what refreshes found (its "N new" marks): nothing found
+    /// so far is announced any more (D85).
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn new_episodes_seen(&self) -> Result<(), LibraryError> {
+        self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE cache.episode SET announce = 0 WHERE announce = 1",
+                [],
+            )
+        })?;
+        Ok(())
+    }
+
     /// The `new` list's settings (D83); the defaults until set.
     ///
     /// # Errors
@@ -2222,8 +2348,8 @@ fn write_cache(
         let mut insert = tx.prepare(
             "INSERT INTO cache.episode (subscription_id, guid, title, description, published_at,
                  season, number, duration_ms, enclosure_url, enclosure_type, enclosure_length,
-                 artwork_url, first_seen_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 artwork_url, first_seen_at, announce)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT (subscription_id, guid) DO UPDATE SET
                title = excluded.title, description = excluded.description,
                published_at = excluded.published_at, season = excluded.season,
@@ -2246,7 +2372,9 @@ fn write_cache(
                 e.enclosure_length,
                 e.artwork_url,
                 // Kept on conflict: when it first appeared (D67).
-                now()
+                now(),
+                // Found by a refresh, not the podcast's first fill (D85). Kept on conflict.
+                before > 0
             ])?;
         }
     }
@@ -2323,6 +2451,71 @@ mod tests {
 
     fn sql<T: rusqlite::types::FromSql>(lib: &Library, q: &str) -> T {
         lib.with_db(|db| db.conn().query_row(q, [], |r| r.get(0)).unwrap())
+    }
+
+    /// New-episode notices (D85): only with notifications on, only notifying podcasts, only
+    /// episodes a refresh found (not the first fill), each once; seen in the app, not at all.
+    #[tokio::test]
+    async fn new_episodes_are_announced_once() {
+        let feed = |items: &[(&str, &str)]| ok(&feed_xml(items, ""));
+        let (url, _s) = serve_seq(vec![
+            feed(&[("a", "A")]),
+            feed(&[("a", "A"), ("b", "B")]),
+            feed(&[("a", "A"), ("b", "B"), ("c", "C")]),
+            feed(&[("a", "A"), ("b", "B"), ("c", "C"), ("d", "D")]),
+        ])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        // Every episode published now, so it's on the `new` list.
+        let fresh = || {
+            lib.with_db(|db| {
+                db.conn()
+                    .execute("UPDATE cache.episode SET published_at = ?1", [now()])
+                    .unwrap()
+            });
+        };
+        let refresh = || async {
+            lib.refresh(id).await.unwrap();
+            fresh();
+        };
+        fresh();
+        assert_eq!(
+            lib.take_new_episode_notice().unwrap(),
+            [],
+            "off; the first fill isn't new"
+        );
+        lib.set_notifications(true).unwrap();
+        assert!(lib.notifications().unwrap());
+        refresh().await; // b
+        assert_eq!(
+            lib.take_new_episode_notice().unwrap(),
+            [],
+            "the podcast doesn't notify"
+        );
+        assert!(!lib.podcast_notify(id).unwrap());
+        lib.set_podcast_notify(id, true).unwrap();
+        assert!(lib.podcast_notify(id).unwrap());
+        refresh().await; // c
+        assert_eq!(
+            lib.take_new_episode_notice().unwrap(),
+            [("Show".to_owned(), 1)],
+            "c, not b"
+        );
+        assert_eq!(lib.take_new_episode_notice().unwrap(), [], "once");
+        refresh().await; // d, then seen in the app
+        lib.new_episodes_seen().unwrap();
+        assert_eq!(lib.take_new_episode_notice().unwrap(), []);
+        lib.set_notifications(false).unwrap();
+        assert!(!lib.notifications().unwrap());
+        assert!(matches!(
+            lib.podcast_notify(999),
+            Err(LibraryError::NotFound)
+        ));
+        assert!(matches!(
+            lib.set_podcast_notify(999, true),
+            Err(LibraryError::NotFound)
+        ));
     }
 
     #[test]

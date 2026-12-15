@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- New episodes (D85): a dot with two arcs, a broadcast. Until the app icon (07 M9). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,12m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:pathData="M7.8,16.2A6,6 0,0 1,7.8 7.8M16.2,7.8A6,6 0,0 1,16.2 16.2M4.9,19.1A10,10 0,0 1,4.9 4.9M19.1,4.9A10,10 0,0 1,19.1 19.1" />
+</vector>
