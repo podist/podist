@@ -231,11 +231,10 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
 - [x] `new` list settings (user, 2026-12-15; D83): how many episodes to show and how new
       counts as new
 - [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
-- [ ] App icon and wordmark (user, 2026-12-15: a lowercase "p" with a play button in its
-      negative space; design options to put to the user)
+- [ ] App icon and wordmark (user, 2026-12-15: designed, D88)
 - [ ] In progress in the app (user, 2026-12-15, after liking Android Auto's "In progress"):
       a shortcut to an in-progress page on the `podcasts` view, and each podcast row shows
-      how many of its episodes are in progress (with "N new"); design to put to the user
+      how many of its episodes are in progress (with "N new"); designed, D87
 - [ ] Bug (user, 2026-12-15): after resuming on the phone once Android Auto disconnects,
       the notification and now playing lose the episode's and podcast's titles (metadata).
       Likely cause: Android Auto plays through the legacy API, which sends only the media
