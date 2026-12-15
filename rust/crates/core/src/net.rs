@@ -46,6 +46,9 @@ pub enum Fetched {
         body: Vec<u8>,
         validators: Validators,
         moved_to: Option<String>,
+        /// Where the body came from, after every redirect (temporary ones too): what links
+        /// in it are relative to.
+        url: String,
     },
 }
 
@@ -222,6 +225,7 @@ impl Http {
                 body,
                 validators,
                 moved_to,
+                url: current.to_string(),
             });
         }
         Err(NetError::Redirects)
@@ -277,6 +281,7 @@ mod tests {
                     last_modified: Some("Tue, 02 Jan 2024 10:00:00 GMT".into()),
                 },
                 moved_to: None,
+                url: format!("{url}/feed"),
             }
         );
         let heads = server.await.unwrap();
