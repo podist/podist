@@ -206,7 +206,8 @@ impl Library {
         Ok(())
     }
 
-    fn setting(&self, key: &str) -> Result<Option<String>, LibraryError> {
+    /// A stored setting's value, if set.
+    pub(super) fn setting(&self, key: &str) -> Result<Option<String>, LibraryError> {
         Ok(self.with_db(|db| {
             db.conn()
                 .query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| {

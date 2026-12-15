@@ -231,8 +231,8 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
       on/off, e.g. the storage cap, mobile data, how many unplayed episodes per podcast
       (`keep_downloaded`, today per podcast), the default for new subscriptions; options to
       be put to the user (04)
-- [ ] `new` list settings (user, 2026-12-15): how many episodes to show (today 30, D73) and
-      how new counts as new (today 14 days, D67)
+- [x] `new` list settings (user, 2026-12-15; D83): how many episodes to show and how new
+      counts as new
 - [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
 - [ ] App icon and wordmark
 - [x] R8 minify verified on release build (2026-12-15: minified release on the emulator

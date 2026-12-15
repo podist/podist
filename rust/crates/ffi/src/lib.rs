@@ -238,9 +238,6 @@ pub enum BrowseItem {
 /// How many episodes "in progress" lists.
 const IN_PROGRESS_LISTED: u32 = 50;
 
-/// How many episodes "new" lists, in the car and on the library's `new` page (D66).
-const NEW_LISTED: u32 = 30;
-
 /// Which artwork file (03): the original, or a size derived from it by its long edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ArtworkSize {
@@ -347,6 +344,15 @@ pub struct DownloadSettings {
     pub cap_bytes: u64,
     /// Automatic downloads may use mobile data (only the next episode).
     pub mobile_allowed: bool,
+}
+
+/// The `new` list's settings (D83).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct NewListSettings {
+    /// How many episodes it shows.
+    pub count: u32,
+    /// Published (or first seen) this many days ago or less counts as new.
+    pub days: u32,
 }
 
 /// The skip settings (10), in ms.
@@ -717,7 +723,8 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
             folder(BrowseNode::Podcasts),
         ],
         BrowseNode::InProgress => listed(library::Listing::InProgress, IN_PROGRESS_LISTED)?,
-        BrowseNode::New => listed(library::Listing::New, NEW_LISTED)?,
+        // As many as the app's `new` page (D83).
+        BrowseNode::New => listed(library::Listing::New, library.new_list()?.count)?,
         BrowseNode::Podcasts => library
             .podcasts()?
             .iter()
@@ -1439,6 +1446,41 @@ impl App {
         })
         .await?;
         self.player.skip_settings_changed();
+        Ok(())
+    }
+
+    /// The `new` list's settings (D83).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn new_list_settings(&self) -> Result<NewListSettings, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let s = library.new_list()?;
+            Ok(NewListSettings {
+                count: s.count,
+                days: s.days,
+            })
+        })
+        .await
+    }
+
+    /// Stores the `new` list's settings; the lists and the podcasts' "N new" change with
+    /// them.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn set_new_list_settings(&self, settings: NewListSettings) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library.set_new_list(library::NewList {
+                count: settings.count,
+                days: settings.days,
+            })?)
+        })
+        .await?;
+        // The lists change (New, and Podcasts' counts), no podcast's episodes.
+        self.library_changed(Vec::new());
         Ok(())
     }
 
@@ -3118,6 +3160,43 @@ mod tests {
             "the only one"
         );
         assert!(app.next_episode(9_999).await.is_err());
+    }
+
+    /// The `new` list's settings (D83): stored, followed by Android Auto's "New", told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_new_list_follows_its_settings() {
+        let base = serve_raw(|base| vec![Some(fresh_feed_bytes(base))]).await;
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        app.subscribe(format!("{base}/feed")).await.unwrap();
+        let new = |app: &App| {
+            browse(&app.library, BrowseNode::New)
+                .unwrap()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(new(&app), 2);
+        let settings = NewListSettings { count: 1, days: 7 };
+        app.set_new_list_settings(settings).await.unwrap();
+        assert_eq!(app.new_list_settings().await.unwrap(), settings);
+        assert_eq!(new(&app), 1);
+        assert_eq!(events.changed.lock().unwrap().last(), Some(&Vec::new()));
+    }
+
+    /// A feed of two episodes published today (both on the `new` list).
+    fn fresh_feed_bytes(base: &str) -> Vec<u8> {
+        let date = "Tue, 15 Dec 2099 10:00:00 +0000";
+        let body = format!(
+            "<rss version=\"2.0\"><channel><title>S</title>\
+             <item><guid>a</guid><pubDate>{date}</pubDate><enclosure url=\"{base}/a.mp3\" type=\"audio/mpeg\"/></item>\
+             <item><guid>b</guid><pubDate>{date}</pubDate><enclosure url=\"{base}/b.mp3\" type=\"audio/mpeg\"/></item>\
+             </channel></rss>"
+        );
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

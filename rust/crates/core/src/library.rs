@@ -240,8 +240,8 @@ pub struct Listed {
 pub enum Listing {
     /// Started and not played, most recently listened first.
     InProgress,
-    /// Published in the last [`NEW_DAYS`] days, never listened to and not played, newest
-    /// first (D66).
+    /// Published within the `new` window ([`NewList::days`], D83), never listened to and not
+    /// played, newest first (D66).
     New,
 }
 
@@ -283,8 +283,25 @@ pub struct EpisodeDetails {
     pub played: bool,
 }
 
-/// How recent an episode is to count as new (D66).
+/// How recent an episode is to count as new, by default (D66).
 pub const NEW_DAYS: i64 = 14;
+
+/// The `new` list's settings (D83): how many it shows, and how recent counts as new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewList {
+    pub count: u32,
+    pub days: u32,
+}
+
+impl Default for NewList {
+    /// 30 episodes from the last 14 days (D66, D73).
+    fn default() -> Self {
+        Self {
+            count: 30,
+            days: NEW_DAYS.unsigned_abs().try_into().unwrap_or(14),
+        }
+    }
+}
 
 /// A podcast in the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -404,13 +421,13 @@ impl Drop for StoppedOnDrop<'_> {
 }
 
 /// SQL for "on the `new` list" (D66, D67): not played, never listened to, published (or,
-/// undated, first seen) within [`NEW_DAYS`]. Over `e` (episode) and `s` (`episode_state`).
-fn new_filter() -> String {
+/// undated, first seen) within the last `days`. Over `e` (episode) and `s` (`episode_state`).
+fn new_filter(days: u32) -> String {
     // An integer of our own: no injection.
     format!(
         "coalesce(s.played, 0) = 0 AND s.last_listened_at IS NULL
          AND coalesce(e.published_at, e.first_seen_at) >= {}",
-        now() - NEW_DAYS * 86_400
+        now() - i64::from(days) * 86_400
     )
 }
 
@@ -1411,18 +1428,47 @@ impl Library {
         Ok(crate::policy::episode_for_voice(&episodes))
     }
 
+    /// The `new` list's settings (D83); the defaults until set.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn new_list(&self) -> Result<NewList, LibraryError> {
+        let get = |key| -> Result<Option<u32>, LibraryError> {
+            Ok(self.setting(key)?.and_then(|v| v.parse().ok()))
+        };
+        let d = NewList::default();
+        Ok(NewList {
+            count: get("new_count")?.unwrap_or(d.count),
+            days: get("new_days")?.unwrap_or(d.days),
+        })
+    }
+
+    /// Stores the `new` list's settings; at least one episode and one day (an empty list
+    /// forever is never what was meant).
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn set_new_list(&self, s: NewList) -> Result<(), LibraryError> {
+        self.with_db(|db| {
+            let tx = db.conn().unchecked_transaction()?;
+            for (key, value) in [("new_count", s.count.max(1)), ("new_days", s.days.max(1))] {
+                tx.execute(
+                    "INSERT INTO setting (key, value) VALUES (?1, ?2)
+                     ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    params![key, value.to_string()],
+                )?;
+            }
+            tx.commit()
+        })?;
+        Ok(())
+    }
+
     /// The accent color chosen (06), by name; `None` for the default.
     ///
     /// # Errors
     /// If the database fails.
     pub fn accent(&self) -> Result<Option<String>, LibraryError> {
-        Ok(self.with_db(|db| {
-            db.conn()
-                .query_row("SELECT value FROM setting WHERE key = 'accent'", [], |r| {
-                    r.get(0)
-                })
-                .optional()
-        })?)
+        self.setting("accent")
     }
 
     /// Stores the accent color chosen, by name.
@@ -1554,7 +1600,7 @@ impl Library {
                 "s.last_listened_at DESC",
             ),
             Listing::New => (
-                new_filter(),
+                new_filter(self.new_list()?.days),
                 "coalesce(e.published_at, e.first_seen_at) DESC",
             ),
         };
@@ -1945,6 +1991,7 @@ impl Library {
     /// # Errors
     /// If the database fails.
     pub fn podcasts(&self) -> Result<Vec<Podcast>, LibraryError> {
+        let days = self.new_list()?.days;
         self.with_db(|db| {
             let conn = db.conn();
             // Each podcast's count on the `new` list, by the same rule (D70).
@@ -1956,7 +2003,7 @@ impl Library {
                          WHERE e.subscription_id = sub.id AND {})
                  FROM subscription sub LEFT JOIN cache.feed f ON f.subscription_id = sub.id
                  ORDER BY lower(coalesce(nullif(f.title, ''), sub.feed_url))",
-                new_filter()
+                new_filter(days)
             ))?;
             let rows = stmt.query_map([], |r| {
                 Ok(Podcast {
@@ -2234,6 +2281,26 @@ mod tests {
 
     fn sql<T: rusqlite::types::FromSql>(lib: &Library, q: &str) -> T {
         lib.with_db(|db| db.conn().query_row(q, [], |r| r.get(0)).unwrap())
+    }
+
+    #[test]
+    fn the_new_list_settings_are_remembered() {
+        let lib = library();
+        assert_eq!(
+            lib.new_list().unwrap(),
+            NewList {
+                count: 30,
+                days: 14
+            }
+        );
+        lib.set_new_list(NewList { count: 50, days: 3 }).unwrap();
+        assert_eq!(lib.new_list().unwrap(), NewList { count: 50, days: 3 });
+        lib.set_new_list(NewList { count: 0, days: 0 }).unwrap();
+        assert_eq!(
+            lib.new_list().unwrap(),
+            NewList { count: 1, days: 1 },
+            "never empty"
+        );
     }
 
     #[test]
@@ -3409,6 +3476,15 @@ mod tests {
         };
         date_c(NEW_DAYS + 1);
         assert_eq!(lib.listed(Listing::New, 10).unwrap(), []);
+        // A wider window (D83) takes it in, also in the podcast's count.
+        lib.set_new_list(NewList {
+            count: 30,
+            days: 30,
+        })
+        .unwrap();
+        assert_eq!(ids(lib.listed(Listing::New, 10).unwrap()), [c]);
+        assert_eq!(lib.podcasts().unwrap()[0].new_episodes, 1);
+        lib.set_new_list(NewList::default()).unwrap();
         // Undated: new while first seen within the window (refresh set it to now, D67).
         let sql = |q: String| lib.with_db(|db| db.conn().execute_batch(&q)).unwrap();
         sql(format!(

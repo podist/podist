@@ -36,9 +36,6 @@ import io.github.podist.app.core.ArtworkSize
 import io.github.podist.app.core.NewEpisode
 import io.github.podist.app.playback.EPISODE_PREFIX
 
-/** How many the `new` page lists: as many as Android Auto's "New" (D66, Rust's NEW_LISTED). */
-private const val NEW_LIMIT = 30u
-
 /**
  * The library's `new` page (06, user 2026-12-10): episodes never listened to across every
  * podcast, newest first, each with its artwork. A tap plays it. [playing] is the playing
@@ -58,7 +55,8 @@ fun NewPage(
         produceState<List<NewEpisode>?>(null, core, model.loads, playing) {
             value =
                 try {
-                    core.newEpisodes(NEW_LIMIT).also { failure = null }
+                    // As many as the settings say, like Android Auto's "New" (D83).
+                    core.newEpisodes(core.newListSettings().count).also { failure = null }
                 } catch (e: AppException) {
                     failure = Notice.Failed(e.failure(), e.message.orEmpty())
                     null
