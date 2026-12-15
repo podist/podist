@@ -372,7 +372,11 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: List<MediaItem>,
         ): ListenableFuture<List<MediaItem>> =
-            Futures.immediateFuture(
+            mediaItems
+                .singleOrNull()
+                ?.requestMetadata
+                ?.searchQuery
+                ?.let(::playFromSearch) ?: Futures.immediateFuture(
                 mediaItems.map { item ->
                     // Episodes need no URI: Rust finds their file or stream by id.
                     if (episodeOf(item.mediaId) != null) return@map item
@@ -380,6 +384,45 @@ class PlaybackService : MediaLibraryService() {
                     item.buildUpon().setUri(uri).build()
                 },
             )
+
+        /**
+         * "Play X on podist" (Android Auto's voice, 05, D79): X is a podcast; Rust picks its
+         * episode, or the one played last for no name. Fails when nothing matches.
+         */
+        private fun playFromSearch(query: String): ListenableFuture<List<MediaItem>> {
+            val podist = service.application as PodistCore
+            if (!podist.ready) return Futures.immediateFailedFuture(UnsupportedOperationException())
+            val result = SettableFuture.create<List<MediaItem>>()
+            val job =
+                service.scope.launch {
+                    val found =
+                        try {
+                            podist.core.voiceSearch(query)
+                        } catch (e: AppException) {
+                            null
+                        }
+                    if (found == null) {
+                        result.setException(UnsupportedOperationException("no podcast matches"))
+                        return@launch
+                    }
+                    val item =
+                        MediaItem
+                            .Builder()
+                            .setMediaId(EPISODE_PREFIX + found.episode)
+                            .setMediaMetadata(
+                                MediaMetadata
+                                    .Builder()
+                                    .setTitle(found.title)
+                                    .setArtist(found.podcastTitle)
+                                    .build(),
+                            ).build()
+                    result.set(listOf(item))
+                }
+            job.invokeOnCompletion { cause ->
+                if (!result.isDone) result.setException(cause ?: UnsupportedOperationException("no answer"))
+            }
+            return result
+        }
 
         private fun allowed(uri: Uri): Boolean {
             val dir = service.getExternalFilesDir(null) ?: return false

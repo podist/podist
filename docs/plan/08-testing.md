@@ -73,6 +73,8 @@ D. Backup and Android Auto
 - [ ] Headset next/previous behave exactly like in-app forward/back (single and double)
 - [ ] (M10) Android Auto in DHU shows the browse tree after enabling Unknown sources
 - [ ] (M10) In-app Android Auto help matches the screens on a Pixel and a Samsung
+- [ ] (M10) "Play <podcast> on podist" in the car and from the phone's Assistant resumes its
+      newest episode in progress, else starts its newest (D79)
 
 ## Devices
 At least one recent Pixel and one Samsung mid-range; one device on minSdk.

@@ -207,6 +207,74 @@ pub fn skip_start_ms(start: StartKind, skip_start_s: u32, duration_ms: Option<u6
     (start == StartKind::Fresh && target > 0 && fits).then_some(target)
 }
 
+/// Spoken or typed words as comparable text: lowercase letters and digits, one space
+/// between words ("Planet Money!" and "planet  money" match).
+fn words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The podcast a voice search means ("play X on podist", D79): a title the same as `query`,
+/// else one containing it, else one with all its words, else one whose words all appear in
+/// it ("planet money podcast"). Ties go to the shorter title (the closer match). `None` when
+/// nothing matches or `query` has no words.
+#[must_use]
+pub fn podcast_for_query<'a>(
+    podcasts: impl IntoIterator<Item = (i64, &'a str)>,
+    query: &str,
+) -> Option<i64> {
+    let q = words(query);
+    if q.is_empty() {
+        return None;
+    }
+    let joined = q.join(" ");
+    podcasts
+        .into_iter()
+        .filter_map(|(id, title)| {
+            let t = words(title);
+            let tj = t.join(" ");
+            let rank = if tj == joined {
+                4
+            } else if tj.contains(&joined) {
+                3
+            } else if q.iter().all(|w| t.contains(w)) {
+                2
+            } else if !t.is_empty() && t.iter().all(|w| q.contains(w)) {
+                1
+            } else {
+                return None;
+            };
+            Some((rank, std::cmp::Reverse(tj.len()), id))
+        })
+        .max_by_key(|&(rank, len, _)| (rank, len))
+        .map(|(_, _, id)| id)
+}
+
+/// An episode as a voice search weighs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceEpisode {
+    pub id: i64,
+    pub published_at: Option<i64>,
+    pub position_ms: u64,
+    pub played: bool,
+}
+
+/// Which of a podcast's episodes a voice search plays (D79): the newest one in progress
+/// (started, not played), resumed; else the newest. Undated episodes count as oldest; ties
+/// go to the later id (03's newest-first rule).
+#[must_use]
+pub fn episode_for_voice(episodes: &[VoiceEpisode]) -> Option<i64> {
+    let newest = |e: &&VoiceEpisode| (e.published_at.is_some(), e.published_at, e.id);
+    episodes
+        .iter()
+        .filter(|e| e.position_ms > 0 && !e.played)
+        .max_by_key(newest)
+        .or_else(|| episodes.iter().max_by_key(newest))
+        .map(|e| e.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +579,64 @@ mod tests {
                 "{start:?} {skip} {duration:?}"
             );
         }
+    }
+
+    #[test]
+    fn voice_search_finds_the_podcast_meant() {
+        let podcasts = [
+            (1, "Planet Money"),
+            (2, "The Indicator from Planet Money"),
+            (3, "Radiolab"),
+            (4, "Serial"),
+            (5, ""),
+        ];
+        let cases = [
+            ("planet money", Some(1)),
+            ("Planet Money!", Some(1)),
+            ("indicator", Some(2)),
+            ("the indicator planet money", Some(2)),
+            ("money planet", Some(1)),
+            ("planet money podcast", Some(1)),
+            ("radio lab", None),
+            ("radiolab", Some(3)),
+            ("", None),
+            ("  ?! ", None),
+            ("unknown show", None),
+        ];
+        for (query, want) in cases {
+            assert_eq!(podcast_for_query(podcasts, query), want, "{query:?}");
+        }
+    }
+
+    #[test]
+    fn voice_search_resumes_the_newest_in_progress_else_plays_the_newest() {
+        let e = |id, published_at, position_ms, played| VoiceEpisode {
+            id,
+            published_at,
+            position_ms,
+            played,
+        };
+        // Newest in progress wins over a newer untouched one.
+        let eps = [
+            e(1, Some(100), 5_000, false),
+            e(2, Some(300), 0, false),
+            e(3, Some(200), 9_000, false),
+        ];
+        assert_eq!(episode_for_voice(&eps), Some(3));
+        // Played ones aren't in progress: the newest then.
+        let eps = [
+            e(1, Some(100), 5_000, true),
+            e(2, Some(300), 0, true),
+            e(3, None, 0, false),
+        ];
+        assert_eq!(episode_for_voice(&eps), Some(2));
+        // Undated count as oldest; same date: the later id.
+        let eps = [
+            e(1, None, 0, false),
+            e(2, Some(50), 0, false),
+            e(3, Some(50), 0, false),
+        ];
+        assert_eq!(episode_for_voice(&eps), Some(3));
+        assert_eq!(episode_for_voice(&[]), None);
     }
 }

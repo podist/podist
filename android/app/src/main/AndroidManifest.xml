@@ -14,12 +14,11 @@
         <package android:name="com.google.android.projection.gearhead" />
     </queries>
 
-    <!-- Voice search ("play … on podist") is M10 (05, 07): until then no search intent. The
-         browser service and its intent filter are in playback's manifest (merged), which
-         this module's lint doesn't read. -->
+    <!-- The browser service and its intent filter are in playback's manifest (merged),
+         which this module's lint doesn't read. -->
     <application
         android:name=".PodistApplication"
-        tools:ignore="MissingIntentFilterForMediaSearch,MissingMediaBrowserServiceIntentFilter"
+        tools:ignore="MissingMediaBrowserServiceIntentFilter"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -36,6 +35,11 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- "Play X on podist" from the Assistant (05, D79). -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
     </application>

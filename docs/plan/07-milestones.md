@@ -242,7 +242,8 @@ Accept: release APK passes the full 08 checklist.
 - [x] `automotive_app_desc.xml` (pulled forward 2026-12-14 so the user can try it, D74)
 - [ ] Browse tree polish (notify on subscribe/refresh: done 2026-12-15), artwork
       sizes for car screens
-- [ ] Voice search (`onSearch`) backed by library search
+- [x] Voice search (`onSearch`) backed by library search (D79; the Assistant intent checked
+      on the emulator, Android Auto's in the DHU check below)
 - [x] Settings › android auto help + "open android auto settings" button (pulled forward
       2026-12-15 with the settings screen; final wording still to check in M10)
 - [ ] Same steps in the F-Droid full description
