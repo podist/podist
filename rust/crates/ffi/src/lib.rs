@@ -65,6 +65,19 @@ pub struct PodcastSummary {
     pub feed_url: String,
     /// Its episodes on the `new` list, marked on the podcasts page (D70).
     pub new_episodes: u32,
+    /// Its episodes in progress, also marked there (D87).
+    pub in_progress: u32,
+}
+
+/// An episode on the in-progress page (D87): what its row shows.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct InProgressEpisode {
+    pub id: i64,
+    pub title: String,
+    pub podcast_title: String,
+    /// Where listening stopped.
+    pub position_ms: u64,
+    pub duration_ms: Option<i64>,
 }
 
 /// An episode of a podcast.
@@ -1363,6 +1376,29 @@ impl App {
         .await
     }
 
+    /// The episodes in progress, most recently listened first: the in-progress page (D87),
+    /// the same list as Android Auto's "In progress".
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn in_progress_episodes(&self) -> Result<Vec<InProgressEpisode>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library
+                .listed(library::Listing::InProgress, IN_PROGRESS_LISTED)?
+                .into_iter()
+                .map(|e| InProgressEpisode {
+                    id: e.id,
+                    title: e.title,
+                    podcast_title: e.podcast_title,
+                    position_ms: e.position_ms,
+                    duration_ms: e.duration_ms,
+                })
+                .collect())
+        })
+        .await
+    }
+
     /// Up to `limit` episodes never listened to and not played, across every podcast,
     /// newest first: the library's `new` page (06), the same list as Android Auto's "New".
     ///
@@ -1914,6 +1950,7 @@ impl App {
                     title: p.title,
                     feed_url: p.feed_url,
                     new_episodes: p.new_episodes,
+                    in_progress: p.in_progress,
                 })
                 .collect())
         })
@@ -2559,7 +2596,8 @@ mod tests {
                 id,
                 title: "Show".into(),
                 feed_url: url.clone(),
-                new_episodes: 0
+                new_episodes: 0,
+                in_progress: 0,
             }]
         );
         assert_eq!(
@@ -3445,6 +3483,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(&episodes[0], BrowseItem::Episode { artwork, .. } if *artwork == medium));
+    }
+
+    /// The in-progress page and counts (D87): what's started and not played.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn in_progress_is_listed_and_counted() {
+        let base = serve_raw(|base| vec![Some(feed_bytes(base))]).await;
+        let app = app();
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        assert_eq!(app.in_progress_episodes().await.unwrap(), []);
+        app.library.save_position(episode, 61_000).unwrap();
+        let listed = app.in_progress_episodes().await.unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|e| (e.id, e.podcast_title.as_str(), e.position_ms))
+                .collect::<Vec<_>>(),
+            [(episode, "S", 61_000)]
+        );
+        assert_eq!(app.podcasts().await.unwrap()[0].in_progress, 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

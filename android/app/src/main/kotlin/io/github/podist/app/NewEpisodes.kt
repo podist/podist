@@ -136,7 +136,7 @@ private fun NewRow(
 }
 
 /** `new`'s rows: a little larger and further apart than other lists (D73, the user). */
-private val NEW_ART = 52.dp
-private val NEW_GAP = 24.dp
-private val NEW_TITLE = 21.sp
-private val NEW_META = 14.sp
+internal val NEW_ART = 52.dp
+internal val NEW_GAP = 24.dp
+internal val NEW_TITLE = 21.sp
+internal val NEW_META = 14.sp

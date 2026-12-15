@@ -54,6 +54,17 @@
     <string name="player_forward">skip forward</string>
     <string name="player_seek">position</string>
     <string name="player_left">−%1$s</string>
+    <string name="in_progress_title">in progress</string>
+    <string name="in_progress_empty">Nothing started and unfinished.</string>
+    <string name="in_progress_left">%1$s left</string>
+    <plurals name="in_progress_episodes">
+        <item quantity="one">%1$d episode</item>
+        <item quantity="other">%1$d episodes</item>
+    </plurals>
+    <plurals name="podcast_in_progress">
+        <item quantity="one">%1$d in progress</item>
+        <item quantity="other">%1$d in progress</item>
+    </plurals>
     <plurals name="podcast_new_episodes">
         <item quantity="one">%1$d new</item>
         <item quantity="other">%1$d new</item>

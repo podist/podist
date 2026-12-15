@@ -232,7 +232,7 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
       counts as new
 - [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
 - [ ] App icon and wordmark (user, 2026-12-15: designed, D88)
-- [ ] In progress in the app (user, 2026-12-15, after liking Android Auto's "In progress"):
+- [x] In progress in the app (user, 2026-12-15, after liking Android Auto's "In progress"):
       a shortcut to an in-progress page on the `podcasts` view, and each podcast row shows
       how many of its episodes are in progress (with "N new"); designed, D87
 - [ ] Bug (user, 2026-12-15): after resuming on the phone once Android Auto disconnects,
