@@ -48,10 +48,15 @@ A 10 ms fade (02) prevents clicks.
   it grows (the `.part` behind the frontier, then the complete file), on a low-priority
   thread, never the playback decode thread. Behind a stream it follows the player's
   reader: it doesn't count for pacing (D58) and stops once nobody listens.
-- What runs it: an episode the player opens goes first (one being analysed is queued again
-  behind it); a download that completes queues its episode. Results so far are kept in
-  memory for the last few episodes (the player never waits on the database); a whole file's
-  are stored. No charging requirement: it takes seconds per
+- What runs it: an episode the player opens to play goes first (one being analysed is
+  queued again behind it); the one opened to follow it, and a download that completes, are
+  queued. Results so far are kept in memory for the last few episodes, always including the
+  player's two (the player never waits on the database); a whole file's are stored. One in
+  memory whose stored silences have gone stale (a new download) is analysed again.
+- The analysis thread runs at nice 10 on Android.
+- Times come from the samples decoded (frame edges follow the sample count, so 22.05 kHz
+  doesn't drift). A damaged packet the decoder skips shifts later silences earlier by its
+  length (~26 ms per MP3 frame); rare, and left as is until it shows in the jump log. No charging requirement: it takes seconds per
   episode, and waiting would leave fresh downloads without smart skip (D24).
 - Audio past the analysed region has no silence data, so skips there use the fixed step.
   Since playback never runs ahead of the download (D55), this only happens while analysis

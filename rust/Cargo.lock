@@ -1687,6 +1687,7 @@ dependencies = [
  "audio-aaudio",
  "audio-engine",
  "jni",
+ "libc",
  "podist-core",
  "rustls-platform-verifier",
  "thiserror 2.0.21",

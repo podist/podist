@@ -25,8 +25,11 @@ pub const RULES: SilenceRules = SilenceRules {
 /// How much newly analysed audio is published at a time while a file is analysed.
 const PUBLISH_EVERY_MS: u64 = 30_000;
 
-/// Episodes whose silences stay in memory (the playing one, the one after it, recent ones).
+/// Episodes whose silences stay in memory: recent ones, and always the player's.
 const KEEP: usize = 4;
+
+/// The player's episodes (the one playing, the one after it): never dropped from memory.
+const HELD: usize = 2;
 
 /// Where the analysis gets episodes from, and keeps what it found (the library).
 pub trait Store: Send + Sync {
@@ -56,8 +59,10 @@ struct State {
     queue: VecDeque<i64>,
     /// The episode being analysed, and what stops it.
     running: Option<(i64, Cancel)>,
-    /// What is known, most recently wanted last.
+    /// What is known, most recently published last.
     known: VecDeque<(i64, Arc<Analysis>)>,
+    /// The player's episodes, most recent last.
+    held: VecDeque<i64>,
     stopped: bool,
 }
 
@@ -71,6 +76,27 @@ impl State {
 
     fn busy_with(&self, episode: i64) -> bool {
         self.running.as_ref().is_some_and(|(e, _)| *e == episode) || self.queue.contains(&episode)
+    }
+
+    fn hold(&mut self, episode: i64) {
+        self.held.retain(|e| *e != episode);
+        self.held.push_back(episode);
+        while self.held.len() > HELD {
+            self.held.pop_front();
+        }
+    }
+
+    /// Whether `episode` is wholly known, for its current file: a whole analysis in memory
+    /// that the store no longer has (`stored` false) was of a file since replaced or
+    /// deleted, and is dropped.
+    fn complete(&mut self, episode: i64, stored: bool) -> bool {
+        if !self.known(episode).is_some_and(|a| a.complete) {
+            return false;
+        }
+        if !stored {
+            self.known.retain(|(e, _)| *e != episode);
+        }
+        stored
     }
 }
 
@@ -88,8 +114,13 @@ impl Shared {
         let mut s = self.lock();
         s.known.retain(|(e, _)| *e != episode);
         s.known.push_back((episode, Arc::new(analysis)));
+        // The oldest go, but never the player's.
         while s.known.len() > KEEP {
-            s.known.pop_front();
+            let held = s.held.clone();
+            let Some(i) = s.known.iter().position(|(e, _)| !held.contains(e)) else {
+                break;
+            };
+            s.known.remove(i);
         }
         drop(s);
         self.changed.notify_all();
@@ -99,6 +130,7 @@ impl Shared {
 /// The analysis thread's handle. Dropping it stops the thread.
 pub struct Silences {
     shared: Arc<Shared>,
+    store: Arc<dyn Store>,
 }
 
 impl Silences {
@@ -112,23 +144,27 @@ impl Silences {
             changed: Condvar::new(),
         });
         let worker = Arc::clone(&shared);
+        let reader = Arc::clone(&store);
         thread::Builder::new()
             .name("podist-silence".into())
-            .spawn(move || run(&worker, store.as_ref()))?;
-        Ok(Self { shared })
+            .spawn(move || run(&worker, reader.as_ref()))?;
+        Ok(Self { shared, store })
     }
 
-    /// The player wants `episode` (it's opening): analysed first, before anything queued,
-    /// and ahead of one running (which is queued again).
+    /// Whether the store has `episode`'s silences for its current file (a library read).
+    fn stored(&self, episode: i64) -> bool {
+        self.store.stored(episode).is_some()
+    }
+
+    /// The player opens `episode` to play it now: kept in memory while it's the player's,
+    /// and analysed first, before anything queued and ahead of one running (which is
+    /// queued again).
     pub fn want(&self, episode: i64) {
+        let stored = self.stored(episode);
         let mut s = self.shared.lock();
-        if let Some(i) = s.known.iter().position(|(e, _)| *e == episode) {
-            // Kept in memory while it plays.
-            let entry = s.known.remove(i);
-            s.known.extend(entry);
-            if s.known(episode).is_some_and(|a| a.complete) {
-                return;
-            }
+        s.hold(episode);
+        if s.complete(episode, stored) {
+            return;
         }
         if s.running.as_ref().is_some_and(|(e, _)| *e == episode) {
             return;
@@ -145,10 +181,19 @@ impl Silences {
         self.shared.changed.notify_all();
     }
 
-    /// `episode` finished downloading: analysed when the thread is free.
+    /// The player opens `episode` to play next: kept in memory while it's the player's, and
+    /// analysed when the thread is free (the one playing goes on first).
+    pub fn prefetch(&self, episode: i64) {
+        self.shared.lock().hold(episode);
+        self.queue(episode);
+    }
+
+    /// `episode` has a file (a download finished): analysed when the thread is free, unless
+    /// that file is already.
     pub fn queue(&self, episode: i64) {
+        let stored = self.stored(episode);
         let mut s = self.shared.lock();
-        if s.known(episode).is_some_and(|a| a.complete) || s.busy_with(episode) {
+        if s.complete(episode, stored) || s.busy_with(episode) {
             return;
         }
         s.queue.push_back(episode);
@@ -205,6 +250,7 @@ impl Drop for Silences {
 }
 
 fn run(shared: &Shared, store: &dyn Store) {
+    lower_priority();
     loop {
         let (episode, cancel) = {
             let mut s = shared.lock();
@@ -228,6 +274,16 @@ fn run(shared: &Shared, store: &dyn Store) {
         s.running = None;
         drop(s);
         shared.changed.notify_all();
+    }
+}
+
+/// The analysis yields to playback and the UI (10: a low-priority thread): nice 10 on
+/// Android. Elsewhere (tests, the bindings build) it runs as it is.
+fn lower_priority() {
+    #[cfg(target_os = "android")]
+    // SAFETY: plain syscalls on this thread's own id; a failure leaves the priority as is.
+    unsafe {
+        let _ = libc::setpriority(libc::PRIO_PROCESS, libc::gettid().cast_unsigned(), 10);
     }
 }
 
@@ -463,18 +519,78 @@ mod tests {
     }
 
     #[test]
-    fn only_a_few_episodes_stay_in_memory() {
+    fn only_a_few_episodes_stay_in_memory_but_always_the_players() {
         let mut fake = Fake::default();
-        for e in 0..6 {
+        for e in 0..8 {
             fake.files.insert(e, file(&[(true, 1)]));
         }
         let s = Silences::start(Arc::new(fake)).unwrap();
-        for e in 0..6 {
+        // The player's two: playing (0) and next (1).
+        s.want(0);
+        s.prefetch(1);
+        for e in 2..8 {
             s.queue(e);
         }
-        assert!(s.wait_for(5, u64::MAX, LONG, &Cancel::default()).is_some());
-        assert!(s.get(0).is_none() && s.get(1).is_none());
-        assert!((2..6).all(|e| s.get(e).is_some()));
+        assert!(s.wait_for(7, u64::MAX, LONG, &Cancel::default()).is_some());
+        assert!(s.get(0).is_some() && s.get(1).is_some(), "held");
+        assert!((2..6).all(|e| s.get(e).is_none()));
+        assert!((6..8).all(|e| s.get(e).is_some()));
         drop(s);
+    }
+
+    #[test]
+    fn a_replaced_file_is_analysed_again() {
+        let mut fake = Fake::default();
+        fake.files
+            .insert(1, file(&[(true, 2), (false, 1), (true, 2)]));
+        let fake = Arc::new(fake);
+        let s = Silences::start(Arc::clone(&fake) as Arc<dyn Store>).unwrap();
+        s.want(1);
+        assert!(
+            s.wait_for(1, u64::MAX, LONG, &Cancel::default())
+                .unwrap()
+                .complete
+        );
+        // Its download replaced (the store's silences are stale): opened again, analysed again.
+        fake.stored.lock().unwrap().clear();
+        s.want(1);
+        assert!(
+            s.wait_for(1, u64::MAX, LONG, &Cancel::default())
+                .unwrap()
+                .complete
+        );
+        fake.stored.lock().unwrap().clear();
+        s.queue(1);
+        assert!(
+            s.wait_for(1, u64::MAX, LONG, &Cancel::default())
+                .unwrap()
+                .complete
+        );
+        assert_eq!(*fake.opened.lock().unwrap(), [1, 1, 1]);
+    }
+
+    #[test]
+    fn the_next_episode_waits_for_the_one_playing() {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut fake = Fake {
+            gate: Some((1, 100, Arc::clone(&gate))),
+            ..Fake::default()
+        };
+        fake.files.insert(1, file(&[(true, 2)]));
+        fake.files.insert(2, file(&[(true, 1)]));
+        let fake = Arc::new(fake);
+        let s = Silences::start(Arc::clone(&fake) as Arc<dyn Store>).unwrap();
+        s.want(1);
+        s.prefetch(2);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(s.get(2).is_none(), "queued behind");
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        assert!(
+            s.wait_for(2, u64::MAX, LONG, &Cancel::default())
+                .unwrap()
+                .complete
+        );
+        assert_eq!(*fake.opened.lock().unwrap(), [1, 2], "1 wasn't stopped");
     }
 }

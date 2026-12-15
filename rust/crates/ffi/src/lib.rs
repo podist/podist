@@ -500,6 +500,7 @@ fn open_episode(
     episode: i64,
     start_ms: Option<u64>,
     cancel: &Cancel,
+    now: bool,
 ) -> Result<Opened, String> {
     let saved = start_ms
         .is_none()
@@ -510,9 +511,14 @@ fn open_episode(
     let source = library
         .source(episode, cancel.clone())
         .map_err(|e| e.to_string())?;
-    // Its silences, for smart skip: analysed now if they aren't known (10). After the
-    // source opened, so a stream's analysis has a reader to follow.
-    silences.want(episode);
+    // Its silences, for smart skip: analysed if they aren't known (10), first if it plays
+    // now, after the one playing if it plays next. After the source opened, so a stream's
+    // analysis has a reader to follow.
+    if now {
+        silences.want(episode);
+    } else {
+        silences.prefetch(episode);
+    }
     let skip = library.skip_settings_for(episode).ok();
     // The podcast's speed (D39); 1.0x if it can't be read.
     let speed = library
@@ -841,6 +847,7 @@ impl App {
                     episode,
                     start_ms,
                     &source_cancel,
+                    true,
                 )
             }),
         )
@@ -1651,6 +1658,9 @@ impl App {
                     episode,
                     start_ms,
                     &cancel,
+                    // What follows, or the one playing reopened (D53): it is analysed already
+                    // or being analysed, so nothing running is stopped for it.
+                    false,
                 )
             }),
         };
@@ -3276,6 +3286,10 @@ mod tests {
         // Back soon after the jump: a fixed step, logged as a likely over-skip.
         p.skip_input(Back);
         wait_until("-15 s", at(85_850));
+        // Only that one: a second back press isn't.
+        std::thread::sleep(Duration::from_millis(400));
+        p.skip_input(Back);
+        wait_until("-15 s again", at(70_850));
         // Smart single tap turned on: the item playing reads its settings again.
         smart_single.store(true, std::sync::atomic::Ordering::Relaxed);
         p.skip_settings_changed();
@@ -3299,7 +3313,8 @@ mod tests {
                 jump(Forward, false, 60_000, 90_000, false, None, false),
                 jump(Forward, true, 60_000, 100_850, true, Some(1_000), false),
                 jump(Back, false, 100_850, 85_850, false, None, true),
-                jump(Forward, false, 85_850, 100_850, true, Some(1_000), false),
+                jump(Back, false, 85_850, 70_850, false, None, false),
+                jump(Forward, false, 70_850, 100_850, true, Some(1_000), false),
             ]
         );
     }

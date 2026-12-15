@@ -14,14 +14,17 @@ pub const FRAME_MS: u64 = 10;
 pub const LEVEL_MIN: i8 = -127;
 
 /// Measures each 10 ms frame of audio: the RMS level of its mono downmix, in whole dBFS.
+/// Frame edges follow the sample count, so at rates that don't divide into 10 ms
+/// (22,050 Hz: 220.5 samples) frames alternate in length and never drift from real time.
 #[derive(Debug, Default)]
 pub struct LevelMeter {
     format: Option<Format>,
-    /// Samples per channel in a frame at the current rate.
-    frame_len: usize,
+    /// Samples per channel since the format began, and whole frames since then.
+    samples: u64,
+    frames: u64,
     /// Sum of squares of the frame so far, and its length in samples per channel.
     sum: f64,
-    filled: usize,
+    filled: u64,
     levels: Vec<i8>,
 }
 
@@ -36,27 +39,33 @@ impl LevelMeter {
     pub fn push(&mut self, format: Format, samples: &[f32]) {
         if self.format != Some(format) {
             self.format = Some(format);
-            self.frame_len = usize::try_from(u64::from(format.sample_rate) * FRAME_MS / 1000)
-                .unwrap_or(usize::MAX)
-                .max(1);
+            self.samples = 0;
+            self.frames = 0;
             self.sum = 0.0;
             self.filled = 0;
         }
+        let rate = u64::from(format.sample_rate.max(1));
+        // Where the frame being filled ends, in samples since the format began.
+        let end = |frames: u64| ((frames + 1) * rate * FRAME_MS).div_ceil(1000);
+        let mut frame_end = end(self.frames);
         let channels = usize::from(format.channels.max(1));
         let scale = 1.0 / f64::from(format.channels.max(1));
         for frame in samples.chunks_exact(channels) {
             let mono = frame.iter().map(|&s| f64::from(s)).sum::<f64>() * scale;
             self.sum += mono * mono;
             self.filled += 1;
-            if self.filled == self.frame_len {
+            self.samples += 1;
+            if self.samples >= frame_end {
                 #[expect(
                     clippy::cast_precision_loss,
                     reason = "a frame is at most a few thousand samples"
                 )]
-                let mean = self.sum / self.frame_len as f64;
+                let mean = self.sum / self.filled as f64;
                 self.levels.push(to_db(mean));
                 self.sum = 0.0;
                 self.filled = 0;
+                self.frames += 1;
+                frame_end = end(self.frames);
             }
         }
     }
@@ -225,6 +234,22 @@ mod tests {
             .collect();
         m.push(format(2), &opposite);
         assert_eq!(m.levels(), &[-20, LEVEL_MIN]);
+    }
+
+    #[test]
+    fn frames_keep_to_real_time_at_rates_not_dividing_into_10_ms() {
+        let mut m = LevelMeter::new();
+        let f = Format {
+            sample_rate: 22_050,
+            channels: 1,
+        };
+        // 10 min, in 1 s chunks: exactly 60,000 frames, not 60,136 (220-sample frames).
+        let second = vec![0.1; 22_050];
+        for _ in 0..600 {
+            m.push(f, &second);
+        }
+        assert_eq!(m.levels().len(), 60_000);
+        assert_eq!(m.measured_ms(), 600_000);
     }
 
     #[test]

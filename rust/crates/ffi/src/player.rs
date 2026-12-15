@@ -868,8 +868,12 @@ impl Control {
         if single != Some(landing.ms) {
             e.seek(landing.ms);
         }
+        // Counted once: the back press right after the jump.
         let likely_over_skip = direction == SkipDirection::Back
-            && self.jumped.is_some_and(|at| now - at <= OVER_SKIP_WITHIN);
+            && self
+                .jumped
+                .take()
+                .is_some_and(|at| now - at <= OVER_SKIP_WITHIN);
         if landing.silence.is_some() {
             notify(|| self.events.smart_skip_landed());
             if direction == SkipDirection::Forward {
@@ -986,6 +990,7 @@ impl Control {
     /// reported.
     fn replace_all(&mut self) {
         self.taps.reset();
+        self.jumped = None;
         self.stop_retry();
         self.reopened = None;
         if let Some(p) = self.pending.take() {
@@ -1351,6 +1356,7 @@ impl Control {
     fn became_current(&mut self, key: Option<Key>) {
         self.current = key;
         self.taps.reset();
+        self.jumped = None;
         self.reset_want(key);
         let Some(key) = key else {
             return;
