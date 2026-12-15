@@ -1472,16 +1472,15 @@ impl App {
     /// If the library fails.
     pub async fn set_new_list_settings(&self, settings: NewListSettings) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
-        let touched = self
-            .blocking(move || {
-                library.set_new_list(library::NewList {
-                    count: settings.count,
-                    days: settings.days,
-                })?;
-                Ok(library.podcasts()?.into_iter().map(|p| p.id).collect())
-            })
-            .await?;
-        self.library_changed(touched);
+        self.blocking(move || {
+            Ok(library.set_new_list(library::NewList {
+                count: settings.count,
+                days: settings.days,
+            })?)
+        })
+        .await?;
+        // The lists change (New, and Podcasts' counts), no podcast's episodes.
+        self.library_changed(Vec::new());
         Ok(())
     }
 
@@ -3163,12 +3162,46 @@ mod tests {
         assert!(app.next_episode(9_999).await.is_err());
     }
 
+    /// The `new` list's settings (D83): stored, followed by Android Auto's "New", told.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_new_list_follows_its_settings() {
+        let base = serve_raw(|base| vec![Some(fresh_feed_bytes(base))]).await;
+        let events = Arc::new(Recorder::default());
+        let app = app_with(Arc::clone(&events));
+        app.subscribe(format!("{base}/feed")).await.unwrap();
+        let new = |app: &App| {
+            browse(&app.library, BrowseNode::New)
+                .unwrap()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(new(&app), 2);
+        let settings = NewListSettings { count: 1, days: 7 };
+        app.set_new_list_settings(settings).await.unwrap();
+        assert_eq!(app.new_list_settings().await.unwrap(), settings);
+        assert_eq!(new(&app), 1);
+        assert_eq!(events.changed.lock().unwrap().last(), Some(&Vec::new()));
+    }
+
+    /// A feed of two episodes published today (both on the `new` list).
+    fn fresh_feed_bytes(base: &str) -> Vec<u8> {
+        let date = "Tue, 15 Dec 2099 10:00:00 +0000";
+        let body = format!(
+            "<rss version=\"2.0\"><channel><title>S</title>\
+             <item><guid>a</guid><pubDate>{date}</pubDate><enclosure url=\"{base}/a.mp3\" type=\"audio/mpeg\"/></item>\
+             <item><guid>b</guid><pubDate>{date}</pubDate><enclosure url=\"{base}/b.mp3\" type=\"audio/mpeg\"/></item>\
+             </channel></rss>"
+        );
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_accent_round_trips() {
         let app = app();
-        let new = NewListSettings { count: 10, days: 7 };
-        app.set_new_list_settings(new).await.unwrap();
-        assert_eq!(app.new_list_settings().await.unwrap(), new);
         assert_eq!(app.accent().await.unwrap(), None);
         app.set_accent("orange".into()).await.unwrap();
         assert_eq!(app.accent().await.unwrap().as_deref(), Some("orange"));

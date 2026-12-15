@@ -240,8 +240,8 @@ pub struct Listed {
 pub enum Listing {
     /// Started and not played, most recently listened first.
     InProgress,
-    /// Published in the last [`NEW_DAYS`] days, never listened to and not played, newest
-    /// first (D66).
+    /// Published within the `new` window ([`NewList::days`], D83), never listened to and not
+    /// played, newest first (D66).
     New,
 }
 
@@ -298,7 +298,7 @@ impl Default for NewList {
     fn default() -> Self {
         Self {
             count: 30,
-            days: 14,
+            days: NEW_DAYS.unsigned_abs().try_into().unwrap_or(14),
         }
     }
 }
@@ -1433,16 +1433,8 @@ impl Library {
     /// # Errors
     /// If the database fails.
     pub fn new_list(&self) -> Result<NewList, LibraryError> {
-        let get = |key: &str| -> Result<Option<u32>, LibraryError> {
-            Ok(self
-                .with_db(|db| {
-                    db.conn()
-                        .query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| {
-                            r.get::<_, String>(0)
-                        })
-                        .optional()
-                })?
-                .and_then(|v| v.parse().ok()))
+        let get = |key| -> Result<Option<u32>, LibraryError> {
+            Ok(self.setting(key)?.and_then(|v| v.parse().ok()))
         };
         let d = NewList::default();
         Ok(NewList {
@@ -1451,14 +1443,15 @@ impl Library {
         })
     }
 
-    /// Stores the `new` list's settings.
+    /// Stores the `new` list's settings; at least one episode and one day (an empty list
+    /// forever is never what was meant).
     ///
     /// # Errors
     /// If the database fails.
     pub fn set_new_list(&self, s: NewList) -> Result<(), LibraryError> {
         self.with_db(|db| {
             let tx = db.conn().unchecked_transaction()?;
-            for (key, value) in [("new_count", s.count), ("new_days", s.days)] {
+            for (key, value) in [("new_count", s.count.max(1)), ("new_days", s.days.max(1))] {
                 tx.execute(
                     "INSERT INTO setting (key, value) VALUES (?1, ?2)
                      ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -1475,13 +1468,7 @@ impl Library {
     /// # Errors
     /// If the database fails.
     pub fn accent(&self) -> Result<Option<String>, LibraryError> {
-        Ok(self.with_db(|db| {
-            db.conn()
-                .query_row("SELECT value FROM setting WHERE key = 'accent'", [], |r| {
-                    r.get(0)
-                })
-                .optional()
-        })?)
+        self.setting("accent")
     }
 
     /// Stores the accent color chosen, by name.
@@ -1607,14 +1594,13 @@ impl Library {
     /// # Errors
     /// If the database fails.
     pub fn listed(&self, listing: Listing, limit: u32) -> Result<Vec<Listed>, LibraryError> {
-        let days = self.new_list()?.days;
         let (filter, order) = match listing {
             Listing::InProgress => (
                 "coalesce(s.played, 0) = 0 AND coalesce(s.position_ms, 0) > 0".to_owned(),
                 "s.last_listened_at DESC",
             ),
             Listing::New => (
-                new_filter(days),
+                new_filter(self.new_list()?.days),
                 "coalesce(e.published_at, e.first_seen_at) DESC",
             ),
         };
@@ -2309,6 +2295,12 @@ mod tests {
         );
         lib.set_new_list(NewList { count: 50, days: 3 }).unwrap();
         assert_eq!(lib.new_list().unwrap(), NewList { count: 50, days: 3 });
+        lib.set_new_list(NewList { count: 0, days: 0 }).unwrap();
+        assert_eq!(
+            lib.new_list().unwrap(),
+            NewList { count: 1, days: 1 },
+            "never empty"
+        );
     }
 
     #[test]
