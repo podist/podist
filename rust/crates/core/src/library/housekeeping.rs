@@ -19,6 +19,8 @@ pub struct DownloadSettings {
     /// Automatic downloads may use mobile data (only the next episode, 04; on by default,
     /// D58).
     pub mobile_allowed: bool,
+    /// How many unplayed episodes a podcast subscribed from now on keeps downloaded (D84).
+    pub keep_default: u32,
 }
 
 impl Default for DownloadSettings {
@@ -26,6 +28,7 @@ impl Default for DownloadSettings {
         Self {
             cap_bytes: plan::DEFAULT_CAP_BYTES,
             mobile_allowed: true,
+            keep_default: 2,
         }
     }
 }
@@ -42,9 +45,11 @@ pub struct PlanReport {
 
 const CAP_KEY: &str = "download_cap_bytes";
 const MOBILE_KEY: &str = "download_on_mobile";
+const KEEP_KEY: &str = "keep_downloaded_default";
 
 impl Library {
-    /// The settings for automatic downloads; the defaults (2 GB, mobile data) until set.
+    /// The settings for automatic downloads; the defaults (2 GB, mobile data, keep 2) until
+    /// set.
     ///
     /// # Errors
     /// If the database fails.
@@ -64,6 +69,9 @@ impl Library {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(defaults.cap_bytes),
             mobile_allowed: get(MOBILE_KEY)?.map_or(defaults.mobile_allowed, |v| v == "1"),
+            keep_default: get(KEEP_KEY)?
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(defaults.keep_default),
         })
     }
 
@@ -73,15 +81,21 @@ impl Library {
     /// If the database fails.
     pub fn set_download_settings(&self, settings: DownloadSettings) -> Result<(), LibraryError> {
         self.with_db(|db| {
-            let conn = db.conn();
+            // All or none: a failure part way must not leave some changed.
+            let tx = db.conn().unchecked_transaction()?;
             let set = "INSERT INTO setting (key, value) VALUES (?1, ?2)
                        ON CONFLICT (key) DO UPDATE SET value = excluded.value";
-            conn.execute(set, params![CAP_KEY, settings.cap_bytes.to_string()])?;
-            conn.execute(
+            tx.execute(set, params![CAP_KEY, settings.cap_bytes.to_string()])?;
+            tx.execute(
                 set,
                 params![MOBILE_KEY, if settings.mobile_allowed { "1" } else { "0" }],
             )?;
-            Ok::<_, rusqlite::Error>(())
+            // New podcasts keep at least one, like each podcast's own.
+            tx.execute(
+                set,
+                params![KEEP_KEY, settings.keep_default.max(1).to_string()],
+            )?;
+            tx.commit()
         })?;
         Ok(())
     }

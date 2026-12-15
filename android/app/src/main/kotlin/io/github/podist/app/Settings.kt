@@ -34,9 +34,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.DownloadSettings
 import io.github.podist.app.core.NewListSettings
 import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.playback.PlayerEvents
+import io.github.podist.app.work.DownloadWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -63,6 +65,14 @@ private val NEW_COUNTS = listOf(10u, 20u, 30u, 50u, 100u)
 private const val MONTH_DAYS = 30u
 private val NEW_DAYS = listOf(1u, 3u, 7u, 14u, MONTH_DAYS)
 
+/** Storage caps (D84): 500 MB to 10 GB, or no limit (2 GB by default, 04). */
+private const val MB = 1uL shl 20
+private const val GB = 1uL shl 30
+private val CAPS = listOf(500uL * MB, 1uL * GB, 2uL * GB, 5uL * GB, 10uL * GB, ULong.MAX_VALUE)
+
+/** Episodes a podcast keeps downloaded (D84): 1 to 5 (2 by default, 04). */
+val KEEPS = listOf(1u, 2u, 3u, 4u, 5u)
+
 /** A setting's list picker while it's open. */
 class Picking(
     val title: String,
@@ -73,6 +83,7 @@ class Picking(
 
 /**
  * Settings (06), in sections: look (accent), sound (equalizer), new (the `new` list, D83),
+ * downloads (D84),
  * skip (smart skip, 10),
  * podcasts (OPML), more (android auto, about). Each row shows its value; a tap opens a list
  * picker, turns it on or off, or opens its screen. A change applies at once.
@@ -127,6 +138,7 @@ fun SettingsScreen(
             LookSection(model) { picking = it }
             SoundSection(events)
             NewSection(core, model, { error = it }) { picking = it }
+            DownloadsSection(core, { error = it }) { picking = it }
             Spacer(Modifier.height(Space.sectionGap))
             skip?.let { s -> SkipSection(s, ::change) { picking = it } }
             Spacer(Modifier.height(Space.sectionGap))
@@ -290,6 +302,87 @@ private fun NewSection(
         open(Picking(daysTitle, daysNames, NEW_DAYS.indexOf(s.days)) { change(s.copy(days = NEW_DAYS[it])) })
     }
 }
+
+/** Automatic downloads (04, D84): the storage cap, mobile data, what new podcasts keep. */
+@Composable
+private fun DownloadsSection(
+    core: App,
+    failed: (Notice.Failed) -> Unit,
+    open: (Picking) -> Unit,
+) {
+    var settings by remember { mutableStateOf<DownloadSettings?>(null) }
+    val scope = rememberCoroutineScope()
+    val writes = remember { Mutex() }
+    val context = LocalContext.current.applicationContext
+    LaunchedEffect(Unit) {
+        try {
+            settings = core.downloadSettings()
+        } catch (e: AppException) {
+            failed(Notice.Failed(e.failure(), e.message.orEmpty()))
+        }
+    }
+    val s = settings ?: return
+
+    fun change(new: DownloadSettings) {
+        settings = new
+        scope.launch {
+            writes.withLock {
+                try {
+                    core.setDownloadSettings(new)
+                    // Less room: make it now, not at the next start.
+                    if (new.capBytes < s.capBytes) core.runCleanup()
+                    // What's wanted may have changed: the plan runs now, not in hours.
+                    DownloadWorker.start(context)
+                } catch (e: AppException) {
+                    if (settings == new) settings = s
+                    failed(Notice.Failed(e.failure(), e.message.orEmpty()))
+                }
+            }
+        }
+    }
+    val capTitle = stringResource(R.string.setting_cap)
+    val capNames = CAPS.map { capText(it) }
+    val keepTitle = stringResource(R.string.setting_keep_default)
+    val keepNames = KEEPS.map { keepText(it) }
+    Spacer(Modifier.height(Space.sectionGap))
+    SectionTitle(stringResource(R.string.settings_downloads))
+    SettingRow(capTitle, capText(s.capBytes)) {
+        open(Picking(capTitle, capNames, nearest(CAPS, s.capBytes)) { change(s.copy(capBytes = CAPS[it])) })
+    }
+    SettingRow(
+        stringResource(R.string.setting_mobile_data),
+        stringResource(if (s.mobileAllowed) R.string.value_mobile_next else R.string.value_off),
+    ) { change(s.copy(mobileAllowed = !s.mobileAllowed)) }
+    SettingRow(keepTitle, keepText(s.keepDefault)) {
+        open(
+            Picking(keepTitle, keepNames, nearest(KEEPS.map { it.toULong() }, s.keepDefault.toULong())) {
+                change(s.copy(keepDefault = KEEPS[it]))
+            },
+        )
+    }
+}
+
+/** A storage cap: "500 MB", "2 GB", "1.5 GB", or no limit. */
+@Composable
+private fun capText(bytes: ULong): String {
+    val locale = LocalConfiguration.current.locales[0]
+    val format = remember(locale) { NumberFormat.getInstance(locale).apply { maximumFractionDigits = 1 } }
+    return when {
+        bytes == ULong.MAX_VALUE -> stringResource(R.string.value_no_limit)
+        bytes < GB -> stringResource(R.string.value_megabytes, format.format((bytes / MB).toDouble()))
+        else -> stringResource(R.string.value_gigabytes, format.format(bytes.toDouble() / GB.toDouble()))
+    }
+}
+
+/** The choice closest to [value] (a value stored before these choices, or set elsewhere). */
+private fun nearest(
+    choices: List<ULong>,
+    value: ULong,
+): Int = choices.indices.minBy { i -> if (choices[i] > value) choices[i] - value else value - choices[i] }
+
+/** How many unplayed episodes a podcast keeps downloaded. */
+@Composable
+fun keepText(episodes: UInt): String = pluralStringResource(R.plurals.value_keep, episodes.toInt(), episodes.toInt())
 
 /** A window in days: "the last day", "the last 3 days", "the last month" (30 days). */
 @Composable

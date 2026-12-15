@@ -207,6 +207,10 @@ pub struct PodcastSettings {
     pub smart_single_tap: Option<bool>,
     /// Skip at start snaps to the nearest silence (R15).
     pub skip_start_snap: bool,
+    /// Its episodes download automatically (04).
+    pub auto_download: bool,
+    /// How many unplayed episodes it keeps downloaded (04, D84).
+    pub keep_downloaded: u32,
 }
 
 /// A node of the browse tree (05): root → in progress, new, podcasts → a podcast.
@@ -344,6 +348,8 @@ pub struct DownloadSettings {
     pub cap_bytes: u64,
     /// Automatic downloads may use mobile data (only the next episode).
     pub mobile_allowed: bool,
+    /// How many unplayed episodes new subscriptions keep downloaded (D84).
+    pub keep_default: u32,
 }
 
 /// The `new` list's settings (D83).
@@ -1172,6 +1178,7 @@ impl App {
             Ok(DownloadSettings {
                 cap_bytes: s.cap_bytes,
                 mobile_allowed: s.mobile_allowed,
+                keep_default: s.keep_default,
             })
         })
         .await
@@ -1187,6 +1194,7 @@ impl App {
             Ok(library.set_download_settings(library::DownloadSettings {
                 cap_bytes: settings.cap_bytes,
                 mobile_allowed: settings.mobile_allowed,
+                keep_default: settings.keep_default,
             })?)
         })
         .await
@@ -1375,6 +1383,7 @@ impl App {
         self.blocking(move || {
             let (skip_start_s, played_tail_s) = library.skip_and_tail(podcast)?;
             let own = library.podcast_skip(podcast)?;
+            let (auto_download, keep_downloaded) = library.podcast_downloads(podcast)?;
             Ok(PodcastSettings {
                 order: library.chosen_order(podcast)?.map(Into::into),
                 effective_order: library.episode_order(podcast)?.into(),
@@ -1384,6 +1393,8 @@ impl App {
                 auto_play_next: library.auto_play_next(podcast)?,
                 smart_single_tap: own.smart_single,
                 skip_start_snap: own.snap,
+                auto_download,
+                keep_downloaded,
             })
         })
         .await
@@ -1500,6 +1511,24 @@ impl App {
     pub async fn set_accent(&self, name: String) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.set_accent(&name)?)).await
+    }
+
+    /// Sets the podcast's automatic downloads (04, D84): on or off, and how many unplayed
+    /// episodes it keeps downloaded (at least one).
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn set_podcast_downloads(
+        &self,
+        podcast: i64,
+        auto_download: bool,
+        keep_downloaded: u32,
+    ) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library.set_podcast_downloads(podcast, auto_download, keep_downloaded)?)
+        })
+        .await
     }
 
     /// The global skip settings (10).
@@ -2565,6 +2594,7 @@ mod tests {
         let settings = DownloadSettings {
             cap_bytes: 5 << 30,
             mobile_allowed: true,
+            keep_default: 4,
         };
         app.set_download_settings(settings).await.unwrap();
         assert_eq!(app.download_settings().await.unwrap(), settings);
@@ -2989,8 +3019,15 @@ mod tests {
                 auto_play_next: true,
                 smart_single_tap: None,
                 skip_start_snap: false,
+                auto_download: true,
+                keep_downloaded: 2,
             }
         );
+        app.set_podcast_downloads(id, false, 4).await.unwrap();
+        let s = app.podcast_settings(id).await.unwrap();
+        assert_eq!((s.auto_download, s.keep_downloaded), (false, 4));
+        app.set_podcast_downloads(id, true, 2).await.unwrap();
+        assert!(app.set_podcast_downloads(999, true, 2).await.is_err());
         // The podcast's speed is where its episodes start (D39).
         app.set_podcast_speed(id, 1.5).await.unwrap();
         let episode = app.episodes(id).await.unwrap()[0].id;

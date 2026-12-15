@@ -900,6 +900,8 @@ impl Library {
             Some(to) => to,
             None => fetched_url,
         };
+        // How many it keeps downloaded: the default for new subscriptions (D84).
+        let keep = self.download_settings()?.keep_default;
         self.with_db(|db| {
             if let Some(id) = find(db, &feed_url)? {
                 return Ok(id);
@@ -908,8 +910,8 @@ impl Library {
             // that the next refresh fills, never cache rows without a subscription.
             let conn = db.conn();
             conn.execute(
-                "INSERT INTO subscription (feed_url, added_at) VALUES (?1, ?2)",
-                params![feed_url, now()],
+                "INSERT INTO subscription (feed_url, added_at, keep_downloaded) VALUES (?1, ?2, ?3)",
+                params![feed_url, now(), keep],
             )?;
             let id = conn.last_insert_rowid();
             // Ids can be reused: cache rows of an earlier podcast with this id go first.
@@ -1352,6 +1354,46 @@ impl Library {
             db.conn().execute(
                 "UPDATE subscription SET auto_play_next = ?2 WHERE id = ?1",
                 params![id, on],
+            )
+        })?;
+        if changed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// The podcast's automatic downloads (04, D84): on or off, and how many unplayed
+    /// episodes it keeps downloaded.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn podcast_downloads(&self, id: SubscriptionId) -> Result<(bool, u32), LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT auto_download, keep_downloaded FROM subscription WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
+    /// Sets the podcast's automatic downloads; it keeps at least one.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn set_podcast_downloads(
+        &self,
+        id: SubscriptionId,
+        auto_download: bool,
+        keep: u32,
+    ) -> Result<(), LibraryError> {
+        let changed = self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE subscription SET auto_download = ?2, keep_downloaded = ?3 WHERE id = ?1",
+                params![id, auto_download, keep.max(1)],
             )
         })?;
         if changed == 0 {
@@ -2660,10 +2702,32 @@ mod tests {
         lib.set_download_settings(DownloadSettings {
             cap_bytes: 1 << 30,
             mobile_allowed: false,
+            keep_default: 3,
         })
         .unwrap();
         assert!(!lib.download_settings().unwrap().mobile_allowed);
         let id = lib.subscribe(&url).await.unwrap();
+        // A new subscription keeps the default; each podcast can change its own.
+        assert_eq!(lib.podcast_downloads(id).unwrap(), (true, 3));
+        lib.set_podcast_downloads(id, false, 0).unwrap();
+        assert_eq!(lib.podcast_downloads(id).unwrap(), (false, 1));
+        lib.set_podcast_downloads(id, true, 3).unwrap();
+        let mut zero = lib.download_settings().unwrap();
+        zero.keep_default = 0;
+        lib.set_download_settings(zero).unwrap();
+        assert_eq!(
+            lib.download_settings().unwrap().keep_default,
+            1,
+            "at least one"
+        );
+        assert!(matches!(
+            lib.podcast_downloads(999),
+            Err(LibraryError::NotFound)
+        ));
+        assert!(matches!(
+            lib.set_podcast_downloads(999, true, 1),
+            Err(LibraryError::NotFound)
+        ));
         let a = lib.episodes(id).unwrap()[0].id;
         assert_eq!(lib.planned_downloads(10 << 30, false).unwrap(), 1);
         // At most none now: it's left for later.

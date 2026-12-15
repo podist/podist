@@ -135,13 +135,16 @@ no rounded corners. Touch targets ≥48 dp.
    couldn't be read), export to OPML (the system's save picker, `podist.opml`).
    `new` (D83): shows (10 · 20 · 30 · 50 · 100 episodes) and new means published in (the
    last day · 3 · 7 · 14 days · month), 30 and 14 days by default; the page, Android Auto's
-   "New" and the podcasts' "N new" follow. `look`: accent color (a list picker of the six, stored in Rust's settings so a backup
+   "New" and the podcasts' "N new" follow. `downloads` (D84): storage for downloads
+   (500 MB · 1 · 2 · 5 · 10 GB · no limit), use mobile data (for the next episode only / off),
+   new podcasts keep (the next 1–5 unplayed episodes); a podcast's settings have its own
+   auto-download (on/off) and keep downloaded (1–5, shown while auto-download is on).
+   `look`: accent color (a list picker of the six, stored in Rust's settings so a backup
    keeps it). `sound`: equalizer (the system panel for podist's session; the section is
    hidden when no equalizer app is there, or before audio has played, D78). `more`: android auto (only with Android Auto
    installed; its own screen with the help below and "open android auto settings": Android
    Auto's launcher screen, else its app info), about (its own screen, 7).
-   To come: storage cap, mobile data and the other download settings (07, user
-   2026-12-15), last download report.
+   To come: last download report, new-episode notifications (D85).
 7. About: version, license (GPL-3.0), source code (github.com/podist/podist),
    report an issue (github.com/podist/podist/issues), Podcast Index credit (rows; links
    open in the browser). Third-party licenses still to come (they need a generated list).
