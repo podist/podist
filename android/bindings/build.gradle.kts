@@ -191,57 +191,67 @@ abstract class RustLicensesTask : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        val json = ByteArrayOutputStream()
-        exec.exec {
-            workingDir = rustDir.get().asFile
-            environment("PATH", searchPath.get())
-            standardOutput = json
-            commandLine(
-                cargo.get(),
-                "metadata",
-                "--format-version",
-                "1",
+        val rust = rustDir.get().asFile
+
+        fun cargoOut(vararg args: String): String {
+            val out = ByteArrayOutputStream()
+            exec.exec {
+                workingDir = rust
+                environment("PATH", searchPath.get())
+                standardOutput = out
+                commandLine(listOf(cargo.get()) + args)
+            }
+            return out.toString()
+        }
+        // What the library links on each Android target: normal dependencies, no proc-macros
+        // or build tools (cargo tree resolves features per package, as the build does).
+        val shipped = sortedSetOf<String>()
+        for (triple in CargoNdkTask.ABI_TRIPLES.values) {
+            cargoOut(
+                "tree",
+                "-p",
+                "podist-ffi",
+                "-e",
+                "normal,no-proc-macro",
+                "--target",
+                triple,
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
                 "--locked",
-                "--filter-platform",
-                "aarch64-linux-android",
-            )
+            ).lineSequence()
+                .map { it.removeSuffix(" (*)").trim() }
+                .filter { it.isNotEmpty() }
+                .forEach { line ->
+                    val parts = line.split(" ")
+                    shipped.add(parts[0] + " " + parts[1].removePrefix("v"))
+                }
         }
         @Suppress("UNCHECKED_CAST")
-        val meta = groovy.json.JsonSlurper().parseText(json.toString()) as Map<String, Any?>
-        val packages = (meta["packages"] as List<Map<String, Any?>>).associateBy { it["id"] as String }
-        val nodes =
-            ((meta["resolve"] as Map<String, Any?>)["nodes"] as List<Map<String, Any?>>)
-                .associateBy { it["id"] as String }
-        // From podist-ffi, through normal dependencies only (not build or dev ones).
-        val root = packages.values.first { it["name"] == "podist-ffi" }["id"] as String
-        val seen = sortedSetOf<String>()
-        val todo = ArrayDeque(listOf(root))
-        while (todo.isNotEmpty()) {
-            val id = todo.removeFirst()
-            if (!seen.add(id)) continue
-            for (dep in nodes[id]?.get("deps") as List<Map<String, Any?>>? ?: emptyList()) {
-                val kinds = dep["dep_kinds"] as List<Map<String, Any?>>
-                if (kinds.any { it["kind"] == null }) todo.add(dep["pkg"] as String)
-            }
-        }
+        val meta =
+            groovy.json.JsonSlurper().parseText(cargoOut("metadata", "--format-version", "1", "--locked")) as Map<String, Any?>
+        val packages =
+            (meta["packages"] as List<Map<String, Any?>>)
+                .filter { it["source"] != null } // our own crates aren't listed
+                .associateBy { "${it["name"]} ${it["version"]}" }
         val listed =
-            seen
+            shipped
                 .mapNotNull { packages[it] }
-                .filter { it["source"] != null }
                 .sortedWith(compareBy({ (it["name"] as String).lowercase() }, { it["version"] as String }))
         // Each crate's license files (MIT, BSD and Apache ask for their text with the
-        // software): LICENSE, LICENSE-MIT, COPYING, NOTICE and the like; shared texts stored
-        // once by their hash.
-        val licenseFile = Regex("(?i)^(licen[cs]e|copying|notice)([-._].*)?$")
+        // software): LICENSE, COPYING, COPYRIGHT, NOTICE, UNLICENSE and the like, and the one
+        // its manifest names; shared texts stored once by their hash.
+        val licenseFile = Regex("(?i)^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$")
         val texts = sortedMapOf<String, String>()
         val crates =
             listed.map {
                 val dir = File(it["manifest_path"] as String).parentFile
+                val named = (it["license_file"] as String?)?.let { f -> dir.resolve(f) }
                 val files =
-                    dir
-                        .listFiles()
-                        .orEmpty()
-                        .filter { f -> f.isFile && licenseFile.matches(f.name) }
+                    (dir.listFiles().orEmpty().filter { f -> f.isFile && licenseFile.matches(f.name) } + listOfNotNull(named))
+                        .filter { f -> f.isFile }
+                        .distinctBy { f -> f.canonicalPath }
                         .sortedBy { f -> f.name }
                 val keys =
                     files.map { f ->
