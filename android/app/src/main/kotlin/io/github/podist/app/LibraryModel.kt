@@ -462,6 +462,7 @@ class LibraryModel(
             // Counts for the open's 5 minutes too: coming back right after doesn't redo it.
             lastQuietRefresh = SystemClock.elapsedRealtime()
             val r = core.refreshAll()
+            seen()
             // Nothing to say when it worked: the "new" marks show what it found (D72).
             if (r.failed > 0u) Notice.RefreshFailed(r.failed) else null
         }
@@ -492,6 +493,8 @@ class LibraryModel(
             rotating = false
             return
         }
+        // Open: the "N new" marks show what refreshes found; it isn't announced (D85).
+        scope.launch { seen() }
         if (quietRefresh != null || notice == Notice.Busy) return
         // At most every 5 minutes (D71): coming back from another app or waking the screen
         // counts as an open. A refresh the user asks for always runs.
@@ -515,6 +518,7 @@ class LibraryModel(
                 }
                 try {
                     core.refreshAll()
+                    seen()
                 } catch (e: AppException.Network) {
                     // Opening the app offline isn't worth a notice.
                 } catch (e: AppException) {
@@ -523,6 +527,15 @@ class LibraryModel(
                 quietRefresh = null
                 load()
             }
+    }
+
+    /** What refreshes found is shown here, so the background won't announce it (D85). */
+    private suspend fun seen() {
+        try {
+            core.newEpisodesSeen()
+        } catch (e: AppException) {
+            // At worst it's announced later.
+        }
     }
 
     /** Runs one action at a time, showing that it's busy and how it ended. */

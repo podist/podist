@@ -2,11 +2,14 @@
 package io.github.podist.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.audiofx.AudioEffect
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -34,7 +37,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.DownloadSettings
@@ -42,6 +48,7 @@ import io.github.podist.app.core.NewListSettings
 import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.work.DownloadWorker
+import io.github.podist.app.work.canNotifyNewEpisodes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -401,22 +408,54 @@ private fun NotificationsSection(
             }
         }
     }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) set(true) }
     val context = LocalContext.current
+    val activity = context as? Activity
+    val ask =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            when {
+                granted -> set(true)
+                // Refused for good: Android won't ask again, its settings are the way.
+                activity != null &&
+                    !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS) ->
+                    openNotificationSettings(context)
+            }
+        }
+    // Checked again each time the screen shows (the user may come back from Android's).
+    var allowed by remember { mutableStateOf(canNotifyNewEpisodes(context)) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.currentStateFlow.collect { if (it == Lifecycle.State.RESUMED) allowed = canNotifyNewEpisodes(context) }
+    }
     val current = on ?: return
     Spacer(Modifier.height(Space.sectionGap))
     SectionTitle(stringResource(R.string.settings_notifications))
-    SettingRow(
-        stringResource(R.string.setting_notify_new),
-        stringResource(if (current) R.string.value_notify_on else R.string.value_off),
-    ) {
+    val value =
         when {
+            !current -> R.string.value_off
+            allowed -> R.string.value_notify_on
+            else -> R.string.value_notify_blocked
+        }
+    SettingRow(stringResource(R.string.setting_notify_new), stringResource(value)) {
+        when {
+            current && !allowed -> openNotificationSettings(context)
             current -> set(false)
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED -> ask.launch(Manifest.permission.POST_NOTIFICATIONS)
             else -> set(true)
         }
+    }
+}
+
+/** Android's notification settings for podist. */
+private fun openNotificationSettings(context: Context) {
+    val intent =
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        // No such screen on this phone.
     }
 }
 

@@ -34,6 +34,7 @@ const CACHE: &[&str] = &[
     include_str!("db/cache_v1.sql"),
     include_str!("db/cache_v2.sql"),
     include_str!("db/cache_v3.sql"),
+    include_str!("db/cache_v4.sql"),
 ];
 
 /// The library's databases on one connection.

@@ -1579,6 +1579,17 @@ impl App {
             .await
     }
 
+    /// The app is open and shows the "N new" marks: what refreshes found so far isn't
+    /// announced (D85).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn new_episodes_seen(&self) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.new_episodes_seen()?))
+            .await
+    }
+
     /// What a background refresh announces (D85): the new episodes since the last notice,
     /// or `None`. Each is announced once.
     ///
@@ -3102,6 +3113,7 @@ mod tests {
         let s = app.podcast_settings(id).await.unwrap();
         assert!(s.notify && s.notifications_on);
         assert_eq!(app.take_new_episode_notice().await.unwrap(), None);
+        app.new_episodes_seen().await.unwrap();
         assert!(app.set_podcast_notify(999, true).await.is_err());
         // The podcast's speed is where its episodes start (D39).
         app.set_podcast_speed(id, 1.5).await.unwrap();

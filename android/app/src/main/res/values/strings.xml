@@ -131,6 +131,7 @@
     <string name="settings_notifications">notifications</string>
     <string name="setting_notify_new">new episodes</string>
     <string name="value_notify_on">on for the podcasts you choose in their settings</string>
+    <string name="value_notify_blocked">on, but blocked in Android\'s settings: tap to allow</string>
     <string name="setting_podcast_notify">notify about new episodes</string>
     <string name="settings_look">look</string>
     <string name="setting_accent">accent color</string>

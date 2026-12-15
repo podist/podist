@@ -34,6 +34,7 @@ CREATE TABLE subscription (
   skip_start_s       INTEGER NOT NULL DEFAULT 0,    -- 0 = off
   skip_start_snap    INTEGER NOT NULL DEFAULT 0,
   smart_single_tap   INTEGER                        -- NULL = use global setting
+  -- v3 (D85): notify   INTEGER NOT NULL DEFAULT 0   -- announce its new episodes
 );
 
 CREATE TABLE episode_state (                -- never written by feed refresh (L2)
@@ -100,6 +101,7 @@ CREATE TABLE episode (
   file_etag        TEXT,
   downloaded_at    INTEGER,
   first_seen_at    INTEGER,   -- v2 (D67): the first refresh that saw it; `new` uses it when undated
+  announce         INTEGER NOT NULL DEFAULT 0,  -- v4 (D85): a refresh found it, not yet announced
   UNIQUE (subscription_id, guid)
 );
 

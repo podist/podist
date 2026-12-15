@@ -53,6 +53,7 @@ import io.github.podist.app.playback.EXTRA_OPEN_PLAYER
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.episodeOf
 import io.github.podist.app.work.EXTRA_OPEN_NEW
+import io.github.podist.app.work.cancelNewEpisodes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -124,7 +125,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         val app = application as PodistApplication
-        if (app.ready) app.library.opened()
+        if (app.ready) {
+            app.library.opened()
+            // Open: what refreshes found shows as "N new", so it isn't announced (D85).
+            cancelNewEpisodes(this)
+        }
     }
 
     /** In the background a backup may copy userdata.db: its log goes into it first (05). */
