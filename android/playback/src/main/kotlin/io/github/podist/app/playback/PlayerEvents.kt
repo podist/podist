@@ -82,4 +82,14 @@ class PlayerEvents : AppEvents {
     ) {
         errors.tryEmit(PlaybackError(itemId, message))
     }
+
+    private val landings =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** A skip landed on a silence (10): the playback service gives a haptic tick. */
+    val smartSkipLandings: SharedFlow<Unit> = landings.asSharedFlow()
+
+    override fun smartSkipLanded() {
+        landings.tryEmit(Unit)
+    }
 }

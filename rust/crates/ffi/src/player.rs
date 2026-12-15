@@ -19,11 +19,8 @@ use audio_engine::decode::{Decoder, SymphoniaDecoder};
 use audio_engine::engine::{Engine, EngineConfig, EngineEvent, State, Status};
 use audio_engine::pipeline::{Item, clamp_speed};
 use audio_engine::sink::Sink;
+use podist_core::skip::{Direction, Press, Silence, SkipSettings, Tap, TapCounter, resolve_skip};
 use podist_core::stream::Cancel;
-
-/// Fixed skip steps until smart skip (M8, 10): back 15 s, forward 30 s.
-pub const BACK_MS: i64 = 15_000;
-pub const FORWARD_MS: i64 = 30_000;
 
 /// Ticks: ~4 Hz while playing or buffering (02), 1 Hz otherwise (the engine's housekeeping
 /// still needs it).
@@ -98,6 +95,15 @@ pub enum SkipDirection {
     Forward,
 }
 
+impl From<SkipDirection> for Direction {
+    fn from(d: SkipDirection) -> Self {
+        match d {
+            SkipDirection::Back => Self::Back,
+            SkipDirection::Forward => Self::Forward,
+        }
+    }
+}
+
 /// Callbacks into Kotlin. They arrive on a Rust thread: Kotlin hops to the main looper
 /// before touching Media3 or UI (01).
 #[uniffi::export(with_foreign)]
@@ -113,6 +119,8 @@ pub trait AppEvents: Send + Sync {
     /// error (not an ending: 02), or no audio output. `item_id` is `None` when no item is
     /// to blame.
     fn playback_error(&self, item_id: Option<u64>, message: String);
+    /// A skip landed on a silence (10): Kotlin gives a light haptic tick.
+    fn smart_skip_landed(&self);
 }
 
 pub type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send>;
@@ -135,7 +143,38 @@ pub enum Report {
     Finished { item: u64 },
     /// It opened and is now the item: the one playback resumption restores (05).
     Played { item: u64 },
+    /// A skip press was handled (10: the jump log for tuning, O15).
+    Jump(Jump),
 }
+
+/// A skip press, for the jump log (10, O15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Jump {
+    pub item: u64,
+    pub direction: SkipDirection,
+    pub double: bool,
+    pub from_ms: u64,
+    pub to_ms: u64,
+    /// Whether a silence was looked for (a double tap, or smart single tap on).
+    pub smart: bool,
+    /// The length of the silence it landed on; `None` for a fixed step.
+    pub silence_ms: Option<u64>,
+    /// A back press within 10 s of a jump forward to a silence: likely an over-skip.
+    pub likely_over_skip: bool,
+}
+
+/// What smart skip needs from the app (10).
+#[derive(Clone)]
+pub struct SmartSkip {
+    /// The silences found so far in an item. Called on the player's thread: never waits.
+    pub silences: Arc<dyn Fn(u64) -> Option<Arc<[Silence]>> + Send + Sync>,
+    /// An item's skip settings (a library read: called on a thread of its own).
+    pub settings: Arc<dyn Fn(u64) -> Option<SkipSettings> + Send + Sync>,
+}
+
+/// A back press this soon after a jump forward to a silence is logged as a likely
+/// over-skip (10).
+const OVER_SKIP_WITHIN: Duration = Duration::from_secs(10);
 
 pub type ReportListener = Box<dyn Fn(Report) + Send>;
 
@@ -192,6 +231,8 @@ pub struct Opened {
     pub start_ms: Option<u64>,
     /// That start skips the intro (R15): the UI offers "from start" for a while.
     pub skipped_intro: bool,
+    /// Its skip settings (10); the defaults if `None`.
+    pub skip: Option<SkipSettings>,
 }
 
 /// Opens an item; may wait (a stream's first bytes), so it runs on its own thread.
@@ -246,6 +287,14 @@ enum Command {
     SeekTo(u64),
     Skip(SkipDirection),
     SetSpeed(f32),
+    SmartSkip(SmartSkip),
+    /// The skip settings changed: read again for the entries held.
+    RefreshSkip,
+    /// An item's skip settings, read again (its thread).
+    SkipSettingsFor {
+        item: u64,
+        settings: SkipSettings,
+    },
 }
 
 /// The handle `App` holds. Dropping it stops the control thread without waiting for it.
@@ -351,9 +400,25 @@ impl Player {
     }
 
     /// One press of back/forward from any source (app, notification, headset, car: 05).
-    /// Fixed steps for now; tap counting and smart skip come in M8 (D22).
+    /// Counted into single and double taps here (D22, D76) and resolved by smart skip (10).
     pub fn skip_input(&self, direction: SkipDirection) -> u64 {
         self.send(Command::Skip(direction))
+    }
+
+    /// Sets where smart skip gets silences and settings from. Not a control call: it
+    /// takes no number.
+    pub fn set_smart_skip(&self, smart: SmartSkip) {
+        self.send_internal(Command::SmartSkip(smart));
+    }
+
+    /// The skip settings changed: the items held read theirs again (not a control call).
+    pub fn skip_settings_changed(&self) {
+        self.send_internal(Command::RefreshSkip);
+    }
+
+    fn send_internal(&self, command: Command) {
+        let guard = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = guard.1.send((INTERNAL, command));
     }
 
     pub fn set_speed(&self, speed: f32) -> u64 {
@@ -391,10 +456,12 @@ fn notify(callback: impl FnOnce()) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
 }
 
-fn skip_step(direction: SkipDirection) -> i64 {
+/// The fixed step for a press (when smart skip doesn't apply: while opening or reopening).
+fn skip_step(direction: SkipDirection, settings: &SkipSettings) -> i64 {
+    let ms = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
     match direction {
-        SkipDirection::Back => -BACK_MS,
-        SkipDirection::Forward => FORWARD_MS,
+        SkipDirection::Back => -ms(settings.back_ms),
+        SkipDirection::Forward => ms(settings.forward_ms),
     }
 }
 
@@ -417,6 +484,7 @@ struct Entry {
     start_ms: u64,
     /// Its start skipped the intro (R15): "from start" is offered.
     skipped_intro: bool,
+    skip: SkipSettings,
 }
 
 /// A load waiting for its opener.
@@ -437,8 +505,9 @@ struct Pending {
     /// The start is settled (asked for, or a seek while it opened): the opener's saved
     /// position doesn't apply.
     start_set: bool,
-    /// Skips pressed while it opened, added to wherever it starts.
-    skip_ms: i64,
+    /// Skips pressed while it opened, in order: fixed steps from wherever it starts, once
+    /// its settings are known.
+    skips: Vec<SkipDirection>,
     cancel: Cancel,
 }
 
@@ -469,6 +538,7 @@ struct Retry {
     /// Where it was heard (a seek or skip meanwhile moves this).
     ms: u64,
     duration_ms: Option<u64>,
+    skip: SkipSettings,
     /// Attempts so far, and when the next is due (`None`: paused, until play).
     attempt: usize,
     due: Option<Instant>,
@@ -517,6 +587,10 @@ struct Control {
     reopened: Option<(Key, usize, Option<Instant>)>,
     /// The speed asked for, kept for an engine created later.
     speed: f32,
+    smart: Option<SmartSkip>,
+    taps: TapCounter,
+    /// When a skip last jumped forward to a silence (for the jump log).
+    jumped: Option<Instant>,
 }
 
 impl Control {
@@ -555,6 +629,9 @@ impl Control {
             speed: 1.0,
             retry: None,
             reopened: None,
+            smart: None,
+            taps: TapCounter::new(),
+            jumped: None,
         }
     }
 
@@ -670,17 +747,24 @@ impl Control {
             } => self.next_opened(after, item, result),
             Command::Shutdown => {}
             Command::RecheckNext => self.want.asked = None,
+            Command::SmartSkip(smart) => self.smart = Some(smart),
+            Command::RefreshSkip => self.refresh_skip(),
+            Command::SkipSettingsFor { item, settings } => {
+                for entry in self.entries.values_mut().filter(|e| e.item == item) {
+                    entry.skip = settings;
+                }
+            }
             // While an item opens, the controls are for it, not for the paused one before.
             Command::Play if self.pending.is_some() => self.with_pending(|p| p.play = true),
             Command::Pause if self.pending.is_some() => self.with_pending(|p| p.play = false),
             Command::SeekTo(ms) if self.pending.is_some() => self.with_pending(|p| {
                 p.start_ms = ms;
                 p.start_set = true;
-                p.skip_ms = 0;
+                p.skips.clear();
             }),
             // Relative to wherever it will start (a resume point not known yet included).
             Command::Skip(direction) if self.pending.is_some() => {
-                self.with_pending(|p| p.skip_ms += skip_step(direction));
+                self.with_pending(|p| p.skips.push(direction));
             }
             Command::Play
             | Command::Pause
@@ -717,6 +801,7 @@ impl Control {
             &Command::SeekTo(ms) => {
                 self.finished = None;
                 self.skipped_intro = None;
+                self.taps.reset();
                 self.with_engine(|e| {
                     e.seek(ms);
                 });
@@ -724,9 +809,7 @@ impl Control {
             &Command::Skip(direction) => {
                 self.finished = None;
                 self.skipped_intro = None;
-                self.with_engine(|e| {
-                    e.skip_by(skip_step(direction));
-                });
+                self.smart_skip(direction);
             }
             &Command::SetSpeed(speed) => {
                 self.speed = clamp_speed(speed);
@@ -742,6 +825,95 @@ impl Control {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A skip press with the current entry playing (10): counted into taps, and resolved
+    /// to a silence or a fixed step. A double tap re-aims the single one before it (D76).
+    fn smart_skip(&mut self, direction: SkipDirection) {
+        let Some(e) = self.engine.as_mut() else {
+            return;
+        };
+        let Some(pos) = e.skip_from() else {
+            return;
+        };
+        let entry = e.update().current.and_then(|k| self.entries.get(&k));
+        let item = entry.map(|e| e.item);
+        let settings = entry.map_or_else(SkipSettings::default, |e| e.skip);
+        let duration = entry.and_then(|e| e.duration_ms);
+        let silences = item
+            .zip(self.smart.as_ref())
+            .and_then(|(item, smart)| (smart.silences)(item));
+        let now = Instant::now();
+        let (tap, from, single) = match self.taps.press(direction.into(), now, pos) {
+            Press::Single => (Tap::Single, pos, None),
+            Press::Double {
+                origin_ms,
+                single_ms,
+            } => (Tap::Double, origin_ms, Some(single_ms)),
+            Press::Ignored => return,
+        };
+        let landing = resolve_skip(
+            from,
+            direction.into(),
+            tap,
+            &settings,
+            silences.as_deref().unwrap_or_default(),
+            duration,
+        );
+        if tap == Tap::Single {
+            self.taps.landed(landing.ms);
+        }
+        // A double tap landing where the single one did needn't seek again.
+        if single != Some(landing.ms) {
+            e.seek(landing.ms);
+        }
+        // Counted once: the back press right after the jump.
+        let likely_over_skip = direction == SkipDirection::Back
+            && self
+                .jumped
+                .take()
+                .is_some_and(|at| now - at <= OVER_SKIP_WITHIN);
+        if landing.silence.is_some() {
+            notify(|| self.events.smart_skip_landed());
+            if direction == SkipDirection::Forward {
+                self.jumped = Some(now);
+            }
+        }
+        if let Some(item) = item {
+            (self.report)(Report::Jump(Jump {
+                item,
+                direction,
+                double: tap == Tap::Double,
+                from_ms: from,
+                to_ms: landing.ms,
+                smart: tap == Tap::Double || settings.smart_single,
+                silence_ms: landing.silence.map(|s| s.end_ms - s.start_ms),
+                likely_over_skip,
+            }));
+        }
+    }
+
+    /// Reads the skip settings again for every item held, each on a thread of its own.
+    fn refresh_skip(&self) {
+        let Some(smart) = &self.smart else {
+            return;
+        };
+        let mut items: Vec<u64> = self.entries.values().map(|e| e.item).collect();
+        items.sort_unstable();
+        items.dedup();
+        for item in items {
+            let settings = Arc::clone(&smart.settings);
+            let commands = self.commands.clone();
+            // Not spawned: they stay as they were until the item opens again.
+            let _ = thread::Builder::new()
+                .name("podist-skip".into())
+                .spawn(move || {
+                    if let Some(settings) = settings(item) {
+                        let _ =
+                            commands.send((INTERNAL, Command::SkipSettingsFor { item, settings }));
+                    }
+                });
         }
     }
 
@@ -817,6 +989,8 @@ impl Control {
     /// thread from the new item); their failures, as entries no longer current, aren't
     /// reported.
     fn replace_all(&mut self) {
+        self.taps.reset();
+        self.jumped = None;
         self.stop_retry();
         self.reopened = None;
         if let Some(p) = self.pending.take() {
@@ -880,7 +1054,7 @@ impl Control {
             play,
             speed_set: false,
             start_set,
-            skip_ms: 0,
+            skips: Vec::new(),
             cancel,
         });
         let commands = self.commands.clone();
@@ -911,10 +1085,15 @@ impl Control {
                 speed,
                 start_ms,
                 skipped_intro,
+                skip,
             }) => {
                 let base = start_ms.filter(|_| !p.start_set).unwrap_or(p.start_ms);
                 let skipped_intro = skipped_intro && !p.start_set;
-                let start = base.saturating_add_signed(p.skip_ms);
+                let skip = skip.unwrap_or_default();
+                let start = p
+                    .skips
+                    .iter()
+                    .fold(base, |at, &d| at.saturating_add_signed(skip_step(d, &skip)));
                 if let Some(speed) = speed.filter(|_| !p.speed_set) {
                     // Before the load, so its first sample already plays at it.
                     self.speed = clamp_speed(speed);
@@ -922,7 +1101,7 @@ impl Control {
                         e.set_speed(speed);
                     });
                 }
-                let key = self.set_current(p.item_id, p.library, p.cancel, decoder, start);
+                let key = self.set_current(p.item_id, p.library, p.cancel, decoder, start, skip);
                 if skipped_intro {
                     self.skipped_intro = Some((key, base, None));
                 }
@@ -945,7 +1124,15 @@ impl Control {
         };
         match decoder {
             Ok(d) => {
-                self.set_current(item_id, false, Cancel::default(), Box::new(d), start_ms);
+                let skip = SkipSettings::default();
+                self.set_current(
+                    item_id,
+                    false,
+                    Cancel::default(),
+                    Box::new(d),
+                    start_ms,
+                    skip,
+                );
             }
             Err(message) => notify(|| self.events.playback_error(Some(item_id), message)),
         }
@@ -959,6 +1146,7 @@ impl Control {
         cancel: Cancel,
         decoder: Box<dyn Decoder>,
         start_ms: u64,
+        skip: SkipSettings,
     ) -> Key {
         let key = self.mint_key();
         self.entries.insert(
@@ -970,6 +1158,7 @@ impl Control {
                 duration_ms: decoder.duration_ms(),
                 start_ms,
                 skipped_intro: false,
+                skip,
             },
         );
         self.loaded = Some(key);
@@ -1130,6 +1319,7 @@ impl Control {
                 duration_ms: opened.decoder.duration_ms(),
                 start_ms: start,
                 skipped_intro: opened.skipped_intro,
+                skip: opened.skip.unwrap_or_default(),
             },
         );
         self.want.key = Some(key);
@@ -1165,6 +1355,8 @@ impl Control {
     /// library item now (R5).
     fn became_current(&mut self, key: Option<Key>) {
         self.current = key;
+        self.taps.reset();
+        self.jumped = None;
         self.reset_want(key);
         let Some(key) = key else {
             return;
@@ -1247,7 +1439,8 @@ impl Control {
         let Some(entry) = self.entries.get(&key) else {
             return;
         };
-        let (item, library, duration_ms) = (entry.item, entry.library, entry.duration_ms);
+        let (item, library, duration_ms, skip) =
+            (entry.item, entry.library, entry.duration_ms, entry.skip);
         let attempt = self
             .reopened
             .filter(|&(k, ..)| k == key)
@@ -1261,6 +1454,7 @@ impl Control {
                 item,
                 ms,
                 duration_ms,
+                skip,
                 attempt,
                 due: Some(Instant::now() + RETRY_AFTER[attempt]),
                 opening: None,
@@ -1315,7 +1509,8 @@ impl Control {
         let attempt = r.attempt;
         match result {
             Ok(opened) => {
-                let key = self.set_current(r.item, true, cancel, opened.decoder, r.ms);
+                let skip = opened.skip.unwrap_or(r.skip);
+                let key = self.set_current(r.item, true, cancel, opened.decoder, r.ms, skip);
                 self.reopened = Some((key, attempt + 1, None));
                 self.with_engine(|e| {
                     e.play();
@@ -1365,7 +1560,7 @@ impl Control {
                 r.due = Some(Instant::now());
             }
             Command::Skip(direction) => {
-                r.ms = r.ms.saturating_add_signed(skip_step(direction));
+                r.ms = r.ms.saturating_add_signed(skip_step(direction, &r.skip));
                 r.due = Some(Instant::now());
             }
             Command::SetSpeed(speed) => {

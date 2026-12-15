@@ -64,14 +64,6 @@ private val SKIPS = listOf(0u, 15u, 30u, 45u, 60u, 90u, 120u, 150u, 180u, 240u, 
 /** Count as played's choices: seconds before the end. */
 private val TAILS = listOf(0u, 15u, 30u, 60u, 120u)
 
-/** A setting's list picker while it's open. */
-private class Picking(
-    val title: String,
-    val options: List<String>,
-    val selected: Int,
-    val pick: (Int) -> Unit,
-)
-
 /**
  * A podcast (06, D67 first pass): its artwork and name over an `episodes · settings` pivot.
  * An episode's row plays it and opens now playing; its chevron opens its details. Settings
@@ -489,14 +481,30 @@ private fun SettingsPage(
         SettingRow(speedTitle, speedText(s.speed)) {
             open(Picking(speedTitle, speedNames, speedIndex(s.speed)) { i -> change { core.setPodcastSpeed(podcast, SPEED_CHOICES[i]) } })
         }
-        SettingRow(
-            stringResource(R.string.setting_auto_play),
-            stringResource(if (s.autoPlayNext) R.string.value_on else R.string.value_off),
-        ) { change { core.setPodcastAutoPlay(podcast, !s.autoPlayNext) } }
+        SettingRow(stringResource(R.string.setting_auto_play), onOff(s.autoPlayNext)) {
+            change { core.setPodcastAutoPlay(podcast, !s.autoPlayNext) }
+        }
         SettingRow(skipTitle, secondsText(s.skipStartS)) {
             open(
                 Picking(skipTitle, skipNames, SKIPS.indexOf(s.skipStartS)) { i ->
                     change { core.setPodcastSkipAndTail(podcast, SKIPS[i], s.playedTailS) }
+                },
+            )
+        }
+        // Snapping only means something with an intro to skip (06).
+        if (s.skipStartS > 0u) {
+            SettingRow(stringResource(R.string.setting_snap), onOff(s.skipStartSnap)) {
+                change { core.setPodcastSkip(podcast, s.smartSingleTap, !s.skipStartSnap) }
+            }
+        }
+        val smartTitle = stringResource(R.string.setting_smart_single)
+        val smartChoices = listOf(null, true, false)
+        val smartNames =
+            listOf(stringResource(R.string.value_as_in_settings), onOff(true), onOff(false))
+        SettingRow(smartTitle, smartNames[smartChoices.indexOf(s.smartSingleTap)]) {
+            open(
+                Picking(smartTitle, smartNames, smartChoices.indexOf(s.smartSingleTap)) { i ->
+                    change { core.setPodcastSkip(podcast, smartChoices[i], s.skipStartSnap) }
                 },
             )
         }
@@ -515,38 +523,6 @@ private fun SettingsPage(
 }
 
 private const val CONFIRM_MS = 4_000L
-
-/** A setting: its name, its value under it; a tap changes it. */
-@Composable
-private fun SettingRow(
-    name: String,
-    value: String,
-    // Null: changed by controls beside it, the row itself isn't pressable.
-    onClick: (() -> Unit)? = null,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = Space.actionRow)
-            .then(if (onClick != null) Modifier.tiltPressable(onClick = onClick) else Modifier)
-            .padding(vertical = 8.dp),
-    ) {
-        BasicText(name, style = Type.listTitle)
-        BasicText(value, style = Type.body.copy(color = Palette.secondary))
-    }
-}
-
-/** A length in seconds as off, "45 s", "2 min" or "1 min 30 s". */
-@Composable
-private fun secondsText(seconds: UInt): String {
-    val s = seconds.toInt()
-    return when {
-        s == 0 -> stringResource(R.string.value_off)
-        s < 60 -> stringResource(R.string.value_seconds, s)
-        s % 60 == 0 -> stringResource(R.string.value_minutes, s / 60)
-        else -> stringResource(R.string.value_minutes_seconds, s / 60, s % 60)
-    }
-}
 
 @Composable
 private fun tailText(seconds: UInt): String =

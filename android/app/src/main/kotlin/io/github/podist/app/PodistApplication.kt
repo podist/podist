@@ -2,6 +2,7 @@
 package io.github.podist.app
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -11,12 +12,14 @@ import io.github.podist.app.core.AppConfig
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.NativeInit
 import io.github.podist.app.core.NetworkInfo
+import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.core.version
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.PodistCore
 import io.github.podist.app.work.RefreshWorker
 import io.github.podist.app.work.UserDownloads
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
 /** Creates the one Rust [App] for the process (01). */
@@ -28,6 +31,8 @@ class PodistApplication :
 
     /** Rust's callbacks: player state and errors, as flows. */
     override val events = PlayerEvents()
+
+    override val skipSettings = MutableStateFlow<SkipSettings?>(null)
 
     // App-specific external storage: no permission, removed with the app.
     override val downloadDir: File by lazy {
@@ -82,6 +87,8 @@ class PodistApplication :
                     ),
                     events,
                 )
+            // Debug builds log each skip press for smart-skip tuning (10, O15).
+            core.setJumpLog((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
             library = LibraryModel(core, MainScope()) { UserDownloads.start(this, it) }
             // Refresh and smart downloads in the background (04), every 6 h.
             RefreshWorker.schedule(this)

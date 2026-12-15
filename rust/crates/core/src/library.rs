@@ -18,7 +18,9 @@ use crate::policy::{EpisodeInfo, EpisodeOrder, effective_order, in_order, next_e
 use crate::stream::{Cancel, End, Frontier, PartFileSource};
 
 mod housekeeping;
+mod smart_skip;
 pub use housekeeping::{DownloadSettings, PlanReport};
+pub use smart_skip::PodcastSkip;
 
 /// `subscription.id`.
 pub type SubscriptionId = i64;
@@ -719,6 +721,28 @@ impl Library {
         episode: i64,
         cancel: Cancel,
     ) -> Result<Box<dyn symphonia_core::io::MediaSource>, LibraryError> {
+        self.open_source(episode, cancel, false)
+    }
+
+    /// Like [`Library::source`], for silence analysis (10): behind a download it follows
+    /// the player's reader, without counting for pacing, and fails once nobody listens.
+    ///
+    /// # Errors
+    /// As [`Library::source`].
+    pub fn follow_source(
+        &self,
+        episode: i64,
+        cancel: Cancel,
+    ) -> Result<Box<dyn symphonia_core::io::MediaSource>, LibraryError> {
+        self.open_source(episode, cancel, true)
+    }
+
+    fn open_source(
+        &self,
+        episode: i64,
+        cancel: Cancel,
+        follower: bool,
+    ) -> Result<Box<dyn symphonia_core::io::MediaSource>, LibraryError> {
         let (url, state, path) = self
             .with_db(|db| {
                 db.conn()
@@ -745,19 +769,23 @@ impl Library {
         }
         let frontier = self.frontier(episode);
         match frontier.snapshot().end {
+            // A follower starts nothing: an ended download has nothing more to follow.
+            Some(_) if follower => return Err(LibraryError::NotFound),
             // A previous download's failure is history: the caller just started a new one.
             Some(End::Failed(_)) => frontier.begin(),
             // "Complete" for a file that isn't here (deleted, or an id reused): stale.
             Some(End::Complete) => frontier.restart(None),
             None => {}
         }
-        Ok(Box::new(PartFileSource::new(
-            self.downloads.join(format!("{episode}.part")),
-            self.downloads
-                .join(format!("{episode}.{}", extension(&url))),
-            frontier,
-            cancel,
-        )))
+        let part = self.downloads.join(format!("{episode}.part"));
+        let complete = self
+            .downloads
+            .join(format!("{episode}.{}", extension(&url)));
+        Ok(Box::new(if follower {
+            PartFileSource::follower(part, complete, frontier, cancel)
+        } else {
+            PartFileSource::new(part, complete, frontier, cancel)
+        }))
     }
 
     /// An episode's enclosure URL, download state, file and resume info.

@@ -170,8 +170,9 @@ pub struct PartFileSource {
     generation: Option<u64>,
     pos: u64,
     cancel: Cancel,
-    /// Its id with the frontier, which tracks where each reader is (D27).
-    reader: u64,
+    /// Its id with the frontier, which tracks where each reader is (D27); `None` for a
+    /// follower.
+    reader: Option<u64>,
 }
 
 impl std::fmt::Debug for PartFileSource {
@@ -186,7 +187,7 @@ impl std::fmt::Debug for PartFileSource {
 impl PartFileSource {
     #[must_use]
     pub fn new(part: PathBuf, complete: PathBuf, frontier: Arc<Frontier>, cancel: Cancel) -> Self {
-        let reader = frontier.open_reader();
+        let reader = Some(frontier.open_reader());
         Self {
             part,
             complete,
@@ -196,6 +197,34 @@ impl PartFileSource {
             pos: 0,
             cancel,
             reader,
+        }
+    }
+
+    /// A reader that follows the others (silence analysis, 10): it doesn't count for
+    /// pacing, and a read that would wait while no other reader is open fails, as nobody
+    /// is listening to the stream any more.
+    #[must_use]
+    pub fn follower(
+        part: PathBuf,
+        complete: PathBuf,
+        frontier: Arc<Frontier>,
+        cancel: Cancel,
+    ) -> Self {
+        Self {
+            part,
+            complete,
+            file: None,
+            frontier,
+            generation: None,
+            pos: 0,
+            cancel,
+            reader: None,
+        }
+    }
+
+    fn read_at(&self, pos: u64) {
+        if let Some(id) = self.reader {
+            self.frontier.read_at(id, pos);
         }
     }
 
@@ -223,8 +252,12 @@ impl Read for PartFileSource {
             }
             let pos = self.pos;
             let generation = self.generation;
+            let follower = self.reader.is_none();
             let state = self.frontier.wait(|s| {
-                generation.is_some_and(|g| g != s.generation) || s.written > pos || s.end.is_some()
+                generation.is_some_and(|g| g != s.generation)
+                    || s.written > pos
+                    || s.end.is_some()
+                    || follower && s.readers() == 0
             });
             match generation {
                 Some(g) if g != state.generation => {
@@ -252,12 +285,15 @@ impl Read for PartFileSource {
                     ));
                 }
                 self.pos += n as u64;
-                self.frontier.read_at(self.reader, self.pos);
+                self.read_at(self.pos);
                 return Ok(n);
             }
             match state.end {
                 Some(End::Complete) => return Ok(0),
                 Some(End::Failed(message)) => return Err(io::Error::other(message)),
+                None if follower && state.readers() == 0 => {
+                    return Err(io::Error::other("nobody is listening"));
+                }
                 None => {}
             }
         }
@@ -279,14 +315,16 @@ impl Seek for PartFileSource {
         let target =
             target.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad seek"))?;
         self.pos = target;
-        self.frontier.read_at(self.reader, target);
+        self.read_at(target);
         Ok(target)
     }
 }
 
 impl Drop for PartFileSource {
     fn drop(&mut self) {
-        self.frontier.close_reader(self.reader);
+        if let Some(id) = self.reader {
+            self.frontier.close_reader(id);
+        }
     }
 }
 
@@ -347,6 +385,55 @@ mod tests {
         assert_eq!((state.readers(), state.furthest_read()), (1, None));
         drop(b);
         assert_eq!(frontier.snapshot().readers(), 0);
+    }
+
+    #[test]
+    fn a_follower_isnt_paced_for_and_stops_when_nobody_listens() {
+        let d = dir("follower");
+        let (mut player, frontier, _) = source(&d);
+        let mut follower = PartFileSource::follower(
+            d.join("x.part"),
+            d.join("x.mp3"),
+            Arc::clone(&frontier),
+            Cancel::default(),
+        );
+        std::fs::write(d.join("x.part"), b"abcd").unwrap();
+        frontier.progress(4);
+        let mut buf = [0; 4];
+        follower.read_exact(&mut buf).unwrap();
+        follower.seek(SeekFrom::Start(4)).unwrap();
+        let state = frontier.snapshot();
+        assert_eq!(
+            (state.readers(), state.furthest_read()),
+            (1, None),
+            "not counted"
+        );
+        player.read_exact(&mut buf[..1]).unwrap();
+        // At the frontier with the player still open: it waits, like any reader.
+        let waiting = std::thread::spawn(move || {
+            let mut b = [0; 1];
+            follower.read(&mut b).map_err(|e| e.to_string())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiting.is_finished());
+        drop(player);
+        assert_eq!(waiting.join().unwrap(), Err("nobody is listening".into()));
+        drop(follower_after_end(&d, &frontier));
+    }
+
+    /// A follower of a finished download reads to its end.
+    fn follower_after_end(d: &std::path::Path, frontier: &Arc<Frontier>) -> PartFileSource {
+        frontier.finish(End::Complete);
+        let mut f = PartFileSource::follower(
+            d.join("x.part"),
+            d.join("x.mp3"),
+            Arc::clone(frontier),
+            Cancel::default(),
+        );
+        let mut all = Vec::new();
+        f.read_to_end(&mut all).unwrap();
+        assert_eq!(all, b"abcd");
+        f
     }
 
     #[test]

@@ -40,7 +40,8 @@ no rounded corners. Touch targets ≥48 dp.
 - Controls sit in the bottom third of the screen, within thumb reach.
 - At 200% font scale, controls keep their size; text wraps around them.
 - Back/forward: single tap = fixed step (or smart, per setting); double tap = jump to
-  silence (10). Light haptic tick when a jump lands on a silence. No markers on the progress line.
+  silence (10). A press acts at once; a second within 350 ms re-aims it (D76). Light haptic
+  tick when a jump lands on a silence, whatever sent the press. No markers on the progress line.
 
 ## Motion
 - Pivot: header slides at 0.5× content speed (parallax) on horizontal swipe. Built as: the
@@ -123,11 +124,15 @@ no rounded corners. Touch targets ≥48 dp.
    artwork, name and who makes it, and `subscribe` (or `open`) beside them; a tap on the
    rest opens its details (D65): large artwork, name, maker, subscribe, the description
    (plain text, 8 lines) and its 5 newest episodes, read from the feed without subscribing.
-5. More (from the `podcasts` page's last action, D64): add a podcast by feed URL, the debug
-   player; later settings and about.
-6. Settings: storage cap, mobile data, accent, equalizer, skip steps, smart skip
-   (smart single tap, max distances, minimum silence), last download report,
-   OPML import/export, android auto (help), about.
+5. More (from the `podcasts` page's last action, D64): add a podcast by feed URL, settings,
+   the debug player; later about.
+6. Settings (from `more`; back returns there): a title and sections, rows as on the podcast
+   page. Built so far (M8, D76): `skip`: back (5 · 10 · 15 · 20 · 30 · 45 s · 1 min),
+   forward (same), smart single tap (on/off), single tap goes up to (15 s – 2 min), double
+   tap goes up to (30 s – 5 min), shortest pause (0.3 – 1.5 s), and a line of help. The
+   notification's skip icons show the steps (Media3 has 5, 10, 15 and 30 s; others plain).
+   To come: storage cap, mobile data, accent, equalizer, last download report, OPML
+   import/export, android auto (help), about.
 7. About: version, license (GPL-3.0), source code (github.com/podist/podist),
    report an issue (github.com/podist/podist/issues), Podcast Index credit,
    third-party licenses.

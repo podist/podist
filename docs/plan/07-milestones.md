@@ -209,13 +209,13 @@ Accept: zero underruns logged in the long-run test on both devices.
 Accept: screens match 06; TalkBack can operate playback end to end.
 
 ## M8 — Smart skip (R14, R15)
-- [ ] Tap counter (350 ms window) in core for all skip inputs
-- [ ] `resolve_skip` with min/max distance and fallback rules
-- [ ] Silence analysis of the download file, incremental behind the frontier; invalidation on new `file_etag`
-- [ ] Skip-at-start snap to nearest silence, including the brief wait on streams
-- [ ] Settings: smart single tap (global + per-podcast), max distances, minimum silence
-- [ ] Haptic tick on silence landing
-- [ ] Debug-build jump log and `cli silences` landing replay for tuning (O15)
+- [x] Tap counter (350 ms window) in core for all skip inputs (acts at once, D76)
+- [x] `resolve_skip` with min/max distance and fallback rules
+- [x] Silence analysis of the download file, incremental behind the frontier; invalidation on new `file_etag`
+- [x] Skip-at-start snap to nearest silence, including the brief wait on streams
+- [x] Settings: smart single tap (global + per-podcast), max distances, minimum silence
+- [x] Haptic tick on silence landing
+- [x] Debug-build jump log and `cli silences` landing replay for tuning (O15)
 Accept: on 5 test episodes, double tap never jumps further than the setting, never lands
 mid-word (manual check of 20 jumps), and falls back to the fixed step when no silence qualifies.
 

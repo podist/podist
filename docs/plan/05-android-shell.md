@@ -63,6 +63,7 @@ which commands go in which slot, not their size. Up to 5 slots; collapsed view s
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS"/>
+<uses-permission android:name="android.permission.VIBRATE"/>  <!-- smart skip's tick (10) -->
 
 <service android:name=".playback.PlaybackService"
     android:foregroundServiceType="mediaPlayback"

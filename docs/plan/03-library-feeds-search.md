@@ -111,6 +111,12 @@ CREATE TABLE silence (                      -- see 10
   PRIMARY KEY (episode_id, start_ms)
 );
 
+CREATE TABLE silence_analysis (             -- v3 (10): the file version a whole-file
+  episode_id  INTEGER PRIMARY KEY REFERENCES episode(id) ON DELETE CASCADE,  -- analysis
+  file_etag   TEXT,                         -- read; another etag or length = stale
+  file_bytes  INTEGER
+);
+
 CREATE TABLE artwork (
   url        TEXT PRIMARY KEY,
   orig_path  TEXT, large_path TEXT, medium_path TEXT, small_path TEXT,

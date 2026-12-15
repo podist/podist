@@ -10,6 +10,7 @@ pub mod net;
 pub mod plan;
 pub mod policy;
 pub mod search;
+pub mod skip;
 pub mod stream;
 #[cfg(test)]
 mod test_http;

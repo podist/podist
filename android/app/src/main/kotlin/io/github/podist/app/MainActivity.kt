@@ -143,6 +143,9 @@ private fun Root(app: PodistApplication) {
                     } else if (error == null && model != null && base == Screen.Search) {
                         // A lazy list of its own: not in the scrolling column.
                         SearchScreen(app.core, model, style)
+                    } else if (error == null && model != null && base == Screen.Settings) {
+                        // Its own scrolling column, under its list pickers.
+                        SettingsScreen(app.core, model) { app.skipSettings.value = it }
                     } else if (error == null && model != null && base == Screen.Library) {
                         LibraryPivot(app.core, model, controller, now?.mediaId, style)
                     } else {
@@ -314,7 +317,7 @@ private fun LibraryPivot(
 private fun depth(screen: Screen?): Int =
     when (screen) {
         null, Screen.Library -> 0
-        is Screen.SearchDetails, is Screen.EpisodeDetails -> 2
+        is Screen.SearchDetails, is Screen.EpisodeDetails, Screen.Settings -> 2
         else -> 1
     }
 

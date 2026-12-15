@@ -401,18 +401,23 @@ impl Engine {
         })
     }
 
-    /// Skips `delta_ms` from where playback is (back if negative). Right after a load, from
-    /// the new item's start, not from what was heard before it.
+    /// Skips `delta_ms` from where playback is (back if negative); see
+    /// [`Engine::skip_from`].
     pub fn skip_by(&mut self, delta_ms: i64) -> u64 {
-        let base = if self.load_unheard {
-            // A seek since the load counts (repeated presses add up).
+        match self.skip_from() {
+            Some(ms) => self.seek(ms.saturating_add_signed(delta_ms)),
+            None => self.applied_now(),
+        }
+    }
+
+    /// Where a skip goes from: where playback is, or right after a load, the new item's
+    /// start (a seek since the load counts, so repeated presses add up), not what was heard
+    /// before it. `None` with nothing loaded.
+    pub fn skip_from(&mut self) -> Option<u64> {
+        if self.load_unheard {
             Some(self.hint.map_or(self.last_loaded_start, |h| h.position.ms))
         } else {
             self.update().position.map(|p| p.ms)
-        };
-        match base {
-            Some(ms) => self.seek(ms.saturating_add_signed(delta_ms)),
-            None => self.applied_now(),
         }
     }
 
