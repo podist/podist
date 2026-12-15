@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
-import android.text.format.Formatter
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -30,7 +29,9 @@ import io.github.podist.app.core.StatusEpisode
 import io.github.podist.app.core.StatusReason
 import io.github.podist.app.playback.PodistCore
 import io.github.podist.app.work.freeBytes
-import io.github.podist.app.work.onMeteredNetwork
+import io.github.podist.app.work.meteredNow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Settings › downloads › download status (D91): worked out when opened, from the plan as it
@@ -44,12 +45,16 @@ fun DownloadStatusScreen(
 ) {
     val context = LocalContext.current.applicationContext
     var failure by remember { mutableStateOf<Notice.Failed?>(null) }
-    // Again after every load (a refresh or a download changes it).
-    val status by produceState<DownloadStatus?>(null, core, model.loads) {
+    var offline by remember { mutableStateOf(false) }
+    // Again after every load (a refresh) and when a download starts, ends or is deleted.
+    val status by produceState<DownloadStatus?>(null, core, model.loads, model.downloadsChanged) {
         value =
             try {
-                val podist = context as PodistCore
-                core.downloadStatus(freeBytes(podist), context.onMeteredNetwork()).also { failure = null }
+                val free = withContext(Dispatchers.IO) { freeBytes(context as PodistCore) }
+                val metered = context.meteredNow()
+                // Offline: the plan as on wi-fi, under a line saying nothing downloads now.
+                offline = metered == null
+                core.downloadStatus(free, metered ?: false).also { failure = null }
             } catch (e: AppException) {
                 failure = Notice.Failed(e.failure(), e.message.orEmpty())
                 null
@@ -66,6 +71,12 @@ fun DownloadStatusScreen(
                 BasicText(failureText(f.failure, f.detail), style = Type.item)
             }
         }
+        if (offline) {
+            item(key = "offline") {
+                Spacer(Modifier.height(Space.rowGap))
+                BasicText(stringResource(R.string.status_offline), style = Type.body.copy(color = Palette.secondary))
+            }
+        }
         val s = status ?: return@LazyColumn
         val sections =
             listOf(
@@ -78,7 +89,7 @@ fun DownloadStatusScreen(
                 Spacer(Modifier.height(Space.sectionGap))
                 BasicText(stringResource(title, list.size), style = Type.item.copy(color = accent))
                 if (key == "downloaded") {
-                    val used = Formatter.formatShortFileSize(LocalContext.current, s.usedBytes.toLong())
+                    val used = sizeText(s.usedBytes)
                     val line =
                         if (s.capBytes == ULong.MAX_VALUE) {
                             stringResource(R.string.status_used_no_limit, used)
@@ -106,8 +117,11 @@ private fun StatusRow(e: StatusEpisode) {
             overflow = TextOverflow.Ellipsis,
         )
         BasicText(
-            listOf(e.podcastTitle, stringResource(reasonText(e.reason)))
-                .filter { it.isNotEmpty() }
+            listOf(
+                e.podcastTitle,
+                stringResource(reasonText(e.reason)),
+                if (e.downloading) stringResource(R.string.status_downloading) else "",
+            ).filter { it.isNotEmpty() }
                 .joinToString(stringResource(R.string.list_separator)),
             style = Type.meta,
             maxLines = 2,
@@ -121,9 +135,11 @@ private fun reasonText(reason: StatusReason): Int =
         StatusReason.NEXT -> R.string.status_reason_next
         StatusReason.IN_PROGRESS -> R.string.status_reason_in_progress
         StatusReason.UPCOMING -> R.string.status_reason_upcoming
+        StatusReason.PLAYING -> R.string.status_reason_playing
         StatusReason.KEPT -> R.string.status_reason_kept
         StatusReason.PLAYED -> R.string.status_reason_played
         StatusReason.OTHER -> R.string.status_reason_other
+        StatusReason.ASKED -> R.string.status_reason_asked
         StatusReason.OVER_BUDGET -> R.string.status_reason_over_budget
         StatusReason.METERED -> R.string.status_reason_metered
         StatusReason.FAILED_RECENTLY -> R.string.status_reason_failed

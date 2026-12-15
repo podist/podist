@@ -92,5 +92,11 @@ internal fun Network?.isMetered(context: Context): Boolean {
     return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
 }
 
-/** Whether the device's network now is metered: the download status's view (D91). */
-fun Context.onMeteredNetwork(): Boolean = (null as Network?).isMetered(this)
+/**
+ * Whether the device's network now is metered, or null with no network: the download
+ * status's view (D91).
+ */
+fun Context.meteredNow(): Boolean? {
+    val network = getSystemService(ConnectivityManager::class.java)?.activeNetwork ?: return null
+    return network.isMetered(this)
+}

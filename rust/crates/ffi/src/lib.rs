@@ -335,12 +335,16 @@ pub enum StatusReason {
     InProgress,
     /// One of an active podcast's next unplayed episodes.
     Upcoming,
+    /// Playing (or played last), not finished: never deleted.
+    Playing,
     /// The user keeps it.
     Kept,
     /// Played: deleted a day after.
     Played,
     /// Held for none of these: deleted after 30 days untouched, or to make room.
     Other,
+    /// Will download: the user asked for it.
+    Asked,
     /// Waiting: past the size cap or the device's free space.
     OverBudget,
     /// Waiting: on mobile data.
@@ -356,6 +360,8 @@ pub struct StatusEpisode {
     pub title: String,
     pub podcast_title: String,
     pub reason: StatusReason,
+    /// Downloading now (or queued): only in `to_download`.
+    pub downloading: bool,
 }
 
 /// The download status (D91; settings › downloads): what's downloaded and why, what will
@@ -366,6 +372,8 @@ pub struct DownloadStatus {
     /// What the downloads take now.
     pub used_bytes: u64,
     pub cap_bytes: u64,
+    /// What the plan will download, then downloads the user asked for; either may be
+    /// running now (`downloading`).
     pub to_download: Vec<StatusEpisode>,
     pub waiting: Vec<StatusEpisode>,
 }
@@ -384,6 +392,7 @@ impl From<podist_core::plan::Held> for StatusReason {
     fn from(held: podist_core::plan::Held) -> Self {
         match held {
             podist_core::plan::Held::Wanted(want) => want.into(),
+            podist_core::plan::Held::Playing => Self::Playing,
             podist_core::plan::Held::Kept => Self::Kept,
             podist_core::plan::Held::Played => Self::Played,
             podist_core::plan::Held::Other => Self::Other,
@@ -399,6 +408,39 @@ impl From<podist_core::plan::Skip> for StatusReason {
             podist_core::plan::Skip::FailedRecently => Self::FailedRecently,
         }
     }
+}
+
+/// Episodes and their reasons, in order.
+type StatusIds = Vec<(i64, StatusReason)>;
+
+/// The status's `will download` and `waiting` lists (D91) from the plan and the downloads
+/// running or queued now (`active`): what the plan downloads, then active downloads it
+/// doesn't plan (a wanted one keeps its reason, the rest the user asked for); waiting is
+/// what the plan skips and isn't downloading anyway.
+fn status_lists(plan: &podist_core::plan::Plan, active: &[i64]) -> (StatusIds, StatusIds) {
+    let mut to_download: Vec<(i64, StatusReason)> = plan
+        .download
+        .iter()
+        .map(|&(id, want)| (id, want.into()))
+        .collect();
+    for &id in active {
+        if plan.download.iter().any(|&(e, _)| e == id) {
+            continue;
+        }
+        let reason = plan
+            .skipped
+            .iter()
+            .find(|&&(e, _, _)| e == id)
+            .map_or(StatusReason::Asked, |&(_, want, _)| want.into());
+        to_download.push((id, reason));
+    }
+    let waiting = plan
+        .skipped
+        .iter()
+        .filter(|&&(id, _, _)| !active.contains(&id))
+        .map(|&(id, _, why)| (id, why.into()))
+        .collect();
+    (to_download, waiting)
 }
 
 /// What a download plan did (04: shown in settings).
@@ -1299,6 +1341,18 @@ impl App {
         let library = Arc::clone(&self.library);
         self.blocking(move || {
             let status = library.download_status(free_bytes, metered)?;
+            // Queued or started: downloading now, whether the plan or the user started it.
+            let active: Vec<i64> = library
+                .downloads()?
+                .into_iter()
+                .filter(|d| {
+                    matches!(
+                        d.download,
+                        library::DownloadState::Queued | library::DownloadState::Partial
+                    )
+                })
+                .map(|d| d.id)
+                .collect();
             let episode = |id: i64, reason: StatusReason| -> Result<StatusEpisode, AppError> {
                 let (title, podcast_title) = library.titles(id)?;
                 Ok(StatusEpisode {
@@ -1306,8 +1360,10 @@ impl App {
                     title,
                     podcast_title,
                     reason,
+                    downloading: active.contains(&id),
                 })
             };
+            let (to_download, waiting) = status_lists(&status.plan, &active);
             Ok(DownloadStatus {
                 downloaded: status
                     .held
@@ -1316,17 +1372,13 @@ impl App {
                     .collect::<Result<_, _>>()?,
                 used_bytes: status.used_bytes,
                 cap_bytes: status.cap_bytes,
-                to_download: status
-                    .plan
-                    .download
+                to_download: to_download
                     .into_iter()
-                    .map(|(id, want)| episode(id, want.into()))
+                    .map(|(id, reason)| episode(id, reason))
                     .collect::<Result<_, _>>()?,
-                waiting: status
-                    .plan
-                    .skipped
+                waiting: waiting
                     .into_iter()
-                    .map(|(id, _, why)| episode(id, why.into()))
+                    .map(|(id, reason)| episode(id, reason))
                     .collect::<Result<_, _>>()?,
             })
         })
@@ -2667,12 +2719,36 @@ mod tests {
     }
 
     #[test]
+    fn active_downloads_join_the_status_lists() {
+        use podist_core::plan::{Plan, Skip, Want};
+        let plan = Plan {
+            download: vec![(1, Want::Next)],
+            skipped: vec![
+                (2, Want::Upcoming, Skip::OverBudget),
+                (3, Want::InProgress, Skip::Metered),
+            ],
+        };
+        // 1 planned and running, 2 skipped but running (the user asked), 9 not wanted.
+        let (to_download, waiting) = status_lists(&plan, &[1, 2, 9]);
+        assert_eq!(
+            to_download,
+            [
+                (1, StatusReason::Next),
+                (2, StatusReason::Upcoming),
+                (9, StatusReason::Asked),
+            ]
+        );
+        assert_eq!(waiting, [(3, StatusReason::Metered)]);
+    }
+
+    #[test]
     fn status_reasons_follow_the_plans() {
         use podist_core::plan::{Held, Skip, Want};
         let held = [
             Held::Wanted(Want::Next),
             Held::Wanted(Want::InProgress),
             Held::Wanted(Want::Upcoming),
+            Held::Playing,
             Held::Kept,
             Held::Played,
             Held::Other,
@@ -2689,6 +2765,7 @@ mod tests {
                 StatusReason::Next,
                 StatusReason::InProgress,
                 StatusReason::Upcoming,
+                StatusReason::Playing,
                 StatusReason::Kept,
                 StatusReason::Played,
                 StatusReason::Other,
@@ -2928,6 +3005,7 @@ mod tests {
                 title: app.episodes(id).await.unwrap()[0].title.clone(),
                 podcast_title: "S".into(),
                 reason: StatusReason::Other,
+                downloading: false,
             }]
         );
         assert!(

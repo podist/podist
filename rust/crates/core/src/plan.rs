@@ -298,6 +298,8 @@ pub fn cleanup(inputs: &Inputs, room: u64, holding: &[i64]) -> Vec<(i64, Delete)
 pub enum Held {
     /// In the wanted set, for this reason.
     Wanted(Want),
+    /// The episode playing (or last played), not finished: never deleted.
+    Playing,
     /// The user keeps it.
     Kept,
     /// Played: deleted a day after (or at once to make room).
@@ -327,7 +329,9 @@ pub fn held(inputs: &Inputs) -> Vec<(i64, Held)> {
         .collect();
     rest.sort_by_key(|e| std::cmp::Reverse(e.downloaded_at));
     out.extend(rest.into_iter().map(|e| {
-        let why = if e.kept {
+        let why = if Some(e.id) == inputs.current && !e.played {
+            Held::Playing
+        } else if e.kept {
             Held::Kept
         } else if e.played {
             Held::Played
@@ -403,12 +407,13 @@ mod tests {
         )]);
         // Not active (no listening, subscribed long ago): only the next one is wanted.
         inp.next = Some(1);
+        inp.current = Some(4);
         assert_eq!(
             held(&inp),
             [
                 (1, Held::Wanted(Want::Next)),
                 (5, Held::Other),
-                (4, Held::Other),
+                (4, Held::Playing),
                 (3, Held::Played),
                 (2, Held::Kept),
             ]

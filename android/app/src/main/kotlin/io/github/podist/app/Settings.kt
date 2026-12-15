@@ -464,11 +464,14 @@ private fun openNotificationSettings(context: Context) {
 
 /** A storage cap: "500 MB", "2 GB", "1.5 GB", or no limit. */
 @Composable
-internal fun capText(bytes: ULong): String {
+internal fun capText(bytes: ULong): String = if (bytes == ULong.MAX_VALUE) stringResource(R.string.value_no_limit) else sizeText(bytes)
+
+/** A size in the cap's units (binary MB and GB), so used and limit compare (D91). */
+@Composable
+internal fun sizeText(bytes: ULong): String {
     val locale = LocalConfiguration.current.locales[0]
     val format = remember(locale) { NumberFormat.getInstance(locale).apply { maximumFractionDigits = 1 } }
     return when {
-        bytes == ULong.MAX_VALUE -> stringResource(R.string.value_no_limit)
         bytes < GB -> stringResource(R.string.value_megabytes, format.format((bytes / MB).toDouble()))
         else -> stringResource(R.string.value_gigabytes, format.format(bytes.toDouble() / GB.toDouble()))
     }
