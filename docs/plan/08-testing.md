@@ -28,9 +28,11 @@
   skip (D42); snap picks the nearest silence
   within ±5 s, else the plain value; no intro audio emitted before the seek.
 - Smart skip: `resolve_skip` min/max distance, fallback, episode-end clamp, back direction;
-  tap counter (300 ms apart = double, 400 ms = two singles); silence detector fixtures with
-  inserted gaps of 300 ms, 600 ms, 2 s (only ≥600 ms reported; reference level adapts);
-  new `file_etag` clears silences.
+  tap counter (300 ms apart = double, 400 ms = two singles; a third is ignored; a double
+  re-aims the single from where it started, D76); silence detector on level runs (runs from
+  300 ms kept, shorter than the setting passed over when skipping; reference level adapts,
+  floor holds); a new `file_etag` makes stored silences stale; the analysis gives way to the
+  episode the player opens and follows a stream without pacing it.
 
 ## Android (instrumented)
 - `RustPlayer` command/state mapping with a fake `App`.
@@ -48,7 +50,11 @@ A. Playback
 - [ ] Lock-screen media controls show the same three buttons
 - [ ] Now-playing controls usable one-handed at 200% font scale; targets match 06
 - [ ] Double tap forward from notification and from a wired headset lands on a pause
-- [ ] Single tap acts after ~350 ms and no input feels unresponsive
+- [ ] Single tap acts at once; a quick second tap re-aims it without an audible stutter (D76)
+- [ ] A jump to a pause ticks (app, notification, headset); a fixed step doesn't
+- [ ] M8 acceptance: on 5 episodes, 20 double taps never jump past the setting, never land
+      mid-word, and fall back to the step with no pause in reach (jump log:
+      `adb shell run-as io.github.podist.app cat files/smart-skip-jumps.tsv`)
 
 B. System integration
 - [ ] A system EQ app attaches and audibly changes output

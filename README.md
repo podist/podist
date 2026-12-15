@@ -50,6 +50,7 @@ just fmt          format Rust/Kotlin  just gates   every close-out gate
 just apk          an arm64 release APK, debug-signed, for testing on a phone
 just play f.mp3   play files on the desktop
 just import URL   subscribe with the desktop CLI
+just silences F   a file's silences and where smart skip lands
 just device-tests decoder tests on the device (MediaCodec)
 just fdroid       build like F-Droid does (Docker, ~25 min)
 ```

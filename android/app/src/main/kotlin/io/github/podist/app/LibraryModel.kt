@@ -39,8 +39,11 @@ sealed interface Screen {
         val result: SearchResult,
     ) : Screen
 
-    /** Less-used things: add by feed URL, the debug player (later settings and about). */
+    /** Less-used things: add by feed URL, settings, the debug player (later about). */
     data object More : Screen
+
+    /** Settings (06), from [More]. */
+    data object Settings : Screen
 
     data object NowPlaying : Screen
 }
@@ -108,6 +111,7 @@ class LibraryModel(
                 Screen.NowPlaying -> returnTo
                 is Screen.SearchDetails -> Screen.Search
                 is Screen.EpisodeDetails -> s.from
+                Screen.Settings -> Screen.More
                 else -> Screen.Library
             }
     }

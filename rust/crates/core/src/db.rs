@@ -32,6 +32,7 @@ const USERDATA: &[&str] = &[
 const CACHE: &[&str] = &[
     include_str!("db/cache_v1.sql"),
     include_str!("db/cache_v2.sql"),
+    include_str!("db/cache_v3.sql"),
 ];
 
 /// The library's databases on one connection.
@@ -164,7 +165,7 @@ mod tests {
         );
         assert_eq!(
             tables(&mut db, "cache"),
-            ["artwork", "episode", "feed", "silence"]
+            ["artwork", "episode", "feed", "silence", "silence_analysis"]
         );
         assert_eq!(version(&mut db, "main"), USERDATA.len());
         assert_eq!(version(&mut db, "cache"), CACHE.len());

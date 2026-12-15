@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use audio_engine::decode::{Decoder as _, SymphoniaDecoder};
+use audio_engine::decode::{Decoder, SymphoniaDecoder};
 use audio_engine::pipeline::clamp_speed;
 use audio_engine::sink::Sink;
 use podist_core::db::Db;
@@ -14,6 +14,7 @@ use podist_core::library::{self, Library, LibraryError};
 use podist_core::net::{Http, NetError};
 use podist_core::policy::{PlaybackEnd, StartKind, is_played, skip_start_ms};
 use podist_core::search::{Search, SearchError};
+use podist_core::skip::{self, SNAP_WITHIN_MS, Silence, snap_start};
 use podist_core::stream::Cancel;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
@@ -21,9 +22,11 @@ use tokio::task::{JoinError, JoinHandle};
 #[cfg(target_os = "android")]
 mod android_init;
 mod player;
+mod silences;
 
 pub use player::{AppEvents, PlaybackState, PlayerState, SkipDirection};
-use player::{Opened, Player, Report, SinkFactory};
+use player::{Jump, Opened, Player, Report, SinkFactory};
+use silences::Silences;
 
 uniffi::setup_scaffolding!();
 
@@ -200,6 +203,10 @@ pub struct PodcastSettings {
     pub played_tail_s: u32,
     /// Play the next episode when one ends (R5).
     pub auto_play_next: bool,
+    /// Smart single tap for this podcast (10); `None` follows the global setting.
+    pub smart_single_tap: Option<bool>,
+    /// Skip at start snaps to the nearest silence (R15).
+    pub skip_start_snap: bool,
 }
 
 /// A node of the browse tree (05): root → in progress, new, podcasts → a podcast.
@@ -322,6 +329,47 @@ pub struct DownloadSettings {
     pub mobile_allowed: bool,
 }
 
+/// The skip settings (10), in ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct SkipSettings {
+    /// Fixed steps.
+    pub back_ms: u64,
+    pub forward_ms: u64,
+    /// A single tap also goes to a silence (each podcast can choose its own).
+    pub smart_single_tap: bool,
+    /// How far a single (smart) and a double tap may jump to a silence.
+    pub single_max_ms: u64,
+    pub double_max_ms: u64,
+    /// Silences shorter than this are passed over.
+    pub min_silence_ms: u64,
+}
+
+impl From<skip::SkipSettings> for SkipSettings {
+    fn from(s: skip::SkipSettings) -> Self {
+        Self {
+            back_ms: s.back_ms,
+            forward_ms: s.forward_ms,
+            smart_single_tap: s.smart_single,
+            single_max_ms: s.single_max_ms,
+            double_max_ms: s.double_max_ms,
+            min_silence_ms: s.min_silence_ms,
+        }
+    }
+}
+
+impl From<SkipSettings> for skip::SkipSettings {
+    fn from(s: SkipSettings) -> Self {
+        Self {
+            back_ms: s.back_ms,
+            forward_ms: s.forward_ms,
+            smart_single: s.smart_single_tap,
+            single_max_ms: s.single_max_ms,
+            double_max_ms: s.double_max_ms,
+            min_silence_ms: s.min_silence_ms,
+        }
+    }
+}
+
 /// How far an episode's download has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct DownloadProgress {
@@ -419,6 +467,9 @@ pub struct App {
     library: Arc<Library>,
     search: Arc<Search>,
     player: Player,
+    /// Silence analysis for smart skip (10).
+    silences: Arc<Silences>,
+    jump_log: Arc<JumpLog>,
     /// The saver thread's queue: a checkpoint sent here follows the saves before it.
     saver: std::sync::Mutex<std::sync::mpsc::Sender<Saved>>,
 }
@@ -445,9 +496,10 @@ impl std::fmt::Debug for App {
 fn open_episode(
     library: &Arc<Library>,
     handle: &Handle,
+    silences: &Silences,
     episode: i64,
     start_ms: Option<u64>,
-    cancel: Cancel,
+    cancel: &Cancel,
 ) -> Result<Opened, String> {
     let saved = start_ms
         .is_none()
@@ -455,7 +507,13 @@ fn open_episode(
     // Starts the download, or joins the one running (one writer per episode).
     let downloader = Arc::clone(library);
     handle.spawn(async move { downloader.download_for_playback(episode).await });
-    let source = library.source(episode, cancel).map_err(|e| e.to_string())?;
+    let source = library
+        .source(episode, cancel.clone())
+        .map_err(|e| e.to_string())?;
+    // Its silences, for smart skip: analysed now if they aren't known (10). After the
+    // source opened, so a stream's analysis has a reader to follow.
+    silences.want(episode);
+    let skip = library.skip_settings_for(episode).ok();
     // The podcast's speed (D39); 1.0x if it can't be read.
     let speed = library
         .podcast_of(episode)
@@ -464,12 +522,23 @@ fn open_episode(
     let decoder = SymphoniaDecoder::open(source).map_err(|e| e.to_string())?;
     let (start, skipped_intro) = match saved {
         Some(0) => {
-            let skip_s = library
-                .podcast_of(episode)
-                .and_then(|p| library.skip_and_tail(p))
+            let podcast = library.podcast_of(episode).ok();
+            let skip_s = podcast
+                .and_then(|p| library.skip_and_tail(p).ok())
                 .map_or(0, |(skip, _)| skip);
-            let skip = skip_start_ms(StartKind::Fresh, skip_s, decoder.duration_ms());
-            (Some(skip.unwrap_or(0)), skip.is_some())
+            let snap = podcast
+                .and_then(|p| library.podcast_skip(p).ok())
+                .is_some_and(|s| s.snap);
+            let start = skip_start_ms(StartKind::Fresh, skip_s, decoder.duration_ms());
+            let min_silence = skip.unwrap_or_default().min_silence_ms;
+            let start = start.map(|ms| {
+                if snap {
+                    snapped(silences, episode, ms, min_silence, cancel)
+                } else {
+                    ms
+                }
+            });
+            (Some(start.unwrap_or(0)), start.is_some())
         }
         other => (other, false),
     };
@@ -478,7 +547,100 @@ fn open_episode(
         speed: Some(speed),
         start_ms: start,
         skipped_intro,
+        skip,
     })
+}
+
+/// How long skip at start waits for the analysis to reach its time, to snap (R15): a stream
+/// waits for its download to get there (02).
+const SNAP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Skip at start snapped to the nearest silence (R15, 10): waits until the analysis covers
+/// 5 s past `ms` (a little more, so a silence ending there is whole), or `SNAP_WAIT`; the
+/// plain `ms` if no silence ends within 5 s of it.
+fn snapped(silences: &Silences, episode: i64, ms: u64, min_silence: u64, cancel: &Cancel) -> u64 {
+    let covered = ms + SNAP_WITHIN_MS + 1_000;
+    silences
+        .wait_for(episode, covered, SNAP_WAIT, cancel)
+        .and_then(|a| snap_start(ms, &a.silences, min_silence))
+        .unwrap_or(ms)
+}
+
+/// Where the player's smart skip gets silences (the analysis's, in memory) and settings
+/// (the library's) from (10).
+fn smart_skip(library: &Arc<Library>, silences: &Arc<Silences>) -> player::SmartSkip {
+    let known = Arc::clone(silences);
+    let library = Arc::clone(library);
+    player::SmartSkip {
+        silences: Arc::new(move |item| {
+            Some(Arc::clone(&known.get(i64::try_from(item).ok()?)?.silences))
+        }),
+        settings: Arc::new(move |item| library.skip_settings_for(i64::try_from(item).ok()?).ok()),
+    }
+}
+
+/// The analysis's view of the library (10).
+struct LibraryStore(Arc<Library>);
+
+impl silences::Store for LibraryStore {
+    fn stored(&self, episode: i64) -> Option<Vec<Silence>> {
+        self.0.silences(episode).ok().flatten()
+    }
+
+    fn open(&self, episode: i64, cancel: Cancel) -> Result<Box<dyn Decoder>, String> {
+        let source = self
+            .0
+            .follow_source(episode, cancel)
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(
+            SymphoniaDecoder::open(source).map_err(|e| e.to_string())?,
+        ))
+    }
+
+    fn store(&self, episode: i64, silences: &[Silence]) {
+        let _ = self.0.store_silences(episode, silences);
+    }
+}
+
+/// The smart-skip jump log (10, O15): a line per skip press, in a file in the app's data
+/// dir, when turned on (debug builds).
+struct JumpLog {
+    path: std::path::PathBuf,
+    on: std::sync::atomic::AtomicBool,
+}
+
+impl JumpLog {
+    /// Appends `jump` as a tab-separated line: time, episode, direction, tap, from, to (ms),
+    /// smart, silence length (ms, or -), back within 10 s of a jump.
+    fn write(&self, jump: &Jump) {
+        use std::io::Write as _;
+        if !self.on.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let line = format!(
+            "{at}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            jump.item,
+            match jump.direction {
+                SkipDirection::Back => "back",
+                SkipDirection::Forward => "forward",
+            },
+            if jump.double { "double" } else { "single" },
+            jump.from_ms,
+            jump.to_ms,
+            jump.smart,
+            jump.silence_ms
+                .map_or_else(|| "-".to_owned(), |ms| ms.to_string()),
+            jump.likely_over_skip,
+        );
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .and_then(|mut f| f.write_all(line.as_bytes()));
+    }
 }
 
 /// The browse tree's children of `node` (05); `None` for a podcast that isn't there.
@@ -542,12 +704,13 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
 /// Saves one of the player's reports, or checkpoints (on the saver thread). Playback
 /// stopping (a pause, switch or end) checkpoints too: the process may be killed in the
 /// background before anything else does, and a backup copies `userdata.db` alone (05).
-fn save(library: &Arc<Library>, saved: Saved) {
+fn save(library: &Arc<Library>, log: &JumpLog, saved: Saved) {
     let report = match saved {
         Saved::Checkpoint => {
             let _ = library.checkpoint();
             return;
         }
+        Saved::Report(Report::Jump(jump)) => return log.write(&jump),
         Saved::Report(report) => report,
     };
     let stopped = matches!(
@@ -609,6 +772,7 @@ fn save_report(library: &Arc<Library>, report: Report) {
                 let _ = library.begin_listening(e);
             }
         }
+        Report::Jump(_) => {} // logged by `save`
     }
 }
 
@@ -659,6 +823,7 @@ impl App {
     /// saved as it plays (D39, 02).
     pub fn load_episode(&self, episode: i64, start_ms: Option<u64>) -> u64 {
         let library = Arc::clone(&self.library);
+        let silences = Arc::clone(&self.silences);
         let handle = self.handle.clone();
         let cancel = Cancel::default();
         let source_cancel = cancel.clone();
@@ -668,7 +833,16 @@ impl App {
             start_ms,
             cancel,
             true,
-            Box::new(move || open_episode(&library, &handle, episode, start_ms, source_cancel)),
+            Box::new(move || {
+                open_episode(
+                    &library,
+                    &handle,
+                    &silences,
+                    episode,
+                    start_ms,
+                    &source_cancel,
+                )
+            }),
         )
     }
 
@@ -684,9 +858,18 @@ impl App {
         self.player.seek_to(ms)
     }
 
-    /// Every back/forward press, from any source (05).
+    /// Every back/forward press, from any source (05): counted into single and double taps
+    /// and resolved by smart skip (10).
     pub fn skip_input(&self, direction: SkipDirection) -> u64 {
         self.player.skip_input(direction)
+    }
+
+    /// Logs every skip press to `smart-skip-jumps.tsv` in the data dir, for tuning (10,
+    /// O15). Debug builds turn it on.
+    pub fn set_jump_log(&self, on: bool) {
+        self.jump_log
+            .on
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Sets the speed; for a library episode it's also remembered for its podcast (D39).
@@ -762,33 +945,41 @@ impl App {
         let library = Arc::clone(&self.library);
         // What the player has open is never deleted to make room.
         let holding: Vec<i64> = self.held_episode().into_iter().collect();
-        self.run(async move {
-            let report = library
-                .run_download_plan(free_bytes, metered, &holding, max as usize)
-                .await?;
-            Ok(PlanResult {
-                remaining: u32::try_from(report.remaining).unwrap_or(u32::MAX),
-                downloaded: report.downloaded.into_iter().map(|(id, _)| id).collect(),
-                failed: report
-                    .failed
-                    .into_iter()
-                    .map(|(episode, _, reason)| FailedDownload { episode, reason })
-                    .collect(),
-                skipped: report
-                    .skipped
-                    .into_iter()
-                    .map(|(episode, _, why)| SkippedDownload {
-                        episode,
-                        reason: match why {
-                            podist_core::plan::Skip::OverBudget => SkipReason::OverBudget,
-                            podist_core::plan::Skip::Metered => SkipReason::Metered,
-                            podist_core::plan::Skip::FailedRecently => SkipReason::FailedRecently,
-                        },
-                    })
-                    .collect(),
+        let result = self
+            .run(async move {
+                let report = library
+                    .run_download_plan(free_bytes, metered, &holding, max as usize)
+                    .await?;
+                Ok(PlanResult {
+                    remaining: u32::try_from(report.remaining).unwrap_or(u32::MAX),
+                    downloaded: report.downloaded.into_iter().map(|(id, _)| id).collect(),
+                    failed: report
+                        .failed
+                        .into_iter()
+                        .map(|(episode, _, reason)| FailedDownload { episode, reason })
+                        .collect(),
+                    skipped: report
+                        .skipped
+                        .into_iter()
+                        .map(|(episode, _, why)| SkippedDownload {
+                            episode,
+                            reason: match why {
+                                podist_core::plan::Skip::OverBudget => SkipReason::OverBudget,
+                                podist_core::plan::Skip::Metered => SkipReason::Metered,
+                                podist_core::plan::Skip::FailedRecently => {
+                                    SkipReason::FailedRecently
+                                }
+                            },
+                        })
+                        .collect(),
+                })
             })
-        })
-        .await
+            .await?;
+        // Their silences, for smart skip (10).
+        for &episode in &result.downloaded {
+            self.silences.queue(episode);
+        }
+        Ok(result)
     }
 
     /// How many downloads the plan wants now, without downloading: whether a download run
@@ -1045,6 +1236,7 @@ impl App {
         let library = Arc::clone(&self.library);
         self.blocking(move || {
             let (skip_start_s, played_tail_s) = library.skip_and_tail(podcast)?;
+            let own = library.podcast_skip(podcast)?;
             Ok(PodcastSettings {
                 order: library.chosen_order(podcast)?.map(Into::into),
                 effective_order: library.episode_order(podcast)?.into(),
@@ -1052,6 +1244,8 @@ impl App {
                 skip_start_s,
                 played_tail_s,
                 auto_play_next: library.auto_play_next(podcast)?,
+                smart_single_tap: own.smart_single,
+                skip_start_snap: own.snap,
             })
         })
         .await
@@ -1088,6 +1282,54 @@ impl App {
             Ok(library.set_skip_and_tail(podcast, skip_start_s, played_tail_s)?)
         })
         .await
+    }
+
+    /// Sets the podcast's smart single tap (`None`: the global setting) and whether skip at
+    /// start snaps to a silence.
+    ///
+    /// # Errors
+    /// If it doesn't exist or the library fails.
+    pub async fn set_podcast_skip(
+        &self,
+        podcast: i64,
+        smart_single_tap: Option<bool>,
+        skip_start_snap: bool,
+    ) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library.set_podcast_skip(
+                podcast,
+                library::PodcastSkip {
+                    smart_single: smart_single_tap,
+                    snap: skip_start_snap,
+                },
+            )?)
+        })
+        .await?;
+        self.player.skip_settings_changed();
+        Ok(())
+    }
+
+    /// The global skip settings (10).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn skip_settings(&self) -> Result<SkipSettings, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.skip_settings()?.into()))
+            .await
+    }
+
+    /// Stores the global skip settings; they apply to the episode playing at once.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn set_skip_settings(&self, settings: SkipSettings) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.set_skip_settings(&settings.into())?))
+            .await?;
+        self.player.skip_settings_changed();
+        Ok(())
     }
 
     /// Checkpoints `userdata.db` (when the app goes to the background), so a backup of it
@@ -1303,7 +1545,9 @@ impl App {
             library.download(episode).await?;
             Ok(())
         })
-        .await
+        .await?;
+        self.silences.queue(episode);
+        Ok(())
     }
 
     /// Deletes the downloads the user picked (D71), except `holding` and the player's open
@@ -1363,14 +1607,23 @@ impl App {
         let (reports, received) = std::sync::mpsc::channel::<Saved>();
         let saver = reports.clone();
         let store = Arc::clone(&library);
+        let jump_log = Arc::new(JumpLog {
+            path: std::path::Path::new(&config.data_dir).join("smart-skip-jumps.tsv"),
+            on: std::sync::atomic::AtomicBool::new(false),
+        });
+        let log = Arc::clone(&jump_log);
         std::thread::Builder::new()
             .name("podist-save".into())
             .spawn(move || {
                 for report in received {
-                    save(&store, report);
+                    save(&store, &log, report);
                 }
             })
             .map_err(|e| AppError::Internal(format!("can't start player: {e}")))?;
+        let silences = Arc::new(
+            Silences::start(Arc::new(LibraryStore(Arc::clone(&library))))
+                .map_err(|e| AppError::Internal(format!("can't start analysis: {e}")))?,
+        );
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("podist-core")
@@ -1381,6 +1634,7 @@ impl App {
         let which_library = Arc::clone(&library);
         let open_library = Arc::clone(&library);
         let open_handle = runtime.handle().clone();
+        let open_silences = Arc::clone(&silences);
         let next = player::NextProvider {
             which: Arc::new(move |item| {
                 let episode = which_library
@@ -1390,7 +1644,14 @@ impl App {
             }),
             open: Arc::new(move |item, start_ms, cancel| {
                 let episode = i64::try_from(item).map_err(|e| e.to_string())?;
-                open_episode(&open_library, &open_handle, episode, start_ms, cancel)
+                open_episode(
+                    &open_library,
+                    &open_handle,
+                    &open_silences,
+                    episode,
+                    start_ms,
+                    &cancel,
+                )
             }),
         };
         let player = match Player::start(
@@ -1408,6 +1669,7 @@ impl App {
                 return Err(AppError::Internal(format!("can't start player: {e}")));
             }
         };
+        player.set_smart_skip(smart_skip(&library, &silences));
         // The app started: a cleanup (04), and last session's search artwork goes (D65),
         // off the caller's thread.
         let cleaner = Arc::clone(&library);
@@ -1422,6 +1684,8 @@ impl App {
             library,
             search,
             player,
+            silences,
+            jump_log,
             saver: std::sync::Mutex::new(saver),
         }))
     }
@@ -1488,6 +1752,7 @@ mod tests {
         states: std::sync::Mutex<Vec<PlayerState>>,
         errors: std::sync::Mutex<Vec<(Option<u64>, String)>>,
         advanced: std::sync::Mutex<Vec<u64>>,
+        landed: std::sync::atomic::AtomicUsize,
     }
 
     impl AppEvents for Recorder {
@@ -1499,6 +1764,10 @@ mod tests {
         }
         fn playback_error(&self, item_id: Option<u64>, message: String) {
             self.errors.lock().unwrap().push((item_id, message));
+        }
+        fn smart_skip_landed(&self) {
+            self.landed
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -1757,6 +2026,7 @@ mod tests {
         fn playback_error(&self, item_id: Option<u64>, _: String) {
             self.errors.lock().unwrap().push(item_id);
         }
+        fn smart_skip_landed(&self) {}
     }
 
     #[test]
@@ -2282,6 +2552,7 @@ mod tests {
                 speed: None,
                 start_ms: None,
                 skipped_intro: false,
+                skip: None,
             })
         })
     }
@@ -2354,6 +2625,7 @@ mod tests {
                     speed: Some(1.5), // the podcast's, read before the user's change
                     start_ms: None,
                     skipped_intro: false,
+                    skip: None,
                 })
             }),
         );
@@ -2458,6 +2730,8 @@ mod tests {
                 skip_start_s: 0,
                 played_tail_s: 30,
                 auto_play_next: true,
+                smart_single_tap: None,
+                skip_start_snap: false,
             }
         );
         // The podcast's speed is where its episodes start (D39).
@@ -2649,6 +2923,122 @@ mod tests {
                 && s.skipped_intro_ms.is_none()
         });
         assert!(app.set_podcast_skip_and_tail(999, 0, 0).await.is_err());
+    }
+
+    /// A WAV (16-bit mono 8 kHz) of runs of tone (`true`) and silence, in seconds.
+    fn speech_wav(runs: &[(bool, u32)]) -> Vec<u8> {
+        let mut w = silence_wav(runs.iter().map(|r| r.1).sum());
+        let mut at = 44;
+        for &(tone, seconds) in runs {
+            let end = at + seconds as usize * 16_000;
+            if tone {
+                for (i, pair) in w[at..end].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let v: i16 = if i % 2 == 0 { 8_000 } else { -8_000 };
+                    pair.copy_from_slice(&v.to_le_bytes());
+                }
+            }
+            at = end;
+        }
+        w
+    }
+
+    /// Smart skip end to end (10): a downloaded episode is analysed and its silences stored;
+    /// skip at start snaps to one (R15); a double tap lands on one; presses are logged.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn downloads_are_analysed_for_smart_skip_and_snap() {
+        // Silences at 10–11 s and 30–31 s.
+        let audio = speech_wav(&[(true, 10), (false, 1), (true, 19), (false, 1), (true, 29)]);
+        let base = serve_raw(move |base| {
+            let mut file = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                audio.len()
+            )
+            .into_bytes();
+            file.extend_from_slice(&audio);
+            vec![Some(feed_bytes(base)), Some(file)]
+        })
+        .await;
+        let config = config();
+        let events = Arc::new(Recorder::default());
+        let app = App::build(&config, Arc::clone(&events) as _, Box::new(default_sink)).unwrap();
+        app.set_jump_log(true);
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        let item = u64::try_from(episode).unwrap();
+        app.set_podcast_skip_and_tail(id, 9, 0).await.unwrap();
+        app.set_podcast_skip(id, Some(false), true).await.unwrap();
+        let s = app.podcast_settings(id).await.unwrap();
+        assert_eq!((s.smart_single_tap, s.skip_start_snap), (Some(false), true));
+        app.download_now(episode).await.unwrap();
+        poll(
+            || async { app.library.silences(episode).unwrap() },
+            Option::is_some,
+        )
+        .await;
+        assert_eq!(
+            app.library.silences(episode).unwrap().unwrap(),
+            [
+                Silence {
+                    start_ms: 10_000,
+                    end_ms: 11_000
+                },
+                Silence {
+                    start_ms: 30_000,
+                    end_ms: 31_000
+                }
+            ]
+        );
+        // Skip at start (9 s) snaps to the silence ending at 11 s.
+        app.load_episode(episode, None);
+        app.play();
+        wait_until("started at the silence", || {
+            let s = app.player_state();
+            s.item_id == Some(item) && s.skipped_intro_ms == Some(10_850)
+        });
+        app.pause();
+        app.seek_to(12_000);
+        wait_until("at 12 s", || app.player_state().position_ms == Some(12_000));
+        app.skip_input(SkipDirection::Forward);
+        app.skip_input(SkipDirection::Forward);
+        wait_until("a double tap at the next silence", || {
+            app.player_state().position_ms == Some(30_850)
+        });
+        assert_eq!(events.landed.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // The jump log has both presses.
+        let log = std::path::Path::new(&config.data_dir).join("smart-skip-jumps.tsv");
+        wait_until("logged", || {
+            std::fs::read_to_string(&log).is_ok_and(|l| l.lines().count() == 2)
+        });
+        // Each line: the time, then the press.
+        let lines: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| l.split_once('\t').unwrap().1.to_owned())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                format!("{item}\tforward\tsingle\t12000\t42000\tfalse\t-\tfalse"),
+                format!("{item}\tforward\tdouble\t12000\t30850\ttrue\t1000\tfalse"),
+            ]
+        );
+        // Global settings round-trip; turned off, the log stays as it is.
+        let mine = SkipSettings {
+            back_ms: 10_000,
+            smart_single_tap: true,
+            ..app.skip_settings().await.unwrap()
+        };
+        app.set_skip_settings(mine).await.unwrap();
+        assert_eq!(app.skip_settings().await.unwrap(), mine);
+        app.set_jump_log(false);
+        std::thread::sleep(Duration::from_millis(400));
+        app.skip_input(SkipDirection::Back);
+        wait_until("back the fixed step", || {
+            app.player_state().position_ms == Some(20_850)
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+        assert!(app.set_podcast_skip(999, None, false).await.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2852,6 +3242,125 @@ mod tests {
         assert_eq!(Size::from(ArtworkSize::Small), Size::Small);
     }
 
+    /// Smart skip in the player (10): a press acts at once, a second re-aims it to a silence
+    /// (D76), a third is ignored; landings tick, presses are reported, and new settings
+    /// apply to the item playing.
+    #[test]
+    fn skip_presses_count_into_taps_and_land_on_silences() {
+        use SkipDirection::{Back, Forward};
+        let events = Arc::new(Recorder::default());
+        let jumps = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let smart_single = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let p = smart_player(&events, &jumps, &smart_single);
+        let at = |ms| {
+            let p = &p;
+            move || p.state().position_ms == Some(ms)
+        };
+        // Heard, then paused at 60 s, so positions hold still.
+        p.play();
+        wait_until("playing", || p.state().state == PlaybackState::Playing);
+        p.pause();
+        p.seek_to(60_000);
+        wait_until("at 60 s", at(60_000));
+        // One press: the fixed step, at once.
+        p.skip_input(Forward);
+        wait_until("+30 s", at(90_000));
+        // A second right after: a double tap from where the first started, to the silence.
+        p.skip_input(Forward);
+        wait_until("the silence", at(100_850));
+        // A third is part of the same run.
+        p.skip_input(Forward);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(p.state().position_ms, Some(100_850));
+        assert_eq!(events.landed.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // Back soon after the jump: a fixed step, logged as a likely over-skip.
+        p.skip_input(Back);
+        wait_until("-15 s", at(85_850));
+        // Smart single tap turned on: the item playing reads its settings again.
+        smart_single.store(true, std::sync::atomic::Ordering::Relaxed);
+        p.skip_settings_changed();
+        std::thread::sleep(Duration::from_millis(400));
+        p.skip_input(Forward);
+        wait_until("a single tap to the silence", at(100_850));
+        assert_eq!(events.landed.load(std::sync::atomic::Ordering::Relaxed), 2);
+        let jump = |direction, double, from_ms, to_ms, smart, silence_ms, likely_over_skip| Jump {
+            item: 1,
+            direction,
+            double,
+            from_ms,
+            to_ms,
+            smart,
+            silence_ms,
+            likely_over_skip,
+        };
+        assert_eq!(
+            *jumps.lock().unwrap(),
+            [
+                jump(Forward, false, 60_000, 90_000, false, None, false),
+                jump(Forward, true, 60_000, 100_850, true, Some(1_000), false),
+                jump(Back, false, 100_850, 85_850, false, None, true),
+                jump(Forward, false, 85_850, 100_850, true, Some(1_000), false),
+            ]
+        );
+    }
+
+    /// A player with item 1 (300 s, a silence at 100–101 s) loaded at 60 s; its jumps are
+    /// collected in `jumps`, and its smart single tap setting is `smart_single`.
+    fn smart_player(
+        events: &Arc<Recorder>,
+        jumps: &Arc<std::sync::Mutex<Vec<Jump>>>,
+        smart_single: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> Player {
+        let log = Arc::clone(jumps);
+        let next = player::NextProvider {
+            which: Arc::new(|_| None),
+            open: Arc::new(|_, _, _| Err("none".into())),
+        };
+        let p = Player::start(
+            Box::new(default_sink),
+            Arc::clone(events) as Arc<dyn AppEvents>,
+            Box::new(move |r| {
+                if let Report::Jump(j) = r {
+                    log.lock().unwrap().push(j);
+                }
+            }),
+            next,
+        )
+        .unwrap();
+        let setting = Arc::clone(smart_single);
+        p.set_smart_skip(player::SmartSkip {
+            silences: Arc::new(|item| {
+                (item == 1).then(|| {
+                    Arc::from(
+                        &[Silence {
+                            start_ms: 100_000,
+                            end_ms: 101_000,
+                        }][..],
+                    )
+                })
+            }),
+            settings: Arc::new(move |_| {
+                Some(skip::SkipSettings {
+                    smart_single: setting.load(std::sync::atomic::Ordering::Relaxed),
+                    ..skip::SkipSettings::default()
+                })
+            }),
+        });
+        p.load_with(
+            1,
+            Some(60_000),
+            Cancel::default(),
+            true,
+            Box::new(|| {
+                wav_opened(300).map(|o| Opened {
+                    skip: Some(skip::SkipSettings::default()),
+                    ..o
+                })
+            }),
+        );
+        p
+    }
+
     fn wav_opened(seconds: u32) -> Result<Opened, String> {
         let decoder = SymphoniaDecoder::open(Box::new(std::io::Cursor::new(silence_wav(seconds))))
             .map_err(|e| e.to_string())?;
@@ -2860,6 +3369,7 @@ mod tests {
             speed: None,
             start_ms: None,
             skipped_intro: false,
+            skip: None,
         })
     }
 

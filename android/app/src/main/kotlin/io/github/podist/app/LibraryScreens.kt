@@ -158,6 +158,7 @@ fun MoreScreen(
         }
         Notice(model, style)
         Spacer(Modifier.height(Space.rowGap))
+        Action(stringResource(R.string.more_settings)) { model.screen = Screen.Settings }
         Action(stringResource(R.string.library_debug_player)) { model.screen = Screen.Debug }
     }
 }

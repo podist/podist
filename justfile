@@ -63,6 +63,10 @@ play *files:
 import url:
     cd rust && cargo run -p podist-cli -- import {{url}}
 
+# A file's silences and where smart skip lands from every minute (tuning, 10).
+silences file:
+    cd rust && cargo run -p podist-cli -- silences {{file}}
+
 # audio-engine's decoder tests on the connected device (MediaCodec exists only there).
 device-tests:
     ./scripts/device-decode-tests.sh

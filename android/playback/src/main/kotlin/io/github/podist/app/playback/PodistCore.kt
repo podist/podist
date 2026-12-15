@@ -2,6 +2,8 @@
 package io.github.podist.app.playback
 
 import io.github.podist.app.core.App
+import io.github.podist.app.core.SkipSettings
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
 /** What the playback service needs from the process; the `Application` provides it. */
@@ -17,4 +19,10 @@ interface PodistCore {
 
     /** Where episodes are downloaded (also where free space is measured, 04). */
     val downloadDir: File
+
+    /**
+     * The skip settings (10) as last read or changed: the notification's skip buttons show
+     * the steps. Null until read.
+     */
+    val skipSettings: MutableStateFlow<SkipSettings?>
 }

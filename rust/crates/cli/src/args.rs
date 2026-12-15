@@ -11,6 +11,8 @@ pub enum Command {
     Play { files: Vec<PathBuf>, speed: f32 },
     /// Subscribes to a feed (refreshing it if already subscribed) in the library at `db`.
     Import { url: String, db: PathBuf },
+    /// Prints a file's silences and where skips land (10: smart-skip tuning).
+    Silences { file: PathBuf },
 }
 
 /// Where the CLI keeps its library unless `--db` says otherwise.
@@ -19,7 +21,8 @@ pub const DEFAULT_DB: &str = "podist-data";
 pub const USAGE: &str = "\
 usage: podist-cli                               print the version
        podist-cli play <file>... [--speed X]    play files in order (0.5-3.0x)
-       podist-cli import <feed-url> [--db DIR]  subscribe (library in DIR, default podist-data)";
+       podist-cli import <feed-url> [--db DIR]  subscribe (library in DIR, default podist-data)
+       podist-cli silences <file>               silences found and where skips land";
 
 /// Parses the arguments after the program name.
 ///
@@ -70,6 +73,10 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             let url = url.ok_or("import needs a feed URL")?;
             Ok(Command::Import { url, db })
         }
+        "silences" => match rest {
+            [file] if !file.starts_with("--") => Ok(Command::Silences { file: file.into() }),
+            _ => Err("silences takes one file".into()),
+        },
         other => Err(format!("unknown command {other:?}")),
     }
 }
@@ -108,6 +115,19 @@ mod tests {
         assert!(parse(&args(&["import", "a", "b"])).is_err());
         assert!(parse(&args(&["import", "a", "--db"])).is_err());
         assert!(parse(&args(&["import", "a", "--nope"])).is_err());
+    }
+
+    #[test]
+    fn silences_of_one_file() {
+        assert_eq!(
+            parse(&args(&["silences", "a.mp3"])),
+            Ok(Command::Silences {
+                file: "a.mp3".into()
+            })
+        );
+        assert!(parse(&args(&["silences"])).is_err());
+        assert!(parse(&args(&["silences", "a", "b"])).is_err());
+        assert!(parse(&args(&["silences", "--x"])).is_err());
     }
 
     #[test]

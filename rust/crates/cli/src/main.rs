@@ -4,6 +4,7 @@
 mod args;
 mod import;
 mod play;
+mod silences;
 
 use std::process::ExitCode;
 
@@ -22,6 +23,13 @@ fn main() -> ExitCode {
             }
         },
         Ok(args::Command::Import { url, db }) => match import::run(&url, &db) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(args::Command::Silences { file }) => match silences::run(&file) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");
