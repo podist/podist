@@ -132,7 +132,7 @@ this table if a later version is taken.
 | Rust toolchain | 1.100.1 | `rust-toolchain.toml`, edition 2024 |
 | symphonia | 0.6.1 | |
 | rubato | 5.1.0 | |
-| wsola | 0.3.0 | O6; built optimized in dev/test |
+| wsola | 0.3.0 | D92; built optimized in dev/test |
 | rtrb | 0.4.1 | |
 | ndk | 0.9.0 | android only |
 | cpal | 0.18.2 | stream owned by its own thread (not `Send` everywhere); f32 devices only for now; needs `libasound2-dev` on Linux |
@@ -168,13 +168,13 @@ this table if a later version is taken.
 ## Open (decide at the listed milestone)
 | ID | Question | Options | Decide by |
 |----|----------|---------|-----------|
-| O6 | Time-stretch engine | wsola / Signalsmith Stretch (`signalsmith-stretch`, `ssstretch`) | M6 (M1 listen passed: speech clear at 2.0x). Comparison clips ready, user to listen (07) |
 | O11 | Automatic skipping | opt-in per podcast / never | after M8 |
 | O12 | Extra break sources: chapter edges, repeated-audio fingerprints, transcripts | add / skip | after M8 |
 | O15 | Smart-skip thresholds (start: 2 min double, 60 s single, 600 ms / −30 dB silence, 350 ms tap window, 150 ms landing offset) | tune from jump logs | end of M8 |
 
 ## Log
 Add entries as `YYYY-MM-DD — Dn — decision — reason`.
+- 2026-12-15 — D92 — O6 closed: wsola stays the time-stretch engine. The user's listen of the comparison clips (Serial S01E01, 60 s, at 1.2/1.5/2.0x): wsola clearly better at every speed. Signalsmith Stretch was ~10× cheaper on CPU (147–243× real time vs wsola's 14–24× on the Mac) and needed a C++ build plus bindgen; quality decides, and the M6 8 h run checks wsola's cost on a device.
 - 2026-12-15 — D91 — the download report is a live status, not a stored last report (the user's pick): the worker downloads one episode per run, so a last-run report would mostly hold one download and the skip list. Opened from settings › downloads, it runs the plan on the current state (free space and network now) and shows what's downloaded and why it's held, what will download (with downloads running now, the plan's or ones the user asked for, marked downloading), and what's waiting and why. Offline it says so and shows the plan as on wi-fi. Nothing is stored; nothing downloads from it.
 - 2026-12-15 — D90 — third-party licenses (About): AboutLibraries 15.3.0 (Apache-2.0, the user approved it) lists the Android libraries from Gradle's own dependency data, offline (F-Droid builds without network), its list kept through resource shrinking. Offline it names licenses but carries no text, so the app bundles the Apache-2.0 and LGPL-2.1 texts (from JNA's jar) and shows them by SPDX id. The Rust crates come from a bindings build task: `cargo tree -e normal,no-proc-macro` for each Android target (what the library links, ~180 crates, our own crates left out), with each crate's LICENSE/COPYING/COPYRIGHT/NOTICE/UNLICENSE files and its manifest's `license-file` bundled once per text (MIT, BSD and Apache ask for their text with the software), as an asset (~450 KB before compression). A few crates ship no license file (uniffi, jni, ndk…): they show the license expression. One screen lists both; a tap shows the text.
 - 2026-12-15 — D89 — Android Lint's "a newer version exists" checks (`NewerVersionAvailable`, `AndroidGradlePluginVersion`, `GradleDependency`) are off: they ask the network, so an unchanged tree failed the gates the day Gradle 9.9.4 and ktlint-gradle 15.0.1 came out (and F-Droid builds offline). Dependency updates are deliberate changes of their own.
