@@ -119,8 +119,14 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
   names the podcasts touched, and the service notifies "podcasts", "in progress", "new" and
   those podcasts' nodes, merged over 500 ms so a burst is told once.
 - Browse items use the 512 px artwork.
-- `automotive_app_desc.xml` is in (D74, pulled forward from M10); M10: voice search, help text
-  (06). Android Lint's `MissingIntentFilterForMediaSearch` is suppressed until voice search.
+- `automotive_app_desc.xml` is in (D74, pulled forward from M10); help text (06, D78).
+- Voice search (D79): "play X on podist" treats X as a podcast (`App.voice_search`: the
+  title the same, else containing it, else with all its words); it resumes that podcast's
+  newest episode in progress, else starts its newest. No name resumes the episode played
+  last (from the Assistant; Media3 appears to drop an empty query from the car, where
+  playback resumption answers instead: to confirm in the DHU check). Android Auto's request reaches the session as an item with a search query
+  (`onAddMediaItems`); the phone's Assistant sends `MEDIA_PLAY_FROM_SEARCH` to the activity,
+  which plays it and opens now playing. Nothing matching plays nothing.
 - Do not use the Car App Library: apps built on it reportedly won't run in Android Auto
   unless installed from Google Play.
 - F-Droid users must enable "Unknown sources" in Android Auto developer settings

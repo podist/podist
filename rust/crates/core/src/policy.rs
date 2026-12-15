@@ -207,6 +207,79 @@ pub fn skip_start_ms(start: StartKind, skip_start_s: u32, duration_ms: Option<u6
     (start == StartKind::Fresh && target > 0 && fits).then_some(target)
 }
 
+/// Spoken or typed words as comparable text: lowercase letters and digits ("Planet
+/// Money!" and "planet  money" match). Apostrophes go ("Carlin's" is "carlins", as speech
+/// gives it), and so does "and" (titles write "&").
+fn words(s: &str) -> Vec<String> {
+    s.replace(['\'', '\u{2019}'], "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .filter(|w| w != "and")
+        .collect()
+}
+
+/// The podcast a voice search means ("play X on podist", D79): a title the same as `query`,
+/// else one containing its words in a row, else one with all its words, else one whose
+/// words all appear in it ("planet money podcast"). Ties go to the closer match: the
+/// shorter title, or for the last kind the longer one. `None` when nothing matches or
+/// `query` has no words.
+#[must_use]
+pub fn podcast_for_query<'a>(
+    podcasts: impl IntoIterator<Item = (i64, &'a str)>,
+    query: &str,
+) -> Option<i64> {
+    let q = words(query);
+    if q.is_empty() {
+        return None;
+    }
+    podcasts
+        .into_iter()
+        .filter_map(|(id, title)| {
+            let t = words(title);
+            let len = i64::try_from(t.len()).unwrap_or(i64::MAX);
+            // Within a rank, the closer match: the shorter title, except where the title is
+            // the part (the one covering more of what was said).
+            let (rank, closer) = if t == q {
+                (4, 0)
+            } else if t.windows(q.len()).any(|w| w == q.as_slice()) {
+                (3, -len)
+            } else if q.iter().all(|w| t.contains(w)) {
+                (2, -len)
+            } else if !t.is_empty() && t.iter().all(|w| q.contains(w)) {
+                (1, len)
+            } else {
+                return None;
+            };
+            Some((rank, closer, id))
+        })
+        .max_by_key(|&(rank, closer, _)| (rank, closer))
+        .map(|(_, _, id)| id)
+}
+
+/// An episode as a voice search weighs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceEpisode {
+    pub id: i64,
+    pub published_at: Option<i64>,
+    pub position_ms: u64,
+    pub played: bool,
+}
+
+/// Which of a podcast's episodes a voice search plays (D79): the newest one in progress
+/// (started, not played), resumed; else the newest. Undated episodes count as oldest; ties
+/// go to the later id (03's newest-first rule).
+#[must_use]
+pub fn episode_for_voice(episodes: &[VoiceEpisode]) -> Option<i64> {
+    let newest = |e: &&VoiceEpisode| (e.published_at.is_some(), e.published_at, e.id);
+    episodes
+        .iter()
+        .filter(|e| e.position_ms > 0 && !e.played)
+        .max_by_key(newest)
+        .or_else(|| episodes.iter().max_by_key(newest))
+        .map(|e| e.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +584,79 @@ mod tests {
                 "{start:?} {skip} {duration:?}"
             );
         }
+    }
+
+    #[test]
+    fn voice_search_finds_the_podcast_meant() {
+        let podcasts = [
+            (1, "Planet Money"),
+            (2, "The Indicator from Planet Money"),
+            (3, "Radiolab"),
+            (4, "Serial"),
+            (5, ""),
+            (6, "Dan Carlin's Hardcore History"),
+            (7, "Conan O’Brien Needs a Friend"),
+            (8, "StartUp"),
+            (10, "Tom & Jerry"),
+            (9, "The Art of Manliness"),
+        ];
+        let cases = [
+            ("planet money", Some(1)),
+            ("Planet Money!", Some(1)),
+            ("indicator", Some(2)),
+            ("the indicator planet money", Some(2)),
+            ("money planet", Some(1)),
+            ("planet money podcast", Some(1)),
+            ("radio lab", None),
+            ("radiolab", Some(3)),
+            ("lab", None),
+            ("money", Some(1)),
+            ("dan carlins hardcore history", Some(6)),
+            ("conan obrien", Some(7)),
+            ("startup", Some(8)),
+            ("tom and jerry", Some(10)),
+            ("art", Some(9)),
+            ("", None),
+            ("  ?! ", None),
+            ("unknown show", None),
+        ];
+        for (query, want) in cases {
+            assert_eq!(podcast_for_query(podcasts, query), want, "{query:?}");
+        }
+        // Titles that are parts of what was said: the one covering more of it.
+        let parts = [(1, "Money"), (2, "Planet Money")];
+        assert_eq!(podcast_for_query(parts, "planet money podcast"), Some(2));
+    }
+
+    #[test]
+    fn voice_search_resumes_the_newest_in_progress_else_plays_the_newest() {
+        let e = |id, published_at, position_ms, played| VoiceEpisode {
+            id,
+            published_at,
+            position_ms,
+            played,
+        };
+        // Newest in progress wins over a newer untouched one.
+        let eps = [
+            e(1, Some(100), 5_000, false),
+            e(2, Some(300), 0, false),
+            e(3, Some(200), 9_000, false),
+        ];
+        assert_eq!(episode_for_voice(&eps), Some(3));
+        // Played ones aren't in progress: the newest then.
+        let eps = [
+            e(1, Some(100), 5_000, true),
+            e(2, Some(300), 0, true),
+            e(3, None, 0, false),
+        ];
+        assert_eq!(episode_for_voice(&eps), Some(2));
+        // Undated count as oldest; same date: the later id.
+        let eps = [
+            e(1, None, 0, false),
+            e(2, Some(50), 0, false),
+            e(3, Some(50), 0, false),
+        ];
+        assert_eq!(episode_for_voice(&eps), Some(3));
+        assert_eq!(episode_for_voice(&[]), None);
     }
 }

@@ -330,6 +330,12 @@ class LibraryModel(
     /** Which podcast each tapped download belongs to, for its failure notice. */
     private val podcastOf = mutableMapOf<Long, Long>()
 
+    /**
+     * A voice search to play ("play X on podist" from the Assistant, D79) and when it came
+     * (elapsed ms), until played. One not played soon after isn't played at all.
+     */
+    var voiceQuery by mutableStateOf<Pair<String, Long>?>(null)
+
     /** The accent color chosen (06); magenta until read. */
     var accent by mutableStateOf(Accent.MAGENTA)
         private set

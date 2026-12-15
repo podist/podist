@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.app.SearchManager
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -49,6 +52,7 @@ import io.github.podist.app.playback.CLEAR
 import io.github.podist.app.playback.EXTRA_OPEN_PLAYER
 import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.episodeOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /** M0 check URL: the search API host the app will use (03). */
@@ -59,7 +63,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val app = application as PodistApplication
         // Opened from the notification: straight to now playing (not on a recreate).
-        if (savedInstanceState == null) openPlayerIfAsked(intent)
+        if (savedInstanceState == null) {
+            openPlayerIfAsked(intent)
+            playIfSearched(intent)
+        }
         setContent { PodistTheme(if (app.ready) app.library.accent else Accent.MAGENTA) { Root(app) } }
     }
 
@@ -67,6 +74,20 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         openPlayerIfAsked(intent)
+        playIfSearched(intent)
+    }
+
+    /**
+     * "Play X on podist" from the Assistant (05, D79): played once the player is connected.
+     * Once, like the notification's extra: a relaunch from Recents doesn't count.
+     */
+    private fun playIfSearched(intent: Intent?) {
+        val app = application as PodistApplication
+        if (intent?.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        val query = intent.getStringExtra(SearchManager.QUERY).orEmpty()
+        intent.action = Intent.ACTION_MAIN
+        if (app.ready && !fromRecents) app.library.voiceQuery = query to SystemClock.elapsedRealtime()
     }
 
     /**
@@ -171,6 +192,26 @@ private fun Root(app: PodistApplication) {
             }
             // Nothing in the player (the app was gone): the last episode back, paused (D72).
             LaunchedEffect(controller) { controller?.let { restoreLastPlayed(it, app.core) } }
+            LaunchedEffect(controller, model?.voiceQuery) {
+                val c = controller ?: return@LaunchedEffect
+                val (query, at) = model?.voiceQuery ?: return@LaunchedEffect
+                // Cleared once done: clearing changes this effect's key, which would cancel it.
+                val found =
+                    try {
+                        // Asked a while ago (the app was stopped meanwhile): not now, unasked.
+                        if (SystemClock.elapsedRealtime() - at > VOICE_FRESH_MS) null else app.core.voiceSearch(query)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A failed search plays nothing; it never crashes the app.
+                        null
+                    }
+                model.voiceQuery = null
+                if (found == null) return@LaunchedEffect
+                // Shown from where it resumes while it opens; Rust picks the start.
+                playEpisode(c, found.episode, found.title, found.podcastTitle, found.positionMs.toLong())
+                model.openNowPlaying()
+            }
             // Its podcast unsubscribed: the player's episode is gone, so it goes too (D75; a
             // play would fail). Only a missing episode counts: a failing library leaves it be.
             LaunchedEffect(controller, model?.podcasts) {
@@ -314,6 +355,9 @@ private fun LibraryPivot(
         }
     }
 }
+
+/** How long a voice search waits for the player before it's dropped. */
+private const val VOICE_FRESH_MS = 30_000L
 
 /** How deep a screen is: the library, one level in, details beyond (for the transition). */
 private fun depth(screen: Screen?): Int =

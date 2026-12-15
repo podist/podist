@@ -1584,6 +1584,32 @@ impl App {
         Ok(())
     }
 
+    /// What "play X on podist" plays (D79, 05): X is a podcast; its newest episode in
+    /// progress, else its newest. An empty query resumes the episode played last. `None`
+    /// when nothing matches.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn voice_search(&self, query: String) -> Result<Option<LastPlayed>, AppError> {
+        if query.trim().is_empty() {
+            return self.last_played().await;
+        }
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let Some(episode) = library.voice_pick(&query)? else {
+                return Ok(None);
+            };
+            let (title, podcast_title) = library.titles(episode)?;
+            Ok(Some(LastPlayed {
+                episode,
+                title,
+                podcast_title,
+                position_ms: library.position(episode)?,
+            }))
+        })
+        .await
+    }
+
     /// The episode played last and where, for playback resumption (05); `None` if none.
     ///
     /// # Errors
@@ -3043,6 +3069,30 @@ mod tests {
         w.extend_from_slice(&data.to_le_bytes());
         w.resize(w.len() + data as usize, 0);
         w
+    }
+
+    /// "Play S on podist" (D79): the podcast named, its episode; nothing for no match; the
+    /// last played for no name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn voice_search_plays_the_podcast_named() {
+        let base = serve_raw(|base| vec![Some(feed_bytes(base))]).await;
+        let app = app();
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        let found = app.voice_search("s".into()).await.unwrap().unwrap();
+        assert_eq!(
+            (found.episode, found.podcast_title.as_str()),
+            (episode, "S")
+        );
+        assert_eq!(
+            app.voice_search("nothing like it".into()).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            app.voice_search(" ".into()).await.unwrap(),
+            None,
+            "nothing played yet"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

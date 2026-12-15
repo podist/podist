@@ -1354,6 +1354,30 @@ impl Library {
         Ok(())
     }
 
+    /// The episode a voice search for `query` plays (D79): the podcast it names, then its
+    /// newest episode in progress, else its newest. `None` if no podcast matches.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn voice_pick(&self, query: &str) -> Result<Option<i64>, LibraryError> {
+        let podcasts = self.podcasts()?;
+        let titles = podcasts.iter().map(|p| (p.id, p.title.as_str()));
+        let Some(podcast) = crate::policy::podcast_for_query(titles, query) else {
+            return Ok(None);
+        };
+        let episodes: Vec<crate::policy::VoiceEpisode> = self
+            .episodes(podcast)?
+            .into_iter()
+            .map(|e| crate::policy::VoiceEpisode {
+                id: e.id,
+                published_at: e.published_at,
+                position_ms: e.position_ms,
+                played: e.played,
+            })
+            .collect();
+        Ok(crate::policy::episode_for_voice(&episodes))
+    }
+
     /// The accent color chosen (06), by name; `None` for the default.
     ///
     /// # Errors
