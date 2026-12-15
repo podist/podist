@@ -334,6 +334,7 @@ class PlaybackService : MediaLibraryService() {
                         from >= all.size -> emptyList()
                         else -> all.subList(from.toInt(), minOf(all.size.toLong(), from + pageSize).toInt())
                     }
+                grantArtwork(browser, shown)
                 LibraryResult.ofItemList(shown, params)
             }
 
@@ -344,12 +345,31 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<MediaItem>> =
             answer { tree ->
                 val item = tree.item(mediaId) ?: return@answer LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+                grantArtwork(browser, listOf(item))
                 LibraryResult.ofItem(item, null)
             }
 
+        /**
+         * The browser asking may read these items' artwork, and only it (D86: the provider
+         * isn't open to every app).
+         */
+        private fun grantArtwork(
+            browser: MediaSession.ControllerInfo,
+            items: List<MediaItem>,
+        ) {
+            for (item in items) {
+                val uri = item.mediaMetadata.artworkUri ?: continue
+                try {
+                    service.grantUriPermission(browser.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (e: SecurityException) {
+                    // Not a package this app can grant to: it shows no artwork.
+                }
+            }
+        }
+
         private fun tree(): BrowseTree? {
             val podist = service.application as PodistCore
-            return if (podist.ready) BrowseTree(podist.core.browseSource(), service::getString) else null
+            return if (podist.ready) BrowseTree(podist.core.browseSource(), service.packageName, service::getString) else null
         }
 
         /** Answers a browse request from the library, off the main thread's way. */
