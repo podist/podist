@@ -114,8 +114,8 @@ fill silence and set an atomic `underrun` flag. The `ndk` crate aborts on panic 
   starts there. (A glide on audio already in the ring would only be heard 2–4 s later.)
 - `wsola` is young (0.3.0 at M0, MIT, pure Rust, developed inside another podcast app's repo), so
   M1 includes a quick speech listening check rather than waiting for M6.
-- Fallback if speech quality isn't good enough: Signalsmith Stretch via `signalsmith-stretch`
-  or `ssstretch` (C++ build). Decided in M6 (O6).
+- Signalsmith Stretch was the fallback; the M6 listen kept wsola, clearly better on speech at
+  every speed (D92).
 
 ## Decoding (`audio-engine::decode`)
 - symphonia 0.6 features: `mp3`, `aac`, `isomp4`, `ogg`, `vorbis`, `flac`, `wav`, `pcm`.
