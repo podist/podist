@@ -250,7 +250,8 @@ Accept: release APK passes the full 08 checklist.
 - [x] `automotive_app_desc.xml` (pulled forward 2026-12-14 so the user can try it, D74)
 - [ ] Browse tree polish (notify on subscribe/refresh: done 2026-12-15), artwork
       sizes for car screens. Bug (user, 2026-12-15): no artwork at all for podcasts or
-      episodes in Android Auto
+      episodes in Android Auto — browse items had none; now served by `ArtworkProvider`
+      (emulator: 512 px JPEG through the provider; the car to check)
 - [ ] Bug (user, 2026-12-15): the latest Darknet Diaries wouldn't play from Android Auto at
       first; it did after playing another podcast and coming back (a first open or stream
       start failing in the car path?)

@@ -37,6 +37,8 @@ fun App.browseSource() =
  */
 class BrowseTree(
     private val core: BrowseSource,
+    /** The app's package, for artwork URIs ([ArtworkProvider]); null: no artwork (tests). */
+    private val packageName: String? = null,
     /** A string resource's text. */
     private val text: (Int) -> String,
 ) {
@@ -86,7 +88,11 @@ class BrowseTree(
                 .setTitle(title.ifEmpty { nameOf(node) })
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
-                .setMediaType(
+                .apply {
+                    if (node is BrowseNode.Podcast && packageName != null) {
+                        setArtworkUri(podcastArtworkUri(packageName, node.id))
+                    }
+                }.setMediaType(
                     if (node is BrowseNode.Podcast) MediaMetadata.MEDIA_TYPE_PODCAST else MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
                 ).build(),
         ).build()
@@ -113,6 +119,7 @@ class BrowseTree(
                 .setArtist(podcastTitle)
                 .setIsBrowsable(false)
                 .setIsPlayable(true)
+                .apply { packageName?.let { setArtworkUri(episodeArtworkUri(it, id)) } }
                 .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
                 .build(),
         ).build()

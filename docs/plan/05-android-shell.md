@@ -120,7 +120,9 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
   a refresh that found something, a played mark, an order change) Rust's `library_changed`
   names the podcasts touched, and the service notifies "podcasts", "in progress", "new" and
   those podcasts' nodes, merged over 500 ms so a burst is told once.
-- Browse items use the 512 px artwork.
+- Browse items use the 512 px artwork, as `content://<package>.artwork/podcast/<id>` and
+  `…/episode/<id>` URIs: Android Auto can't read podist's files, so `ArtworkProvider`
+  (exported, read-only) serves artwork files only, fetched by Rust the first time.
 - `automotive_app_desc.xml` is in (D74, pulled forward from M10); help text (06, D78).
 - Voice search (D79): "play X on podist" treats X as a podcast (`App.voice_search`: the
   title the same, else containing it, else with all its words); it resumes that podcast's
