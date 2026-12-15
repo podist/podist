@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -70,7 +71,7 @@ fun InProgressScreen(
             first = false
             value =
                 try {
-                    core.inProgressEpisodes().also { failure = null }
+                    core.inProgressEpisodes(IN_PROGRESS_LISTED.toUInt()).also { failure = null }
                 } catch (e: AppException) {
                     failure = Notice.Failed(e.failure(), e.message.orEmpty())
                     null
@@ -175,10 +176,15 @@ const val IN_PROGRESS_LISTED = 50
 @Composable
 fun InProgressArtwork(
     core: App,
-    episodes: List<Long>,
+    episodes: List<Long>?,
     size: Dp,
 ) {
     val gap = 2.dp
+    // Not read yet: one dim tile, not an empty grid that then rearranges.
+    if (episodes.isNullOrEmpty()) {
+        Box(Modifier.size(size).background(Palette.ghost))
+        return
+    }
     if (episodes.size == 1) {
         val px = with(LocalDensity.current) { size.roundToPx() }
         val art = rememberArtwork(episodes[0], px) { core.episodeArtwork(episodes[0], ArtworkSize.SMALL) }
@@ -192,10 +198,13 @@ fun InProgressArtwork(
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 for (col in 0..1) {
                     val id = episodes.getOrNull(rowIndex * 2 + col)
-                    Box(Modifier.size(cell).background(Palette.ghost)) {
-                        if (id != null) {
-                            val art = rememberArtwork(id, px) { core.episodeArtwork(id, ArtworkSize.SMALL) }
-                            Artwork(art, Modifier.size(cell))
+                    // Keyed: a cell's image follows its episode when the order changes.
+                    key(id) {
+                        Box(Modifier.size(cell).background(Palette.ghost)) {
+                            if (id != null) {
+                                val art = rememberArtwork(id, px) { core.episodeArtwork(id, ArtworkSize.SMALL) }
+                                Artwork(art, Modifier.size(cell))
+                            }
                         }
                     }
                 }

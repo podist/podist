@@ -75,14 +75,19 @@ fun LibraryScreen(
         // Capped like the page it opens.
         val startedTotal = minOf(list.orEmpty().sumOf { it.inProgress.toInt() }, IN_PROGRESS_LISTED)
         // Their artwork for the row's glyph: the latest four, again after every load.
+        // Null until first read; a failed read keeps what was shown.
         val latest =
-            produceState(emptyList<Long>(), core, model.loads, startedTotal) {
-                value =
-                    try {
-                        if (startedTotal > 0) core.inProgressEpisodes().take(IN_PROGRESS_SHOWN).map { it.id } else emptyList()
-                    } catch (e: AppException) {
-                        emptyList()
-                    }
+            produceState<List<Long>?>(null, core, model.loads, startedTotal) {
+                try {
+                    value =
+                        if (startedTotal > 0) {
+                            core.inProgressEpisodes(IN_PROGRESS_SHOWN.toUInt()).map { it.id }
+                        } else {
+                            emptyList()
+                        }
+                } catch (e: AppException) {
+                    // The artwork is decoration: the row still opens the page.
+                }
             }.value
         if (startedTotal > 0) {
             Row(
