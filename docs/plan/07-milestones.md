@@ -224,9 +224,8 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
 ## M9 — Release prep
 - [x] OPML import/export
 - [ ] Settings and About complete
-- [ ] New-episode notifications (user, 2026-12-15): a notification when a refresh finds new
-      episodes, with a per-podcast setting (on/off). To settle when built: default per podcast,
-      one notification per podcast or a summary, what a tap opens, the notification channel
+- [x] New-episode notifications (user, 2026-12-15; D85; emulator: permission asked, the
+      background refresh took the notice, the notification opens `new`)
 - [x] Auto-download settings at the top level (user, 2026-12-15; D84): storage cap, mobile
       data, episodes new podcasts keep; each podcast's auto-download and keep N
 - [x] `new` list settings (user, 2026-12-15; D83): how many episodes to show and how new

@@ -533,6 +533,12 @@ private fun SettingsPage(
                 )
             }
         }
+        // Only while new-episode notifications are on in settings (D85).
+        if (s.notificationsOn) {
+            SettingRow(stringResource(R.string.setting_podcast_notify), onOff(s.notify)) {
+                change { core.setPodcastNotify(podcast, !s.notify) }
+            }
+        }
         SettingRow(tailTitle, tailText(s.playedTailS)) {
             open(
                 Picking(tailTitle, tailNames, TAILS.indexOf(s.playedTailS)) { i ->

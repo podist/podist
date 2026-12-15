@@ -128,6 +128,10 @@
         <item quantity="one">the next unplayed episode</item>
         <item quantity="other">the next %1$d unplayed episodes</item>
     </plurals>
+    <string name="settings_notifications">notifications</string>
+    <string name="setting_notify_new">new episodes</string>
+    <string name="value_notify_on">on for the podcasts you choose in their settings</string>
+    <string name="setting_podcast_notify">notify about new episodes</string>
     <string name="settings_look">look</string>
     <string name="setting_accent">accent color</string>
     <string name="accent_magenta">magenta</string>

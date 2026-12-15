@@ -30,6 +30,9 @@ class RefreshWorker(
         val core = podist.core
         return try {
             core.refreshAll()
+            // What it found, if new-episode notifications are on (D85; only here: the app
+            // shows its "N new" when open).
+            core.takeNewEpisodeNotice()?.let { postNewEpisodes(applicationContext, it) }
             val metered = network.isMetered(applicationContext)
             if (core.plannedDownloads(freeBytes(podist), metered) > 0u) {
                 DownloadWorker.start(applicationContext)

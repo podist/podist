@@ -71,6 +71,9 @@ sealed interface Opml {
     data object Exported : Opml
 }
 
+/** The library pivot's `new` page (06: `podcasts · new · downloads`). */
+const val NEW_PAGE = 1
+
 /** Why a library action failed, shown from string resources. */
 enum class Failure { NETWORK, NOT_A_FEED, INTERNAL }
 
@@ -124,6 +127,12 @@ class LibraryModel(
         val fromNowPlaying = s is Screen.EpisodeDetails && s.from == Screen.NowPlaying
         if (s != Screen.NowPlaying && !fromNowPlaying) returnTo = s
         screen = Screen.NowPlaying
+    }
+
+    /** The library's `new` page (from the new-episode notification, D85). */
+    fun openNew() {
+        screen = Screen.Library
+        pivotPage = NEW_PAGE
     }
 
     /** Back: from now playing to where it was opened, from anything else to the library. */

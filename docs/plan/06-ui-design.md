@@ -144,7 +144,11 @@ no rounded corners. Touch targets ≥48 dp.
    hidden when no equalizer app is there, or before audio has played, D78). `more`: android auto (only with Android Auto
    installed; its own screen with the help below and "open android auto settings": Android
    Auto's launcher screen, else its app info), about (its own screen, 7).
-   To come: last download report, new-episode notifications (D85).
+   `notifications` (D85): new episodes (off / on for the podcasts you choose; turning it
+   on asks for Android's permission, refused stays off); a podcast's settings then show
+   "notify about new episodes" (off by default). The notification: "4 new episodes" over the
+   podcasts' names, a tap opens `new`.
+   To come: last download report.
 7. About: version, license (GPL-3.0), source code (github.com/podist/podist),
    report an issue (github.com/podist/podist/issues), Podcast Index credit (rows; links
    open in the browser). Third-party licenses still to come (they need a generated list).

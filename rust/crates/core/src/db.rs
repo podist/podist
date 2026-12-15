@@ -26,6 +26,7 @@ pub enum DbError {
 const USERDATA: &[&str] = &[
     include_str!("db/userdata_v1.sql"),
     include_str!("db/userdata_v2.sql"),
+    include_str!("db/userdata_v3.sql"),
 ];
 
 /// `cache.db` migrations (table names qualified with `cache.`).

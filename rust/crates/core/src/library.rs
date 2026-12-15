@@ -1470,6 +1470,111 @@ impl Library {
         Ok(crate::policy::episode_for_voice(&episodes))
     }
 
+    /// Whether new-episode notifications are on (D85; off until turned on).
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn notifications(&self) -> Result<bool, LibraryError> {
+        Ok(self.setting("notify_new")?.is_some_and(|v| v == "1"))
+    }
+
+    /// Turns new-episode notifications on or off. Turned on, they start from now: what
+    /// arrived before isn't announced.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn set_notifications(&self, on: bool) -> Result<(), LibraryError> {
+        self.with_db(|db| {
+            let tx = db.conn().unchecked_transaction()?;
+            let set = "INSERT INTO setting (key, value) VALUES (?1, ?2)
+                       ON CONFLICT (key) DO UPDATE SET value = excluded.value";
+            tx.execute(set, params!["notify_new", if on { "1" } else { "0" }])?;
+            if on {
+                tx.execute(set, params!["notified_at", now().to_string()])?;
+            }
+            tx.commit()
+        })?;
+        Ok(())
+    }
+
+    /// Whether the podcast's new episodes are announced (D85).
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn podcast_notify(&self, id: SubscriptionId) -> Result<bool, LibraryError> {
+        self.with_db(|db| {
+            db.conn()
+                .query_row("SELECT notify FROM subscription WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
+        })?
+        .ok_or(LibraryError::NotFound)
+    }
+
+    /// Sets whether the podcast's new episodes are announced.
+    ///
+    /// # Errors
+    /// If the podcast doesn't exist or the database fails.
+    pub fn set_podcast_notify(&self, id: SubscriptionId, on: bool) -> Result<(), LibraryError> {
+        let changed = self.with_db(|db| {
+            db.conn().execute(
+                "UPDATE subscription SET notify = ?2 WHERE id = ?1",
+                params![id, on],
+            )
+        })?;
+        if changed == 0 {
+            return Err(LibraryError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// What to announce (D85): the episodes first seen since the last announcement (and
+    /// after their podcast was subscribed), still on the `new` list, of podcasts that
+    /// notify, per podcast (title, count), most first; empty when notifications are off or
+    /// nothing is new. Taking it moves the mark to now.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn take_new_episode_notice(&self) -> Result<Vec<(String, u32)>, LibraryError> {
+        if !self.notifications()? {
+            return Ok(Vec::new());
+        }
+        let days = self.new_list()?.days;
+        let since: i64 = self
+            .setting("notified_at")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(now);
+        let until = now();
+        Ok(self.with_db(|db| {
+            let tx = db.conn().unchecked_transaction()?;
+            let found = {
+                let mut stmt = tx.prepare(&format!(
+                    "SELECT coalesce(nullif(f.title, ''), sub.feed_url), count(*)
+                     FROM cache.episode e
+                     JOIN subscription sub ON sub.id = e.subscription_id
+                     LEFT JOIN cache.feed f ON f.subscription_id = sub.id
+                     LEFT JOIN episode_state s
+                       ON s.subscription_id = e.subscription_id AND s.guid = e.guid
+                     WHERE sub.notify = 1 AND e.first_seen_at > ?1 AND e.first_seen_at <= ?2
+                       AND e.first_seen_at > sub.added_at AND {}
+                     GROUP BY sub.id
+                     ORDER BY count(*) DESC, lower(coalesce(nullif(f.title, ''), sub.feed_url))",
+                    new_filter(days)
+                ))?;
+                let rows = stmt.query_map([since, until], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<Result<Vec<(String, u32)>, _>>()?
+            };
+            tx.execute(
+                "INSERT INTO setting (key, value) VALUES ('notified_at', ?1)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [until.to_string()],
+            )?;
+            tx.commit()?;
+            Ok::<_, rusqlite::Error>(found)
+        })?)
+    }
+
     /// The `new` list's settings (D83); the defaults until set.
     ///
     /// # Errors
@@ -2323,6 +2428,65 @@ mod tests {
 
     fn sql<T: rusqlite::types::FromSql>(lib: &Library, q: &str) -> T {
         lib.with_db(|db| db.conn().query_row(q, [], |r| r.get(0)).unwrap())
+    }
+
+    /// New-episode notices (D85): only with notifications on, only notifying podcasts, only
+    /// episodes first seen since the last notice and after subscribing, each once.
+    #[tokio::test]
+    async fn new_episodes_are_announced_once() {
+        let (url, _s) = serve_seq(vec![ok(&feed_xml(&[("a", "A"), ("b", "B")], ""))]).await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let sql = |q: String| lib.with_db(|db| db.conn().execute_batch(&q)).unwrap();
+        let t = now();
+        // Subscribed a while ago; `a` arrived since, `b` came with the subscription.
+        sql(format!(
+            "UPDATE subscription SET added_at = {};
+             UPDATE cache.episode SET published_at = {t}, first_seen_at = {} WHERE guid = 'a';
+             UPDATE cache.episode SET published_at = {t}, first_seen_at = {} WHERE guid = 'b';",
+            t - 300,
+            t - 60,
+            t - 300
+        ));
+        assert_eq!(
+            lib.take_new_episode_notice().unwrap(),
+            [],
+            "notifications off"
+        );
+        assert!(!lib.notifications().unwrap());
+        lib.set_notifications(true).unwrap();
+        assert!(lib.notifications().unwrap());
+        sql(format!(
+            "UPDATE setting SET value = '{}' WHERE key = 'notified_at'",
+            t - 120
+        ));
+        assert_eq!(
+            lib.take_new_episode_notice().unwrap(),
+            [],
+            "the podcast doesn't notify"
+        );
+        sql(format!(
+            "UPDATE setting SET value = '{}' WHERE key = 'notified_at'",
+            t - 120
+        ));
+        assert!(!lib.podcast_notify(id).unwrap());
+        lib.set_podcast_notify(id, true).unwrap();
+        assert!(lib.podcast_notify(id).unwrap());
+        assert_eq!(
+            lib.take_new_episode_notice().unwrap(),
+            [("Show".to_owned(), 1)]
+        );
+        assert_eq!(lib.take_new_episode_notice().unwrap(), [], "once");
+        lib.set_notifications(false).unwrap();
+        assert!(!lib.notifications().unwrap());
+        assert!(matches!(
+            lib.podcast_notify(999),
+            Err(LibraryError::NotFound)
+        ));
+        assert!(matches!(
+            lib.set_podcast_notify(999, true),
+            Err(LibraryError::NotFound)
+        ));
     }
 
     #[test]

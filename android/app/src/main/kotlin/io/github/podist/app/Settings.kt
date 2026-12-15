@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.audiofx.AudioEffect
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.DownloadSettings
@@ -83,7 +86,7 @@ class Picking(
 
 /**
  * Settings (06), in sections: look (accent), sound (equalizer), new (the `new` list, D83),
- * downloads (D84),
+ * downloads (D84), notifications (D85),
  * skip (smart skip, 10),
  * podcasts (OPML), more (android auto, about). Each row shows its value; a tap opens a list
  * picker, turns it on or off, or opens its screen. A change applies at once.
@@ -139,6 +142,7 @@ fun SettingsScreen(
             SoundSection(events)
             NewSection(core, model, { error = it }) { picking = it }
             DownloadsSection(core, { error = it }) { picking = it }
+            NotificationsSection(core) { error = it }
             Spacer(Modifier.height(Space.sectionGap))
             skip?.let { s -> SkipSection(s, ::change) { picking = it } }
             Spacer(Modifier.height(Space.sectionGap))
@@ -359,6 +363,60 @@ private fun DownloadsSection(
                 change(s.copy(keepDefault = KEEPS[it]))
             },
         )
+    }
+}
+
+/**
+ * New-episode notifications (D85): one switch, off by default; each podcast then chooses
+ * in its settings. Turning it on asks for Android's permission to notify (API 33+); refused,
+ * it stays off.
+ */
+@Composable
+private fun NotificationsSection(
+    core: App,
+    failed: (Notice.Failed) -> Unit,
+) {
+    var on by remember { mutableStateOf<Boolean?>(null) }
+    val scope = rememberCoroutineScope()
+    val writes = remember { Mutex() }
+    LaunchedEffect(Unit) {
+        try {
+            on = core.newEpisodeNotifications()
+        } catch (e: AppException) {
+            failed(Notice.Failed(e.failure(), e.message.orEmpty()))
+        }
+    }
+
+    fun set(new: Boolean) {
+        val before = on
+        on = new
+        scope.launch {
+            writes.withLock {
+                try {
+                    core.setNewEpisodeNotifications(new)
+                } catch (e: AppException) {
+                    if (on == new) on = before
+                    failed(Notice.Failed(e.failure(), e.message.orEmpty()))
+                }
+            }
+        }
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) set(true) }
+    val context = LocalContext.current
+    val current = on ?: return
+    Spacer(Modifier.height(Space.sectionGap))
+    SectionTitle(stringResource(R.string.settings_notifications))
+    SettingRow(
+        stringResource(R.string.setting_notify_new),
+        stringResource(if (current) R.string.value_notify_on else R.string.value_off),
+    ) {
+        when {
+            current -> set(false)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED -> ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else -> set(true)
+        }
     }
 }
 
