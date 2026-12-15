@@ -237,7 +237,10 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
       a shortcut to an in-progress page on the `podcasts` view, and each podcast row shows
       how many of its episodes are in progress (with "N new"); design to put to the user
 - [ ] Bug (user, 2026-12-15): after resuming on the phone once Android Auto disconnects,
-      the notification and now playing lose the episode's and podcast's titles (metadata)
+      the notification and now playing lose the episode's and podcast's titles (metadata).
+      Likely cause: Android Auto plays through the legacy API, which sends only the media
+      id; the item kept no titles. Fixed: a titleless episode item reads them from the
+      library (as an auto-advance does). To confirm in the car
 - [x] R8 minify verified on release build (2026-12-15: minified release on the emulator
       played, skipped to a silence with the haptic callback, opened settings; no missing
       classes)

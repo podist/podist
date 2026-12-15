@@ -160,16 +160,22 @@ class RustPlayer(
         startExplicit = false
         loaded = true
         invalidateState()
+        loadTitles(placeholder.mediaId)
+        loadArtwork(placeholder.mediaId)
+    }
+
+    /** An episode's title and podcast's, from the library, into the current item. */
+    private fun loadTitles(mediaId: String) {
+        val episode = episodeOf(mediaId) ?: return
         scope.launch {
             val titles =
                 try {
-                    core.episodeTitles(id.toLong())
+                    core.episodeTitles(episode)
                 } catch (e: AppException) {
                     return@launch
                 }
-            updateMetadata(placeholder.mediaId) { it.setTitle(titles.title).setArtist(titles.podcastTitle) }
+            updateMetadata(mediaId) { it.setTitle(titles.title).setArtist(titles.podcastTitle) }
         }
-        loadArtwork(placeholder.mediaId)
     }
 
     /** Changes the current item's metadata, if it's still [mediaId]. */
@@ -354,6 +360,10 @@ class RustPlayer(
         }
         item = next
         loadArtwork(next.mediaId)
+        // Some controllers send only the media id (Android Auto through the legacy API):
+        // the titles come from the library, or the notification and now playing show none.
+        // A safety net: the service fills them in first (PlaybackService.onAddMediaItems).
+        if (needsTitles(next)) loadTitles(next.mediaId)
         itemId = itemIdOf(next.mediaId) ?: 0uL
         startMs = if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs
         startExplicit = startPositionMs != C.TIME_UNSET

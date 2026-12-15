@@ -2,11 +2,15 @@
 package io.github.podist.app.playback
 
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PlayerState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShownTest {
@@ -55,5 +59,26 @@ class ShownTest {
         assertNull(episodeOf("7"))
         assertNull(episodeOf("episode:-3"))
         assertNull(episodeOf("episode:x"))
+    }
+
+    @Test
+    fun anEpisodeWithoutTitlesNeedsThem() {
+        val bare = MediaItem.Builder().setMediaId("episode:42").build()
+        assertTrue(needsTitles(bare))
+        val titled =
+            bare
+                .buildUpon()
+                .setMediaMetadata(
+                    MediaMetadata
+                        .Builder()
+                        .setTitle("A")
+                        .setArtist("Show")
+                        .build(),
+                ).build()
+        assertFalse(needsTitles(titled))
+        val noPodcast = bare.buildUpon().setMediaMetadata(MediaMetadata.Builder().setTitle("A").build()).build()
+        assertTrue(needsTitles(noPodcast))
+        // Not a library episode (a debug file): nothing to read.
+        assertFalse(needsTitles(MediaItem.Builder().setMediaId("7").build()))
     }
 }
