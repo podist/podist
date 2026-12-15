@@ -92,4 +92,14 @@ class PlayerEvents : AppEvents {
     override fun smartSkipLanded() {
         landings.tryEmit(Unit)
     }
+
+    private val changes =
+        MutableSharedFlow<List<Long>>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** The library changed; the podcasts whose episodes may have (05: browsers reload). */
+    val libraryChanges: SharedFlow<List<Long>> = changes.asSharedFlow()
+
+    override fun libraryChanged(podcasts: List<Long>) {
+        changes.tryEmit(podcasts)
+    }
 }

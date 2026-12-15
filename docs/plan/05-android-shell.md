@@ -114,7 +114,9 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
   In progress: started and unplayed, most recently listened first; new: never listened to
   and unplayed, newest first; 50 each. A podcast's episodes are in its order. Folder names
   are Kotlin strings. Browsers are told "in progress" and "new" changed when listening stops
-  or the episode changes; podcast list changes (subscribe, refresh) notify from M10.
+  or the episode changes; when the library changes (subscribe, unsubscribe, OPML import,
+  refresh, a played mark) Rust's `library_changed` names the podcasts touched, and the
+  service notifies "podcasts", "in progress", "new" and those podcasts' nodes.
 - Browse items use the 512 px artwork.
 - `automotive_app_desc.xml` is in (D74, pulled forward from M10); M10: voice search, help text
   (06). Android Lint's `MissingIntentFilterForMediaSearch` is suppressed until voice search.

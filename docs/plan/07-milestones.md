@@ -240,7 +240,7 @@ Accept: release APK passes the full 08 checklist.
 
 ## M10 — Android Auto (after first release)
 - [x] `automotive_app_desc.xml` (pulled forward 2026-12-14 so the user can try it, D74)
-- [ ] Browse tree polish (notify on subscribe/refresh), artwork
+- [ ] Browse tree polish (notify on subscribe/refresh: done 2026-12-15), artwork
       sizes for car screens
 - [ ] Voice search (`onSearch`) backed by library search
 - [x] Settings › android auto help + "open android auto settings" button (pulled forward

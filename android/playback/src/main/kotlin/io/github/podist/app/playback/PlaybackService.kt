@@ -28,6 +28,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.BrowseNode
 import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.core.nextSpeedPreset
@@ -112,6 +113,15 @@ class PlaybackService : MediaLibraryService() {
                     session?.notifyChildrenChanged(IN_PROGRESS_ID, Int.MAX_VALUE, null)
                     session?.notifyChildrenChanged(NEW_ID, Int.MAX_VALUE, null)
                 }
+        }
+        // A subscription, refresh or played mark changes the lists, and those podcasts'
+        // episodes (05).
+        scope.launch {
+            podist.events.libraryChanges.collect { podcasts ->
+                val s = session ?: return@collect
+                listOf(PODCASTS_ID, NEW_ID, IN_PROGRESS_ID).forEach { s.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
+                podcasts.forEach { s.notifyChildrenChanged(BrowseTree.idOf(BrowseNode.Podcast(it)), Int.MAX_VALUE, null) }
+            }
         }
         // The skip buttons show the steps set (10).
         scope.launch {

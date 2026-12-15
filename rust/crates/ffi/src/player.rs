@@ -121,6 +121,9 @@ pub trait AppEvents: Send + Sync {
     fn playback_error(&self, item_id: Option<u64>, message: String);
     /// A skip landed on a silence (10): Kotlin gives a light haptic tick.
     fn smart_skip_landed(&self);
+    /// The library changed (a subscription, a refresh, a played mark): browsers (Android
+    /// Auto) reload its lists, and the episodes of `podcasts` (05).
+    fn library_changed(&self, podcasts: Vec<i64>);
 }
 
 pub type SinkFactory = Box<dyn Fn() -> Box<dyn Sink> + Send>;
@@ -452,7 +455,7 @@ impl Drop for Player {
 /// Calls into Kotlin. UniFFI turns an exception thrown by a callback without a `Result` into
 /// a panic; caught here so a bug in a listener can't kill the player thread (and with it
 /// every control).
-fn notify(callback: impl FnOnce()) {
+pub(crate) fn notify(callback: impl FnOnce()) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
 }
 

@@ -12,7 +12,7 @@ import io.github.podist.app.core.EpisodeTitles
 const val ROOT_ID = "root"
 const val IN_PROGRESS_ID = "in_progress"
 const val NEW_ID = "new"
-private const val PODCASTS_ID = "podcasts"
+const val PODCASTS_ID = "podcasts"
 private const val PODCAST_PREFIX = "podcast:"
 
 /** What the browse tree reads from Rust ([App]; a fake in tests). */
