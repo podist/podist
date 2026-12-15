@@ -184,6 +184,9 @@ private fun Root(app: PodistApplication) {
                     } else if (error == null && model != null && base == Screen.InProgress) {
                         // A lazy list of its own: not in the scrolling column.
                         InProgressScreen(app.core, model, app.events, controller, now?.mediaId)
+                    } else if (error == null && model != null && base == Screen.Licenses) {
+                        // A lazy list of its own (hundreds of entries).
+                        LicensesScreen()
                     } else if (error == null && model != null && base == Screen.Settings) {
                         // Its own scrolling column, under its list pickers.
                         SettingsScreen(app.core, model, app.events) { app.skipSettings.value = it }
@@ -203,7 +206,7 @@ private fun Root(app: PodistApplication) {
                                 base is Screen.SearchDetails -> SearchDetailsScreen(app.core, model, base.result)
                                 base is Screen.EpisodeDetails -> EpisodeDetailsScreen(app.core, model, controller, base.episode)
                                 base == Screen.More -> MoreScreen(model, style)
-                                base == Screen.About -> AboutScreen()
+                                base == Screen.About -> AboutScreen(model)
                                 base == Screen.AndroidAuto -> AndroidAutoScreen()
                             }
                         }
@@ -390,6 +393,7 @@ private fun depth(screen: Screen?): Int =
         null, Screen.Library -> 0
         is Screen.SearchDetails, is Screen.EpisodeDetails, Screen.Settings -> 2
         Screen.About, Screen.AndroidAuto -> 3
+        Screen.Licenses -> 4
         else -> 1
     }
 

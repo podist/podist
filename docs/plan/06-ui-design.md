@@ -157,7 +157,8 @@ no rounded corners. Touch targets ≥48 dp.
    To come: last download report.
 7. About: version, license (GPL-3.0), source code (github.com/podist/podist),
    report an issue (github.com/podist/podist/issues), Podcast Index credit (rows; links
-   open in the browser). Third-party licenses still to come (they need a generated list).
+   open in the browser), third-party licenses (D90: every Rust crate and Android library
+   shipped, with version and licenses; a tap shows the license text).
 
 Navigation: library is home; everything else is one level deep. Predictive back supported.
 Keep a 24 dp gutter at screen edges free of horizontal gestures so system back doesn't

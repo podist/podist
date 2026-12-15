@@ -168,6 +168,13 @@
     <string name="about_issue">report an issue</string>
     <string name="about_search">search</string>
     <string name="about_search_value">by Podcast Index, the open podcast directory</string>
+    <string name="about_licenses">third-party licenses</string>
+    <string name="about_licenses_value">the free software podist is built from</string>
+    <string name="licenses_title">licenses</string>
+    <string name="licenses_intro">podist is built from these, each under its own license. Tap one for its license text.</string>
+    <string name="licenses_rust">rust crates (%1$d)</string>
+    <string name="licenses_android">android libraries (%1$d)</string>
+    <string name="licenses_no_text">This one ships no license file; its license is the one named above.</string>
     <string name="auto_title">android auto</string>
     <string name="auto_help">Android Auto only shows apps from the Play Store unless you allow others. This is a one-time setup.\n\n1. Open Android Auto\'s settings. On Pixel: Settings › Apps › Android Auto › Additional settings in the app. On Samsung: Settings › Apps › Android Auto › Configure in Android Auto.\n\n2. Scroll down and tap \"Version\" about 10 times until developer mode turns on.\n\n3. Tap the ⋮ menu › Developer settings, and turn on \"Unknown sources\".\n\n4. Back in Android Auto settings, open \"Customize launcher\" and tick podist.\n\n5. Reconnect your phone to the car.\n\nMenu names vary by phone and Android Auto version.</string>
     <string name="auto_open">open android auto settings</string>

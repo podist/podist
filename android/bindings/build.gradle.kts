@@ -4,6 +4,8 @@
 // rustls-platform-verifier (D30).
 
 import org.gradle.process.ExecOperations
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import javax.inject.Inject
 
 plugins {
@@ -167,6 +169,118 @@ abstract class UniffiBindgenTask : DefaultTask() {
     }
 }
 
+/**
+ * The Rust crates the app ships, with their licenses (About › third-party licenses, 06): the
+ * normal dependencies of podist-ffi for Android, from `cargo metadata`, as an asset. Our own
+ * crates (path dependencies) aren't listed.
+ */
+abstract class RustLicensesTask : DefaultTask() {
+    @get:Inject abstract val exec: ExecOperations
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Internal abstract val rustDir: DirectoryProperty
+
+    @get:Internal abstract val searchPath: Property<String>
+
+    @get:Internal abstract val cargo: Property<String>
+
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val json = ByteArrayOutputStream()
+        exec.exec {
+            workingDir = rustDir.get().asFile
+            environment("PATH", searchPath.get())
+            standardOutput = json
+            commandLine(
+                cargo.get(),
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--filter-platform",
+                "aarch64-linux-android",
+            )
+        }
+        @Suppress("UNCHECKED_CAST")
+        val meta = groovy.json.JsonSlurper().parseText(json.toString()) as Map<String, Any?>
+        val packages = (meta["packages"] as List<Map<String, Any?>>).associateBy { it["id"] as String }
+        val nodes =
+            ((meta["resolve"] as Map<String, Any?>)["nodes"] as List<Map<String, Any?>>)
+                .associateBy { it["id"] as String }
+        // From podist-ffi, through normal dependencies only (not build or dev ones).
+        val root = packages.values.first { it["name"] == "podist-ffi" }["id"] as String
+        val seen = sortedSetOf<String>()
+        val todo = ArrayDeque(listOf(root))
+        while (todo.isNotEmpty()) {
+            val id = todo.removeFirst()
+            if (!seen.add(id)) continue
+            for (dep in nodes[id]?.get("deps") as List<Map<String, Any?>>? ?: emptyList()) {
+                val kinds = dep["dep_kinds"] as List<Map<String, Any?>>
+                if (kinds.any { it["kind"] == null }) todo.add(dep["pkg"] as String)
+            }
+        }
+        val listed =
+            seen
+                .mapNotNull { packages[it] }
+                .filter { it["source"] != null }
+                .sortedWith(compareBy({ (it["name"] as String).lowercase() }, { it["version"] as String }))
+        // Each crate's license files (MIT, BSD and Apache ask for their text with the
+        // software): LICENSE, LICENSE-MIT, COPYING, NOTICE and the like; shared texts stored
+        // once by their hash.
+        val licenseFile = Regex("(?i)^(licen[cs]e|copying|notice)([-._].*)?$")
+        val texts = sortedMapOf<String, String>()
+        val crates =
+            listed.map {
+                val dir = File(it["manifest_path"] as String).parentFile
+                val files =
+                    dir
+                        .listFiles()
+                        .orEmpty()
+                        .filter { f -> f.isFile && licenseFile.matches(f.name) }
+                        .sortedBy { f -> f.name }
+                val keys =
+                    files.map { f ->
+                        val text = f.readText()
+                        val key =
+                            MessageDigest
+                                .getInstance("SHA-256")
+                                .digest(text.toByteArray())
+                                .take(8)
+                                .joinToString("") { b -> "%02x".format(b) }
+                        texts[key] = text
+                        key
+                    }
+                mapOf(
+                    "name" to it["name"],
+                    "version" to it["version"],
+                    "license" to (it["license"] ?: ""),
+                    "repository" to (it["repository"] ?: ""),
+                    "texts" to keys,
+                )
+            }
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        out
+            .resolve("rust_licenses.json")
+            .writeText(groovy.json.JsonOutput.toJson(mapOf("crates" to crates, "texts" to texts)))
+    }
+}
+
+val rustLicenses =
+    tasks.register<RustLicensesTask>("rustLicenses") {
+        sources.from(rustSources)
+        rustDir.set(rustRoot)
+        searchPath.set(pathWithCargo())
+        cargo.set(cargoExecutable())
+        outputDir.set(layout.buildDirectory.dir("generated/rustLicenses"))
+    }
+
 val cargoNdk =
     tasks.register<CargoNdkTask>("cargoNdk") {
         sources.from(rustSources)
@@ -221,6 +335,7 @@ android {
 androidComponents {
     onVariants { variant ->
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoNdk, CargoNdkTask::outputDir)
+        variant.sources.assets?.addGeneratedSourceDirectory(rustLicenses, RustLicensesTask::outputDir)
         variant.sources.kotlin?.addGeneratedSourceDirectory(uniffiBindgen, UniffiBindgenTask::outputDir)
     }
 }

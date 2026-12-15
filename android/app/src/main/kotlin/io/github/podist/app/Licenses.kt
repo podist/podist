@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.podist.app
+
+import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mikepenz.aboutlibraries.Libs
+import com.mikepenz.aboutlibraries.util.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/** One thing the app ships, with its licenses' names and texts. */
+private data class Licensed(
+    val name: String,
+    val version: String,
+    val license: String,
+    val texts: List<String>,
+)
+
+/** The Rust crates (the bindings' build lists them, `rust_licenses.json`) and the Android libraries (AboutLibraries). */
+private data class Shipped(
+    val rust: List<Licensed>,
+    val android: List<Licensed>,
+)
+
+private fun load(context: Context): Shipped {
+    val rust =
+        context.assets.open("rust_licenses.json").use { input ->
+            val json = JSONObject(input.readBytes().decodeToString())
+            val texts = json.getJSONObject("texts")
+            val crates = json.getJSONArray("crates")
+            (0 until crates.length()).map { i ->
+                val c = crates.getJSONObject(i)
+                val keys = c.getJSONArray("texts")
+                Licensed(
+                    name = c.getString("name"),
+                    version = c.getString("version"),
+                    license = c.getString("license").ifEmpty { c.getString("repository") },
+                    texts = (0 until keys.length()).map { texts.getString(keys.getString(it)) },
+                )
+            }
+        }
+    val android =
+        Libs
+            .Builder()
+            .withContext(context)
+            .build()
+            .libraries
+            .map { lib ->
+                Licensed(
+                    name = lib.name,
+                    version = lib.artifactVersion.orEmpty(),
+                    license = lib.licenses.joinToString(" · ") { it.name },
+                    texts = lib.licenses.mapNotNull { it.licenseContent },
+                )
+            }.sortedBy { it.name.lowercase() }
+    return Shipped(rust, android)
+}
+
+/**
+ * About › third-party licenses (06): every Rust crate and Android library the app ships,
+ * with its version and licenses; a tap shows the license text.
+ */
+@Composable
+fun LicensesScreen() {
+    val context = LocalContext.current
+    val shipped by produceState<Shipped?>(null, context) {
+        value = withContext(Dispatchers.IO) { load(context.applicationContext) }
+    }
+    var open by remember { mutableStateOf<String?>(null) }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
+    ) {
+        item(key = "title") {
+            BasicText(stringResource(R.string.licenses_title), style = Type.title)
+            Spacer(Modifier.height(Space.rowGap))
+            BasicText(stringResource(R.string.licenses_intro), style = Type.body.copy(color = Palette.secondary))
+        }
+        val s = shipped ?: return@LazyColumn
+        for ((section, list) in listOf(R.string.licenses_rust to s.rust, R.string.licenses_android to s.android)) {
+            item(key = "section$section") {
+                Spacer(Modifier.height(Space.sectionGap))
+                BasicText(stringResource(section, list.size), style = Type.item.copy(color = accent))
+            }
+            items(list, key = { "$section:${it.name}:${it.version}" }) { l ->
+                val id = "$section:${l.name}:${l.version}"
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .tiltPressable(onClick = { open = if (open == id) null else id })
+                        .padding(vertical = 8.dp),
+                ) {
+                    BasicText(l.name, style = Type.item)
+                    BasicText(
+                        listOf(l.version, l.license).filter { it.isNotEmpty() }.joinToString(stringResource(R.string.list_separator)),
+                        style = Type.meta,
+                    )
+                    if (open == id) {
+                        val text = l.texts.joinToString("\n\n").ifEmpty { stringResource(R.string.licenses_no_text) }
+                        BasicText(
+                            text,
+                            style = Type.meta.copy(color = Palette.primary, fontSize = 11.sp),
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
