@@ -2,6 +2,7 @@
 package io.github.podist.app.playback
 
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PlayerState
@@ -46,6 +47,13 @@ internal fun shown(
         advancing = rust.state == PlaybackState.PLAYING && playWhenReady,
     )
 }
+
+/**
+ * A library episode arriving without its titles (Android Auto's legacy requests carry only
+ * the media id): they're read from the library before it's shown.
+ */
+internal fun needsTitles(item: MediaItem): Boolean =
+    episodeOf(item.mediaId) != null && (item.mediaMetadata.title == null || item.mediaMetadata.artist == null)
 
 /** The item id Media3 carries as the media id; null if it isn't one of ours. */
 internal fun itemIdOf(mediaId: String): ULong? = episodeOf(mediaId)?.toULong() ?: mediaId.toULongOrNull()

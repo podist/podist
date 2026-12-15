@@ -362,7 +362,8 @@ class RustPlayer(
         loadArtwork(next.mediaId)
         // Some controllers send only the media id (Android Auto through the legacy API):
         // the titles come from the library, or the notification and now playing show none.
-        if (next.mediaMetadata.title == null) loadTitles(next.mediaId)
+        // A safety net: the service fills them in first (PlaybackService.onAddMediaItems).
+        if (needsTitles(next)) loadTitles(next.mediaId)
         itemId = itemIdOf(next.mediaId) ?: 0uL
         startMs = if (startPositionMs == C.TIME_UNSET) 0L else startPositionMs
         startExplicit = startPositionMs != C.TIME_UNSET

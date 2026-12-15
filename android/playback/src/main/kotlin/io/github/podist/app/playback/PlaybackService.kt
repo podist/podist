@@ -408,7 +408,7 @@ class PlaybackService : MediaLibraryService() {
                 .singleOrNull()
                 ?.requestMetadata
                 ?.searchQuery
-                ?.let(::playFromSearch) ?: Futures.immediateFuture(
+                ?.let(::playFromSearch) ?: withTitles(
                 mediaItems.map { item ->
                     // Episodes need no URI: Rust finds their file or stream by id.
                     if (episodeOf(item.mediaId) != null) return@map item
@@ -416,6 +416,47 @@ class PlaybackService : MediaLibraryService() {
                     item.buildUpon().setUri(uri).build()
                 },
             )
+
+        /**
+         * Episodes sent without their titles (Android Auto's legacy requests: only the media
+         * id) get them, and their saved position to show while they open, from the library
+         * before Media3 shows them. A failed read leaves the item as it came.
+         */
+        private fun withTitles(items: List<MediaItem>): ListenableFuture<List<MediaItem>> {
+            val podist = service.application as PodistCore
+            if (!podist.ready || items.none(::needsTitles)) return Futures.immediateFuture(items)
+            val result = SettableFuture.create<List<MediaItem>>()
+            val job =
+                service.scope.launch {
+                    result.set(
+                        items.map { item ->
+                            val episode = episodeOf(item.mediaId)?.takeIf { needsTitles(item) } ?: return@map item
+                            val details =
+                                try {
+                                    podist.core.episodeDetails(episode)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    return@map item
+                                }
+                            item
+                                .buildUpon()
+                                .setMediaMetadata(
+                                    item.mediaMetadata
+                                        .buildUpon()
+                                        .setTitle(details.title)
+                                        .setArtist(details.podcastTitle)
+                                        .setExtras(Bundle().apply { putLong(EXTRA_POSITION, details.positionMs.toLong()) })
+                                        .build(),
+                                ).build()
+                        },
+                    )
+                }
+            job.invokeOnCompletion { cause ->
+                if (!result.isDone) result.setException(cause ?: UnsupportedOperationException("no answer"))
+            }
+            return result
+        }
 
         /**
          * Marks the episode playing played (D81) and moves on as if it had ended: its next
