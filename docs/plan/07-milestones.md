@@ -231,7 +231,13 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
 - [x] `new` list settings (user, 2026-12-15; D83): how many episodes to show and how new
       counts as new
 - [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
-- [ ] App icon and wordmark
+- [ ] App icon and wordmark (user, 2026-12-15: a lowercase "p" with a play button in its
+      negative space; design options to put to the user)
+- [ ] In progress in the app (user, 2026-12-15, after liking Android Auto's "In progress"):
+      a shortcut to an in-progress page on the `podcasts` view, and each podcast row shows
+      how many of its episodes are in progress (with "N new"); design to put to the user
+- [ ] Bug (user, 2026-12-15): after resuming on the phone once Android Auto disconnects,
+      the notification and now playing lose the episode's and podcast's titles (metadata)
 - [x] R8 minify verified on release build (2026-12-15: minified release on the emulator
       played, skipped to a silence with the haptic callback, opened settings; no missing
       classes)
@@ -243,7 +249,14 @@ Accept: release APK passes the full 08 checklist.
 ## M10 — Android Auto (after first release)
 - [x] `automotive_app_desc.xml` (pulled forward 2026-12-14 so the user can try it, D74)
 - [ ] Browse tree polish (notify on subscribe/refresh: done 2026-12-15), artwork
-      sizes for car screens
+      sizes for car screens. Bug (user, 2026-12-15): no artwork at all for podcasts or
+      episodes in Android Auto
+- [ ] Bug (user, 2026-12-15): the latest Darknet Diaries wouldn't play from Android Auto at
+      first; it did after playing another podcast and coming back (a first open or stream
+      start failing in the car path?)
+- [ ] Check (user, 2026-12-15: "hard to tell"): smart skip from Android Auto's controls:
+      which commands the car sends for back/forward, whether two quick presses count as a
+      double tap, and whether the tick or anything else shows a jump to a silence
 - [x] Voice search: "play X on podist" (D79) through the session's search item
       (`onAddMediaItems`) and the Assistant's `MEDIA_PLAY_FROM_SEARCH`; the Assistant intent
       checked on the emulator, Android Auto's in the DHU check below. Android Auto's search
