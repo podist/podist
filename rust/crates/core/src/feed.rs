@@ -218,6 +218,80 @@ fn rss_enclosure(e: &quick_xml::events::BytesStart) -> Option<Enclosure> {
     })
 }
 
+/// The feed a web page names (03: subscribing by a podcast's site): the first
+/// `<link rel="alternate">` of type RSS, else Atom, its `href` resolved against `page`.
+#[must_use]
+pub fn discover(html: &[u8], page: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(html);
+    let lower = text.to_ascii_lowercase();
+    let base = reqwest::Url::parse(page).ok()?;
+    let mut atom = None;
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("<link") {
+        let start = at + i;
+        let end = lower[start..].find('>').map_or(lower.len(), |e| start + e);
+        at = end;
+        let tag = &text[start + 5..end];
+        let attrs = tag_attributes(tag);
+        let get = |name: &str| {
+            attrs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        };
+        let alternate = get("rel").is_some_and(|r| {
+            r.split_ascii_whitespace()
+                .any(|w| w.eq_ignore_ascii_case("alternate"))
+        });
+        let kind = get("type").map(str::to_ascii_lowercase);
+        let Some(href) = get("href").filter(|_| alternate) else {
+            continue;
+        };
+        let Ok(url) = base.join(href.trim()) else {
+            continue;
+        };
+        if !matches!(url.scheme(), "http" | "https") {
+            continue;
+        }
+        match kind.as_deref() {
+            Some("application/rss+xml") => return Some(url.into()),
+            Some("application/atom+xml") if atom.is_none() => atom = Some(url.into()),
+            _ => {}
+        }
+    }
+    atom
+}
+
+/// An HTML tag's attributes (`name="v"`, `name='v'`, `name=v`), entities `&amp;` decoded.
+fn tag_attributes(tag: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = tag;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        let Some(eq) = rest.find('=') else {
+            return out;
+        };
+        let name = rest[..eq].trim().to_owned();
+        let after = rest[eq + 1..].trim_start();
+        let (value, next) = if let Some(q @ ('"' | '\'')) = after.chars().next() {
+            let body = &after[1..];
+            let close = body.find(q).unwrap_or(body.len());
+            (&body[..close], body.get(close + 1..).unwrap_or(""))
+        } else {
+            let stop = after.find(char::is_whitespace).unwrap_or(after.len());
+            (&after[..stop], &after[stop..])
+        };
+        // A name with spaces holds a bare attribute before it (`async rel=…`): its last word.
+        let name = name
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        out.push((name, value.replace("&amp;", "&")));
+        rest = next;
+    }
+}
+
 /// How playable an enclosure is by its type: audio, then video, then untyped or other;
 /// `None` for an image or text.
 fn rank(e: &Enclosure) -> Option<u8> {
@@ -698,5 +772,40 @@ mod tests {
         let f = parse(xml.as_bytes()).unwrap();
         assert_eq!(f.title, "");
         assert_eq!(f.episodes.len(), 1);
+    }
+
+    #[test]
+    fn a_web_page_names_its_feed() {
+        let page = "https://show.example/about/";
+        let html = br#"<html><head>
+            <link rel="stylesheet" href="/s.css">
+            <LINK REL="alternate" TYPE="application/atom+xml" HREF="atom.xml">
+            <link data-x rel='Alternate  home' type='application/rss+xml' href='/feed?a=1&amp;b=2'/>
+            </head></html>"#;
+        assert_eq!(
+            discover(html, page).as_deref(),
+            Some("https://show.example/feed?a=1&b=2"),
+            "RSS first, relative to the page"
+        );
+        let atom = br#"<link rel="alternate" type="application/atom+xml" href="atom.xml">"#;
+        assert_eq!(
+            discover(atom, page).as_deref(),
+            Some("https://show.example/about/atom.xml")
+        );
+        let none = br#"<link rel="alternate" type="text/html" href="x"><link href=y type=application/rss+xml>
+            <link rel=alternate type=application/rss+xml href="javascript:x">"#;
+        assert_eq!(discover(none, page), None);
+        assert_eq!(
+            discover(
+                b"<link rel=alternate type=application/rss+xml href=f>",
+                "nonsense"
+            ),
+            None
+        );
+        assert_eq!(
+            discover(b"<link rel=alternate type=application/rss+xml href=f", page).as_deref(),
+            Some("https://show.example/about/f"),
+            "an unclosed tag still reads"
+        );
     }
 }

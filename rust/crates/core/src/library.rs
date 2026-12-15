@@ -17,6 +17,10 @@ use crate::net::{Fetched, Http, NetError, Validators};
 use crate::policy::{EpisodeInfo, EpisodeOrder, effective_order, in_order, next_episode};
 use crate::stream::{Cancel, End, Frontier, PartFileSource};
 
+/// A fetched feed (parsed, validators, URL), or why it isn't one and the feed a web page
+/// names.
+type Fetched2 = Result<(ParsedFeed, Validators, String), (FeedError, Option<String>)>;
+
 mod housekeeping;
 mod smart_skip;
 pub use housekeeping::{DownloadSettings, PlanReport};
@@ -860,20 +864,15 @@ impl Library {
         if let Some(id) = self.with_db(|db| find(db, url))? {
             return Ok(id);
         }
-        let Fetched::Body {
-            body,
-            validators,
-            moved_to,
-        } = self
-            .http
-            .get_conditional(url, &Validators::default())
-            .await?
-        else {
-            // Without validators a 304 makes no sense: treat it as the error it is.
-            return Err(NetError::Status(304).into());
+        let (parsed, validators, fetched_url) = match self.fetch_feed(url).await? {
+            Ok(found) => found,
+            // A web page that names its feed (03): that feed, once.
+            Err((_, Some(feed_url))) => match self.fetch_feed(&feed_url).await? {
+                Ok(found) => found,
+                Err((e, _)) => return Err(e.into()),
+            },
+            Err((e, None)) => return Err(e.into()),
         };
-        let parsed = feed::parse(&body)?;
-        let fetched_url = moved_to.unwrap_or_else(|| url.to_owned());
         let feed_url = match self.announced_move(&parsed, &fetched_url).await {
             Some(to) => to,
             None => fetched_url,
@@ -905,6 +904,31 @@ impl Library {
 
     /// The feed's `itunes:new-feed-url`, if it names another http(s) URL that serves a feed
     /// right now. Moving to anything else could break the subscription for good.
+    /// Fetches and parses the feed at `url`: the feed, its validators and the URL it came
+    /// from (after redirects). Not a feed: the error, and the feed a web page names, if any.
+    ///
+    /// # Errors
+    /// If it can't be fetched.
+    async fn fetch_feed(&self, url: &str) -> Result<Fetched2, LibraryError> {
+        let Fetched::Body {
+            body,
+            validators,
+            moved_to,
+        } = self
+            .http
+            .get_conditional(url, &Validators::default())
+            .await?
+        else {
+            // Without validators a 304 makes no sense: treat it as the error it is.
+            return Err(NetError::Status(304).into());
+        };
+        let fetched_url = moved_to.unwrap_or_else(|| url.to_owned());
+        Ok(match feed::parse(&body) {
+            Ok(parsed) => Ok((parsed, validators, fetched_url)),
+            Err(e) => Err((e, feed::discover(&body, &fetched_url))),
+        })
+    }
+
     async fn announced_move(&self, feed: &ParsedFeed, current: &str) -> Option<String> {
         let to = feed.new_feed_url.as_deref()?;
         let url = reqwest::Url::parse(to).ok()?;
@@ -2210,6 +2234,30 @@ mod tests {
         lib.set_accent("blue").unwrap();
         lib.set_accent("lime").unwrap();
         assert_eq!(lib.accent().unwrap().as_deref(), Some("lime"));
+    }
+
+    #[tokio::test]
+    async fn subscribing_to_a_web_page_subscribes_to_the_feed_it_names() {
+        let page = "<html><head><link rel=\"alternate\" type=\"application/rss+xml\" \
+                    href=\"/feed.xml\"></head><body>Show</body></html>";
+        let (url, _server) = serve_seq(vec![
+            response("200 OK", "Content-Type: text/html\r\n", page),
+            ok(&feed_xml(&[("a", "A")], "")),
+            response("200 OK", "", "<html>no feed here</html>"),
+        ])
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&format!("{url}/site")).await.unwrap();
+        let podcasts = lib.podcasts().unwrap();
+        assert_eq!(podcasts.len(), 1);
+        assert_eq!(
+            (podcasts[0].id, podcasts[0].feed_url.as_str()),
+            (id, &*format!("{url}/feed.xml"))
+        );
+        assert!(matches!(
+            lib.subscribe(&format!("{url}/other")).await,
+            Err(LibraryError::Feed(_))
+        ));
     }
 
     #[tokio::test]
