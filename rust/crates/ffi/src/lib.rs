@@ -606,6 +606,22 @@ fn smart_skip(library: &Arc<Library>, silences: &Arc<Silences>) -> player::Smart
     }
 }
 
+/// Tells Kotlin the library changed for `podcasts` when dropped: at the end of a task, or
+/// when it's stopped part way (05).
+struct Changed {
+    events: Arc<dyn AppEvents>,
+    podcasts: Vec<i64>,
+}
+
+impl Drop for Changed {
+    fn drop(&mut self) {
+        if !self.podcasts.is_empty() {
+            let podcasts = std::mem::take(&mut self.podcasts);
+            player::notify(|| self.events.library_changed(podcasts));
+        }
+    }
+}
+
 /// The analysis's view of the library (10).
 struct LibraryStore(Arc<Library>);
 
@@ -917,54 +933,56 @@ impl App {
     /// [`AppError::NotAFeed`] if it isn't OPML; [`AppError::Internal`] if the library fails.
     pub async fn import_opml(&self, xml: String) -> Result<OpmlImport, AppError> {
         let library = Arc::clone(&self.library);
-        let report = self
-            .run(async move {
-                let urls = podist_core::opml::feeds(&xml)
-                    .map_err(|e| AppError::NotAFeed(e.to_string()))?;
-                let before: Vec<library::Podcast> = library.podcasts()?;
-                let ids: std::collections::HashSet<i64> = before.iter().map(|p| p.id).collect();
-                let (old, new): (Vec<String>, Vec<String>) = urls
-                    .into_iter()
-                    .partition(|u| before.iter().any(|p| &p.feed_url == u));
-                let gate = Arc::new(tokio::sync::Semaphore::new(IMPORT_AT_ONCE));
-                let mut tasks = tokio::task::JoinSet::new();
-                for url in new {
-                    let (library, gate) = (Arc::clone(&library), Arc::clone(&gate));
-                    tasks.spawn(async move {
-                        let _turn = gate.acquire_owned().await;
-                        let result = library.subscribe(&url).await;
-                        (url, result.map_err(|e| AppError::from(e).to_string()))
-                    });
-                }
-                let mut report = OpmlImport {
-                    added: 0,
-                    already: u32::try_from(old.len()).unwrap_or(u32::MAX),
-                    failed: Vec::new(),
-                };
-                // A feed found under another URL (moved, redirected, listed twice) isn't new.
-                let mut added = std::collections::HashSet::new();
-                while let Some(done) = tasks.join_next().await {
-                    match done {
-                        Ok((_, Ok(id))) if !ids.contains(&id) && added.insert(id) => {
-                            report.added += 1;
-                        }
-                        Ok((_, Ok(_))) => report.already += 1,
-                        Ok((url, Err(reason))) => report.failed.push(FailedImport { url, reason }),
-                        // Not one feed's: the others go on.
-                        Err(e) => report.failed.push(FailedImport {
-                            url: String::new(),
-                            reason: format!("task failed: {e}"),
-                        }),
+        let events = Arc::clone(&self.events);
+        self.run(async move {
+            // Told when the task ends, also if it's stopped part way.
+            let mut changed = Changed {
+                events,
+                podcasts: Vec::new(),
+            };
+            let urls =
+                podist_core::opml::feeds(&xml).map_err(|e| AppError::NotAFeed(e.to_string()))?;
+            let before: Vec<library::Podcast> = library.podcasts()?;
+            let ids: std::collections::HashSet<i64> = before.iter().map(|p| p.id).collect();
+            let (old, new): (Vec<String>, Vec<String>) = urls
+                .into_iter()
+                .partition(|u| before.iter().any(|p| &p.feed_url == u));
+            let gate = Arc::new(tokio::sync::Semaphore::new(IMPORT_AT_ONCE));
+            let mut tasks = tokio::task::JoinSet::new();
+            for url in new {
+                let (library, gate) = (Arc::clone(&library), Arc::clone(&gate));
+                tasks.spawn(async move {
+                    let _turn = gate.acquire_owned().await;
+                    let result = library.subscribe(&url).await;
+                    (url, result.map_err(|e| AppError::from(e).to_string()))
+                });
+            }
+            let mut report = OpmlImport {
+                added: 0,
+                already: u32::try_from(old.len()).unwrap_or(u32::MAX),
+                failed: Vec::new(),
+            };
+            // A feed found under another URL (moved, redirected, listed twice) isn't new.
+            let mut added = std::collections::HashSet::new();
+            while let Some(done) = tasks.join_next().await {
+                match done {
+                    Ok((_, Ok(id))) if !ids.contains(&id) && added.insert(id) => {
+                        report.added += 1;
+                        changed.podcasts.push(id);
                     }
+                    Ok((_, Ok(_))) => report.already += 1,
+                    Ok((url, Err(reason))) => report.failed.push(FailedImport { url, reason }),
+                    // Not one feed's: the others go on.
+                    Err(e) => report.failed.push(FailedImport {
+                        url: String::new(),
+                        reason: format!("task failed: {e}"),
+                    }),
                 }
-                report.failed.sort_by(|a, b| a.url.cmp(&b.url));
-                Ok(report)
-            })
-            .await?;
-        if report.added > 0 {
-            self.library_changed(self.all_podcasts());
-        }
-        Ok(report)
+            }
+            report.failed.sort_by(|a, b| a.url.cmp(&b.url));
+            Ok(report)
+        })
+        .await
     }
 
     /// Every subscription as an OPML file's text, for another app (R8).
@@ -1001,13 +1019,6 @@ impl App {
     /// Tells Kotlin the library changed (05: browsers reload).
     fn library_changed(&self, podcasts: Vec<i64>) {
         player::notify(|| self.events.library_changed(podcasts));
-    }
-
-    /// Every podcast's id, for a change that may touch them all.
-    fn all_podcasts(&self) -> Vec<i64> {
-        self.library
-            .podcasts()
-            .map_or_else(|_| Vec::new(), |ps| ps.into_iter().map(|p| p.id).collect())
     }
 
     /// The path of a podcast's artwork file at `size`, fetched and stored the first time
@@ -1343,7 +1354,8 @@ impl App {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(library.unsubscribe(podcast)?))
             .await?;
-        self.library_changed(Vec::new());
+        // Its node too: a browser showing it finds it gone.
+        self.library_changed(vec![podcast]);
         Ok(())
     }
 
@@ -1383,6 +1395,7 @@ impl App {
         self.blocking(move || Ok(library.set_episode_order(podcast, order.map(Into::into))?))
             .await?;
         self.player.recheck_next();
+        self.library_changed(vec![podcast]);
         Ok(())
     }
 
@@ -1536,8 +1549,11 @@ impl App {
     /// If the library fails.
     pub async fn mark_played(&self, episode: i64, played: bool) -> Result<(), AppError> {
         let library = Arc::clone(&self.library);
-        let podcast = self.library.podcast_of(episode).ok();
-        self.blocking(move || Ok(library.mark_played(episode, played)?))
+        let podcast = self
+            .blocking(move || {
+                library.mark_played(episode, played)?;
+                Ok(library.podcast_of(episode).ok())
+            })
             .await?;
         self.player.recheck_next();
         self.library_changed(podcast.into_iter().collect());
@@ -1614,18 +1630,29 @@ impl App {
     /// Only if the library can't be read; feeds that fail are counted in the report.
     pub async fn refresh_all(&self) -> Result<RefreshReport, AppError> {
         let library = Arc::clone(&self.library);
-        let report = self
+        let (report, touched) = self
             .run(async move {
-                let r = library.refresh_all().await?;
+                let r = Arc::clone(&library).refresh_all().await?;
                 let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-                Ok(RefreshReport {
+                // Browsers reload only if something changed: every podcast may have.
+                let touched = if r.updated > 0 || r.new_episodes > 0 {
+                    library
+                        .podcasts()
+                        .map_or_else(|_| Vec::new(), |ps| ps.into_iter().map(|p| p.id).collect())
+                } else {
+                    Vec::new()
+                };
+                let report = RefreshReport {
                     updated: count(r.updated),
                     new_episodes: count(r.new_episodes),
                     failed: count(r.failed.len()),
-                })
+                };
+                Ok((report, touched))
             })
             .await?;
-        self.library_changed(self.all_podcasts());
+        if !touched.is_empty() {
+            self.library_changed(touched);
+        }
         Ok(report)
     }
 
@@ -3048,7 +3075,11 @@ mod tests {
         // Browsers are told: the subscription, then the import's podcasts.
         let changed = events.changed.lock().unwrap().clone();
         assert_eq!(changed.len(), 2);
-        assert_eq!((changed[0].len(), changed[1].len()), (1, 3));
+        assert_eq!(
+            (changed[0].len(), changed[1].len()),
+            (1, 2),
+            "the ones added"
+        );
         let out = app.export_opml().await.unwrap();
         let mut urls = podist_core::opml::feeds(&out).unwrap();
         urls.sort();
