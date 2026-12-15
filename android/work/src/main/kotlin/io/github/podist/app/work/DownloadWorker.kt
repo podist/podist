@@ -79,8 +79,7 @@ class DownloadWorker(
 }
 
 /** Free space where episodes are downloaded (the plan keeps 1 GB of it free). */
-internal fun freeBytes(podist: PodistCore): ULong =
-    StatFs(podist.downloadDir.apply { mkdirs() }.path).availableBytes.coerceAtLeast(0).toULong()
+fun freeBytes(podist: PodistCore): ULong = StatFs(podist.downloadDir.apply { mkdirs() }.path).availableBytes.coerceAtLeast(0).toULong()
 
 /**
  * Whether this work's network is metered (mobile data: only the next episode, 04). The
@@ -91,4 +90,13 @@ internal fun Network?.isMetered(context: Context): Boolean {
     val network = this ?: manager.activeNetwork ?: return true
     val capabilities = manager.getNetworkCapabilities(network) ?: return true
     return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+}
+
+/**
+ * Whether the device's network now is metered, or null with no network: the download
+ * status's view (D91).
+ */
+fun Context.meteredNow(): Boolean? {
+    val network = getSystemService(ConnectivityManager::class.java)?.activeNetwork ?: return null
+    return network.isMetered(this)
 }

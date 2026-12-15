@@ -184,6 +184,9 @@ private fun Root(app: PodistApplication) {
                     } else if (error == null && model != null && base == Screen.InProgress) {
                         // A lazy list of its own: not in the scrolling column.
                         InProgressScreen(app.core, model, app.events, controller, now?.mediaId)
+                    } else if (error == null && model != null && base == Screen.DownloadStatus) {
+                        // A lazy list of its own (every download and wanted episode).
+                        DownloadStatusScreen(app.core, model)
                     } else if (error == null && model != null && base == Screen.Licenses) {
                         // A lazy list of its own (hundreds of entries).
                         LicensesScreen()
@@ -392,7 +395,7 @@ private fun depth(screen: Screen?): Int =
     when (screen) {
         null, Screen.Library -> 0
         is Screen.SearchDetails, is Screen.EpisodeDetails, Screen.Settings -> 2
-        Screen.About, Screen.AndroidAuto -> 3
+        Screen.About, Screen.AndroidAuto, Screen.DownloadStatus -> 3
         Screen.Licenses -> 4
         else -> 1
     }

@@ -154,7 +154,9 @@ no rounded corners. Touch targets ≥48 dp.
    on asks for Android's permission, refused stays off); a podcast's settings then show
    "notify about new episodes" (off by default). The notification: "4 new episodes" over the
    podcasts' names, a tap opens `new`.
-   To come: last download report.
+   `downloads` ends with "download status" (D91): its own screen, three sections
+   (downloaded, with space used of the limit; will download; waiting), each episode with
+   its podcast and reason.
 7. About: version, license (GPL-3.0), source code (github.com/podist/podist),
    report an issue (github.com/podist/podist/issues), Podcast Index credit (rows; links
    open in the browser), third-party licenses (D90: every Rust crate and Android library
