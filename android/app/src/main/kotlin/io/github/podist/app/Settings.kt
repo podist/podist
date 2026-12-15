@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -21,12 +23,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.OpmlImport
 import io.github.podist.app.core.SkipSettings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.text.NumberFormat
 
 /** Fixed skip steps' choices, in seconds (10). */
@@ -87,7 +95,17 @@ fun SettingsScreen(
         }
     }
     Box(Modifier.fillMaxSize()) {
-        skip?.let { s -> SkipSection(s, ::change) { picking = it } }
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
+        ) {
+            BasicText(stringResource(R.string.settings_title), style = Type.title)
+            skip?.let { s -> SkipSection(s, ::change) { picking = it } }
+            Spacer(Modifier.height(Space.sectionGap))
+            OpmlSection(core, model) { error = it }
+        }
         FailureToast(error) { error = null }
         picking?.let { p ->
             ListPicker(p.title, p.options, p.selected, pick = {
@@ -120,13 +138,7 @@ private fun SkipSection(
     }
     val seconds: @Composable (ULong) -> String = { secondsText((it / 1000uL).toUInt()) }
     val ms = { list: List<ULong> -> list.map { it * 1000uL } }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
-    ) {
-        BasicText(stringResource(R.string.settings_title), style = Type.title)
+    Column {
         Spacer(Modifier.height(Space.rowGap))
         BasicText(stringResource(R.string.settings_skip), style = Type.item.copy(color = accent))
         Choice(stringResource(R.string.setting_back_step), s.backMs, ms(STEPS), seconds) { s.copy(backMs = it) }
@@ -149,6 +161,93 @@ private fun SkipSection(
         BasicText(stringResource(R.string.settings_skip_help), style = Type.body.copy(color = Palette.secondary))
     }
 }
+
+/**
+ * OPML (R8): import subscribes to every podcast in a file another app exported; export
+ * saves the subscriptions for one. Files come and go through the system's file picker.
+ */
+@Composable
+private fun OpmlSection(
+    core: App,
+    model: LibraryModel,
+    failed: (Notice.Failed) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
+    var imported by remember { mutableStateOf<OpmlImport?>(null) }
+    var notOpml by remember { mutableStateOf(false) }
+    var exported by remember { mutableStateOf(false) }
+    val open =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            importing = true
+            notOpml = false
+            imported = null
+            scope.launch {
+                try {
+                    val xml =
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
+                        }.orEmpty()
+                    imported = core.importOpml(xml)
+                    model.reload()
+                } catch (e: AppException.NotAFeed) {
+                    notOpml = true
+                } catch (e: AppException) {
+                    failed(Notice.Failed(e.failure(), e.message.orEmpty()))
+                } catch (e: IOException) {
+                    failed(Notice.Failed(Failure.INTERNAL, e.message.orEmpty()))
+                }
+                importing = false
+            }
+        }
+    val save =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(OPML_TYPE)) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                try {
+                    val xml = core.exportOpml()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(xml.encodeToByteArray()) }
+                    }
+                    exported = true
+                } catch (e: AppException) {
+                    failed(Notice.Failed(e.failure(), e.message.orEmpty()))
+                } catch (e: IOException) {
+                    failed(Notice.Failed(Failure.INTERNAL, e.message.orEmpty()))
+                }
+            }
+        }
+    BasicText(stringResource(R.string.settings_podcasts), style = Type.item.copy(color = accent))
+    val result =
+        when {
+            importing -> stringResource(R.string.opml_importing)
+            notOpml -> stringResource(R.string.opml_not_opml)
+            else ->
+                imported?.let { r ->
+                    val parts =
+                        listOfNotNull(
+                            pluralStringResource(R.plurals.opml_added, r.added.toInt(), r.added.toInt()),
+                            r.already.takeIf { it > 0u }?.let { pluralStringResource(R.plurals.opml_already, it.toInt(), it.toInt()) },
+                            r.failed.size
+                                .takeIf { it > 0 }
+                                ?.let { pluralStringResource(R.plurals.opml_failed, it, it) },
+                        )
+                    parts.joinToString(" · ")
+                } ?: stringResource(R.string.opml_import_hint)
+        }
+    SettingRow(stringResource(R.string.opml_import), result) {
+        if (!importing) open.launch(arrayOf("text/x-opml", "text/xml", "application/xml", "application/octet-stream", "*/*"))
+    }
+    SettingRow(
+        stringResource(R.string.opml_export),
+        stringResource(if (exported) R.string.opml_exported else R.string.opml_export_hint),
+    ) { save.launch(OPML_NAME) }
+}
+
+private const val OPML_TYPE = "text/x-opml"
+private const val OPML_NAME = "podist.opml"
 
 /** A setting: its name, its value under it; a tap changes it. */
 @Composable

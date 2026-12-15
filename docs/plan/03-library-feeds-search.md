@@ -187,7 +187,9 @@ There is no global queue: each podcast continues to its own next episode.
 - Paste a URL. If not a feed, try `<link rel="alternate" type="application/rss+xml">`
   discovery on the HTML page, then Apple Podcasts links via Podcast Index
   `/podcasts/byitunesid`. No requests go to Apple.
-- OPML import (subscribe to each outline) and export (all subscriptions).
+- OPML import (subscribe to each outline with an `xmlUrl`, however nested, 4 at a time;
+  ones already subscribed aren't fetched; reports added / already / failed) and export
+  (all subscriptions, OPML 2.0). Files go through the system file picker (SAF).
 
 ## Search (R7, L6)
 - Podcast Index `/search/byterm` with a read-only app key committed in source (standard

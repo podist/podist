@@ -220,7 +220,7 @@ Accept: on 5 test episodes, double tap never jumps further than the setting, nev
 mid-word (manual check of 20 jumps), and falls back to the fixed step when no silence qualifies.
 
 ## M9 — Release prep
-- [ ] OPML import/export
+- [x] OPML import/export
 - [ ] Settings and About complete
 - [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
 - [ ] App icon and wordmark

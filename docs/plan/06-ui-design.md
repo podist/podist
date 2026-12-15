@@ -131,8 +131,10 @@ no rounded corners. Touch targets ≥48 dp.
    forward (same), smart single tap (on/off), single tap goes up to (15 s – 2 min), double
    tap goes up to (30 s – 5 min), shortest pause (0.3 – 1.5 s), and a line of help. The
    notification's skip icons show the steps (Media3 has 5, 10, 15 and 30 s; others plain).
-   To come: storage cap, mobile data, accent, equalizer, last download report, OPML
-   import/export, android auto (help), about.
+   `podcasts`: import from OPML (the result in its value line: added · already here ·
+   couldn't be read), export to OPML (the system's save picker, `podist.opml`).
+   To come: storage cap, mobile data, accent, equalizer, last download report,
+   android auto (help), about.
 7. About: version, license (GPL-3.0), source code (github.com/podist/podist),
    report an issue (github.com/podist/podist/issues), Podcast Index credit,
    third-party licenses.

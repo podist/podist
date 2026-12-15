@@ -306,6 +306,26 @@ pub struct FailedDownload {
     pub reason: String,
 }
 
+/// What an OPML import did (R8).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OpmlImport {
+    /// Podcasts subscribed to now.
+    pub added: u32,
+    /// Feeds in the file already subscribed to.
+    pub already: u32,
+    /// Feeds that couldn't be subscribed to, and why.
+    pub failed: Vec<FailedImport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FailedImport {
+    pub url: String,
+    pub reason: String,
+}
+
+/// How many feeds an OPML import fetches at once.
+const IMPORT_AT_ONCE: usize = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct SkippedDownload {
     pub episode: i64,
@@ -887,6 +907,67 @@ impl App {
     /// The last published state (doesn't wait for the player).
     pub fn player_state(&self) -> PlayerState {
         self.player.state()
+    }
+
+    /// Subscribes to every feed in an OPML file's text (R8), a few at a time. Feeds already
+    /// subscribed to aren't fetched again.
+    ///
+    /// # Errors
+    /// [`AppError::NotAFeed`] if it isn't OPML; [`AppError::Internal`] if the library fails.
+    pub async fn import_opml(&self, xml: String) -> Result<OpmlImport, AppError> {
+        let urls = podist_core::opml::feeds(&xml).map_err(|e| AppError::NotAFeed(e.to_string()))?;
+        let library = Arc::clone(&self.library);
+        self.run(async move {
+            let have: Vec<String> = library
+                .podcasts()?
+                .into_iter()
+                .map(|p| p.feed_url)
+                .collect();
+            let (old, new): (Vec<String>, Vec<String>) =
+                urls.into_iter().partition(|u| have.contains(u));
+            let gate = Arc::new(tokio::sync::Semaphore::new(IMPORT_AT_ONCE));
+            let mut tasks = tokio::task::JoinSet::new();
+            for url in new {
+                let (library, gate) = (Arc::clone(&library), Arc::clone(&gate));
+                tasks.spawn(async move {
+                    let _turn = gate.acquire_owned().await;
+                    let result = library.subscribe(&url).await;
+                    (url, result.map_err(|e| AppError::from(e).to_string()))
+                });
+            }
+            let mut report = OpmlImport {
+                added: 0,
+                already: u32::try_from(old.len()).unwrap_or(u32::MAX),
+                failed: Vec::new(),
+            };
+            while let Some(done) = tasks.join_next().await {
+                match done {
+                    Ok((_, Ok(_))) => report.added += 1,
+                    Ok((url, Err(reason))) => report.failed.push(FailedImport { url, reason }),
+                    Err(e) => return Err(AppError::Internal(format!("task failed: {e}"))),
+                }
+            }
+            report.failed.sort_by(|a, b| a.url.cmp(&b.url));
+            Ok(report)
+        })
+        .await
+    }
+
+    /// Every subscription as an OPML file's text, for another app (R8).
+    ///
+    /// # Errors
+    /// [`AppError::Internal`] if the library fails.
+    pub async fn export_opml(&self) -> Result<String, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            let list: Vec<(String, String)> = library
+                .podcasts()?
+                .into_iter()
+                .map(|p| (p.title, p.feed_url))
+                .collect();
+            Ok(podist_core::opml::export(&list))
+        })
+        .await
     }
 
     /// Subscribes to the feed at `url` (or finds it already subscribed) and returns its id.
@@ -2875,6 +2956,41 @@ mod tests {
         w.extend_from_slice(&data.to_le_bytes());
         w.resize(w.len() + data as usize, 0);
         w
+    }
+
+    /// OPML (R8): an import subscribes to what's new in it and reports the rest; an export
+    /// lists every subscription.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn opml_import_and_export() {
+        let base = serve_raw(|base| (0..3).map(|_| Some(feed_bytes(base))).collect()).await;
+        let app = app();
+        app.subscribe(format!("{base}/one")).await.unwrap();
+        let opml = format!(
+            "<opml version=\"2.0\"><body><outline text=\"x\">\
+             <outline xmlUrl=\"{base}/one\"/><outline xmlUrl=\"{base}/two\"/>\
+             <outline xmlUrl=\"{base}/three\"/><outline xmlUrl=\"http://127.0.0.1:1/gone\"/>\
+             </outline></body></opml>"
+        );
+        let report = app.import_opml(opml).await.unwrap();
+        assert_eq!((report.added, report.already), (2, 1));
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].url, "http://127.0.0.1:1/gone");
+        assert_eq!(app.podcasts().await.unwrap().len(), 3);
+        let out = app.export_opml().await.unwrap();
+        let mut urls = podist_core::opml::feeds(&out).unwrap();
+        urls.sort();
+        assert_eq!(
+            urls,
+            [
+                format!("{base}/one"),
+                format!("{base}/three"),
+                format!("{base}/two")
+            ]
+        );
+        assert!(matches!(
+            app.import_opml("<rss/>".into()).await,
+            Err(AppError::NotAFeed(_))
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
