@@ -2712,6 +2712,14 @@ mod tests {
         lib.set_podcast_downloads(id, false, 0).unwrap();
         assert_eq!(lib.podcast_downloads(id).unwrap(), (false, 1));
         lib.set_podcast_downloads(id, true, 3).unwrap();
+        let mut zero = lib.download_settings().unwrap();
+        zero.keep_default = 0;
+        lib.set_download_settings(zero).unwrap();
+        assert_eq!(
+            lib.download_settings().unwrap().keep_default,
+            1,
+            "at least one"
+        );
         assert!(matches!(
             lib.podcast_downloads(999),
             Err(LibraryError::NotFound)

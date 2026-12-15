@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -55,6 +56,7 @@ import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.PodcastSettings
 import io.github.podist.app.core.PodcastSummary
 import io.github.podist.app.playback.PlayerEvents
+import io.github.podist.app.work.DownloadWorker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -508,8 +510,13 @@ private fun SettingsPage(
                 },
             )
         }
+        val context = LocalContext.current.applicationContext
         SettingRow(stringResource(R.string.setting_auto_download), onOff(s.autoDownload)) {
-            change { core.setPodcastDownloads(podcast, !s.autoDownload, s.keepDownloaded) }
+            change {
+                core.setPodcastDownloads(podcast, !s.autoDownload, s.keepDownloaded)
+                // What's wanted changed: the plan runs now, not at the next refresh.
+                DownloadWorker.start(context)
+            }
         }
         // How many only matters while it downloads automatically.
         if (s.autoDownload) {
@@ -518,7 +525,10 @@ private fun SettingsPage(
             SettingRow(keepTitle, keepText(s.keepDownloaded)) {
                 open(
                     Picking(keepTitle, keepNames, KEEPS.indexOf(s.keepDownloaded)) { i ->
-                        change { core.setPodcastDownloads(podcast, true, KEEPS[i]) }
+                        change {
+                            core.setPodcastDownloads(podcast, true, KEEPS[i])
+                            DownloadWorker.start(context)
+                        }
                     },
                 )
             }

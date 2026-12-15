@@ -38,6 +38,7 @@ import io.github.podist.app.core.DownloadSettings
 import io.github.podist.app.core.NewListSettings
 import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.playback.PlayerEvents
+import io.github.podist.app.work.DownloadWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -312,6 +313,7 @@ private fun DownloadsSection(
     var settings by remember { mutableStateOf<DownloadSettings?>(null) }
     val scope = rememberCoroutineScope()
     val writes = remember { Mutex() }
+    val context = LocalContext.current.applicationContext
     LaunchedEffect(Unit) {
         try {
             settings = core.downloadSettings()
@@ -327,6 +329,10 @@ private fun DownloadsSection(
             writes.withLock {
                 try {
                     core.setDownloadSettings(new)
+                    // Less room: make it now, not at the next start.
+                    if (new.capBytes < s.capBytes) core.runCleanup()
+                    // What's wanted may have changed: the plan runs now, not in hours.
+                    DownloadWorker.start(context)
                 } catch (e: AppException) {
                     if (settings == new) settings = s
                     failed(Notice.Failed(e.failure(), e.message.orEmpty()))
@@ -341,25 +347,38 @@ private fun DownloadsSection(
     Spacer(Modifier.height(Space.sectionGap))
     SectionTitle(stringResource(R.string.settings_downloads))
     SettingRow(capTitle, capText(s.capBytes)) {
-        open(Picking(capTitle, capNames, CAPS.indexOf(s.capBytes)) { change(s.copy(capBytes = CAPS[it])) })
+        open(Picking(capTitle, capNames, nearest(CAPS, s.capBytes)) { change(s.copy(capBytes = CAPS[it])) })
     }
     SettingRow(
         stringResource(R.string.setting_mobile_data),
         stringResource(if (s.mobileAllowed) R.string.value_mobile_next else R.string.value_off),
     ) { change(s.copy(mobileAllowed = !s.mobileAllowed)) }
     SettingRow(keepTitle, keepText(s.keepDefault)) {
-        open(Picking(keepTitle, keepNames, KEEPS.indexOf(s.keepDefault)) { change(s.copy(keepDefault = KEEPS[it])) })
+        open(
+            Picking(keepTitle, keepNames, nearest(KEEPS.map { it.toULong() }, s.keepDefault.toULong())) {
+                change(s.copy(keepDefault = KEEPS[it]))
+            },
+        )
     }
 }
 
-/** A storage cap: "500 MB", "2 GB", or no limit. */
+/** A storage cap: "500 MB", "2 GB", "1.5 GB", or no limit. */
 @Composable
-private fun capText(bytes: ULong): String =
-    when {
+private fun capText(bytes: ULong): String {
+    val locale = LocalConfiguration.current.locales[0]
+    val format = remember(locale) { NumberFormat.getInstance(locale).apply { maximumFractionDigits = 1 } }
+    return when {
         bytes == ULong.MAX_VALUE -> stringResource(R.string.value_no_limit)
-        bytes < GB -> stringResource(R.string.value_megabytes, (bytes / MB).toInt())
-        else -> stringResource(R.string.value_gigabytes, (bytes / GB).toInt())
+        bytes < GB -> stringResource(R.string.value_megabytes, format.format((bytes / MB).toDouble()))
+        else -> stringResource(R.string.value_gigabytes, format.format(bytes.toDouble() / GB.toDouble()))
     }
+}
+
+/** The choice closest to [value] (a value stored before these choices, or set elsewhere). */
+private fun nearest(
+    choices: List<ULong>,
+    value: ULong,
+): Int = choices.indices.minBy { i -> if (choices[i] > value) choices[i] - value else value - choices[i] }
 
 /** How many unplayed episodes a podcast keeps downloaded. */
 @Composable

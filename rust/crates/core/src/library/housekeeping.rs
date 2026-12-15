@@ -48,7 +48,8 @@ const MOBILE_KEY: &str = "download_on_mobile";
 const KEEP_KEY: &str = "keep_downloaded_default";
 
 impl Library {
-    /// The settings for automatic downloads; the defaults (2 GB, mobile data) until set.
+    /// The settings for automatic downloads; the defaults (2 GB, mobile data, keep 2) until
+    /// set.
     ///
     /// # Errors
     /// If the database fails.
@@ -80,16 +81,21 @@ impl Library {
     /// If the database fails.
     pub fn set_download_settings(&self, settings: DownloadSettings) -> Result<(), LibraryError> {
         self.with_db(|db| {
-            let conn = db.conn();
+            // All or none: a failure part way must not leave some changed.
+            let tx = db.conn().unchecked_transaction()?;
             let set = "INSERT INTO setting (key, value) VALUES (?1, ?2)
                        ON CONFLICT (key) DO UPDATE SET value = excluded.value";
-            conn.execute(set, params![CAP_KEY, settings.cap_bytes.to_string()])?;
-            conn.execute(
+            tx.execute(set, params![CAP_KEY, settings.cap_bytes.to_string()])?;
+            tx.execute(
                 set,
                 params![MOBILE_KEY, if settings.mobile_allowed { "1" } else { "0" }],
             )?;
-            conn.execute(set, params![KEEP_KEY, settings.keep_default.to_string()])?;
-            Ok::<_, rusqlite::Error>(())
+            // New podcasts keep at least one, like each podcast's own.
+            tx.execute(
+                set,
+                params![KEEP_KEY, settings.keep_default.max(1).to_string()],
+            )?;
+            tx.commit()
         })?;
         Ok(())
     }

@@ -122,8 +122,8 @@
     <string name="setting_auto_download">auto-download</string>
     <string name="setting_keep">keep downloaded</string>
     <string name="value_no_limit">no limit</string>
-    <string name="value_megabytes">%1$d MB</string>
-    <string name="value_gigabytes">%1$d GB</string>
+    <string name="value_megabytes">%1$s MB</string>
+    <string name="value_gigabytes">%1$s GB</string>
     <plurals name="value_keep">
         <item quantity="one">the next unplayed episode</item>
         <item quantity="other">the next %1$d unplayed episodes</item>

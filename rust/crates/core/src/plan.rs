@@ -236,12 +236,15 @@ pub fn plan(inputs: &Inputs) -> Plan {
         }
         // An unknown size counts as nothing here; the download's own checks still apply.
         let bytes = size(id).unwrap_or(0);
-        if used + bytes > inputs.cap_bytes || free.saturating_sub(bytes) < MIN_FREE_BYTES {
+        // Saturating: "no limit" is u64::MAX, and a feed's length can be anything.
+        if used.saturating_add(bytes) > inputs.cap_bytes
+            || free.saturating_sub(bytes) < MIN_FREE_BYTES
+        {
             out.skipped.push((id, why, Skip::OverBudget));
             continue;
         }
-        used += bytes;
-        free -= bytes;
+        used = used.saturating_add(bytes);
+        free = free.saturating_sub(bytes);
         out.download.push((id, why));
     }
     out
