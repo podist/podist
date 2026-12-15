@@ -71,8 +71,9 @@ fun LibraryScreen(
     Column {
         val list = model.podcasts
         // In progress first (D87), when something is: one tap from opening the app.
-        val started = list.orEmpty().sumOf { it.inProgress.toInt() }
-        if (started > 0) {
+        // Capped like the page it opens.
+        val startedTotal = minOf(list.orEmpty().sumOf { it.inProgress.toInt() }, IN_PROGRESS_LISTED)
+        if (startedTotal > 0) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -85,7 +86,7 @@ fun LibraryScreen(
                 Column {
                     BasicText(stringResource(R.string.in_progress_title), style = Type.listTitle)
                     BasicText(
-                        pluralStringResource(R.plurals.in_progress_episodes, started, started),
+                        pluralStringResource(R.plurals.in_progress_episodes, startedTotal, startedTotal),
                         style = Type.body.copy(color = accent),
                     )
                 }

@@ -183,7 +183,7 @@ private fun Root(app: PodistApplication) {
                         SearchScreen(app.core, model, style)
                     } else if (error == null && model != null && base == Screen.InProgress) {
                         // A lazy list of its own: not in the scrolling column.
-                        InProgressScreen(app.core, model, controller, now?.mediaId)
+                        InProgressScreen(app.core, model, app.events, controller, now?.mediaId)
                     } else if (error == null && model != null && base == Screen.Settings) {
                         // Its own scrolling column, under its list pickers.
                         SettingsScreen(app.core, model, app.events) { app.skipSettings.value = it }
@@ -324,7 +324,7 @@ private fun DebugScreen(
 }
 
 /** How long Rust takes to record listening to what starts playing. */
-private const val LISTEN_SETTLE_MS = 700L
+internal const val LISTEN_SETTLE_MS = 700L
 
 /** 06 library pivot: `podcasts` · `new` · `downloads`, on the page last open. */
 @Composable

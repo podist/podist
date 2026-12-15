@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -36,6 +37,9 @@ import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.ArtworkSize
 import io.github.podist.app.core.InProgressEpisode
+import io.github.podist.app.playback.EPISODE_PREFIX
+import io.github.podist.app.playback.PlayerEvents
+import kotlinx.coroutines.delay
 
 /**
  * In progress (D87): the episodes started and not played, most recently listened first,
@@ -46,13 +50,24 @@ import io.github.podist.app.core.InProgressEpisode
 fun InProgressScreen(
     core: App,
     model: LibraryModel,
+    events: PlayerEvents,
     controller: MediaController?,
     playing: String?,
 ) {
     var failure by remember { mutableStateOf<Notice.Failed?>(null) }
-    // Again after every load and when what plays changes (its position moves on).
+    val state =
+        events.playerState
+            .collectAsState()
+            .value
+            ?.state
+    var first by remember { mutableStateOf(true) }
+    // Again after every load, when what plays changes or stops (positions move on, an
+    // episode ends played) and on coming back from now playing, which lies over this page.
     val episodes =
-        produceState<List<InProgressEpisode>?>(null, core, model.loads, playing) {
+        produceState<List<InProgressEpisode>?>(null, core, model.loads, playing, state, model.screen) {
+            // Once Rust has saved where listening stopped.
+            if (!first) delay(LISTEN_SETTLE_MS)
+            first = false
             value =
                 try {
                     core.inProgressEpisodes().also { failure = null }
@@ -75,10 +90,14 @@ fun InProgressScreen(
             }
             items(episodes.orEmpty(), key = { it.id }) { e ->
                 InProgressRow(core, e) {
-                    controller?.let {
-                        playEpisode(it, e.id, e.title, e.podcastTitle, e.positionMs.toLong())
-                        model.openNowPlaying()
+                    val c = controller ?: return@InProgressRow
+                    if (EPISODE_PREFIX + e.id == playing) {
+                        // Already the player's: carry on from where it really is.
+                        c.play()
+                    } else {
+                        playEpisode(c, e.id, e.title, e.podcastTitle, e.positionMs.toLong())
                     }
+                    model.openNowPlaying()
                 }
             }
         }
@@ -111,7 +130,11 @@ private fun InProgressRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val duration = e.durationMs
-            val left = duration?.let { durationText(it - e.positionMs.toLong()) }?.let { stringResource(R.string.in_progress_left, it) }
+            // At least a minute: "0 min left" reads as done.
+            val left =
+                duration
+                    ?.let { durationText(maxOf(it - e.positionMs.toLong(), MINUTE_MS)) }
+                    ?.let { stringResource(R.string.in_progress_left, it) }
             BasicText(
                 listOfNotNull(e.podcastTitle, left).joinToString(stringResource(R.string.list_separator)),
                 style = Type.meta.copy(fontSize = NEW_META),
@@ -137,6 +160,10 @@ private fun InProgressRow(
 }
 
 private val PROGRESS_LINE = 2.dp
+private const val MINUTE_MS = 60_000L
+
+/** As many as the page lists (Rust's IN_PROGRESS_LISTED, also Android Auto's). */
+const val IN_PROGRESS_LISTED = 50
 
 /** The podcasts page's way in (D87): a resume glyph where artwork would be. */
 @Composable
