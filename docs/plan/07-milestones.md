@@ -233,7 +233,10 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
       how new counts as new (today 14 days, D67)
 - [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
 - [ ] App icon and wordmark
-- [ ] R8 minify verified on release build; reproducible build comparison passes
+- [x] R8 minify verified on release build (2026-12-15: minified release on the emulator
+      played, skipped to a silence with the haptic callback, opened settings; no missing
+      classes)
+- [ ] Reproducible build comparison passes (with O16)
 - [ ] Battery check: 1 h playback screen off, compare to a reference app
 - [ ] F-Droid inclusion request once a tagged release builds cleanly
 Accept: release APK passes the full 08 checklist.
