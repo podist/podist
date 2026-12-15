@@ -21,6 +21,7 @@ pub struct OpmlError(String);
 pub fn feeds(xml: &str) -> Result<Vec<String>, OpmlError> {
     let mut reader = Reader::from_str(xml);
     let mut urls: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut root = None;
     loop {
         match reader.read_event() {
@@ -30,8 +31,8 @@ pub fn feeds(xml: &str) -> Result<Vec<String>, OpmlError> {
                     root = Some(name.as_ref().eq_ignore_ascii_case("opml"));
                 }
                 if name.as_ref().eq_ignore_ascii_case("outline")
-                    && let Some(url) = attr(&e, "xmlUrl").or_else(|| attr(&e, "xmlurl"))
-                    && !urls.contains(&url)
+                    && let Some(url) = xml_url(&e)
+                    && seen.insert(url.clone())
                 {
                     urls.push(url);
                 }
@@ -47,10 +48,11 @@ pub fn feeds(xml: &str) -> Result<Vec<String>, OpmlError> {
     }
 }
 
-fn attr(e: &BytesStart, name: &str) -> Option<String> {
-    e.try_get_attribute(name)
-        .ok()
+/// An outline's `xmlUrl`, however its name is cased (exporters vary: `xmlURL`, `xmlurl`).
+fn xml_url(e: &BytesStart) -> Option<String> {
+    e.attributes()
         .flatten()
+        .find(|a| a.key.local_name().as_ref().eq_ignore_ascii_case("xmlurl"))
         .and_then(|a| {
             a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .ok()
@@ -94,7 +96,7 @@ mod tests {
               </outline>
               <outline text="no feed"/>
               <outline text="A again" xmlUrl="https://a/feed?x=1&amp;y=2"/>
-              <OUTLINE xmlurl="https://c/rss"/>
+              <OUTLINE xmlURL="https://c/rss"/>
             </body></opml>"#;
         assert_eq!(
             feeds(xml).unwrap(),

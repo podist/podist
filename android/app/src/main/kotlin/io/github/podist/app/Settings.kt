@@ -29,12 +29,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
-import io.github.podist.app.core.OpmlImport
 import io.github.podist.app.core.SkipSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 import java.text.NumberFormat
 
 /** Fixed skip steps' choices, in seconds (10). */
@@ -104,9 +102,10 @@ fun SettingsScreen(
             BasicText(stringResource(R.string.settings_title), style = Type.title)
             skip?.let { s -> SkipSection(s, ::change) { picking = it } }
             Spacer(Modifier.height(Space.sectionGap))
-            OpmlSection(core, model) { error = it }
+            OpmlSection(model)
         }
         FailureToast(error) { error = null }
+        FailureToast(model.opmlFailure) { model.opmlFailure = null }
         picking?.let { p ->
             ListPicker(p.title, p.options, p.selected, pick = {
                 p.pick(it)
@@ -167,83 +166,64 @@ private fun SkipSection(
  * saves the subscriptions for one. Files come and go through the system's file picker.
  */
 @Composable
-private fun OpmlSection(
-    core: App,
-    model: LibraryModel,
-    failed: (Notice.Failed) -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var importing by remember { mutableStateOf(false) }
-    var imported by remember { mutableStateOf<OpmlImport?>(null) }
-    var notOpml by remember { mutableStateOf(false) }
-    var exported by remember { mutableStateOf(false) }
+private fun OpmlSection(model: LibraryModel) {
+    // The app's context, not the activity: the import outlives this screen.
+    val context = LocalContext.current.applicationContext
     val open =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
-            importing = true
-            notOpml = false
-            imported = null
-            scope.launch {
-                try {
-                    val xml =
-                        withContext(Dispatchers.IO) {
-                            context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
-                        }.orEmpty()
-                    imported = core.importOpml(xml)
-                    model.reload()
-                } catch (e: AppException.NotAFeed) {
-                    notOpml = true
-                } catch (e: AppException) {
-                    failed(Notice.Failed(e.failure(), e.message.orEmpty()))
-                } catch (e: IOException) {
-                    failed(Notice.Failed(Failure.INTERNAL, e.message.orEmpty()))
+            model.importOpml {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { decodeText(it.readBytes()) }
                 }
-                importing = false
             }
         }
     val save =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(OPML_TYPE)) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
-            scope.launch {
-                try {
-                    val xml = core.exportOpml()
-                    withContext(Dispatchers.IO) {
-                        context.contentResolver.openOutputStream(uri)?.use { it.write(xml.encodeToByteArray()) }
-                    }
-                    exported = true
-                } catch (e: AppException) {
-                    failed(Notice.Failed(e.failure(), e.message.orEmpty()))
-                } catch (e: IOException) {
-                    failed(Notice.Failed(Failure.INTERNAL, e.message.orEmpty()))
+            model.exportOpml { xml ->
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(xml.encodeToByteArray()) } != null
                 }
             }
         }
     BasicText(stringResource(R.string.settings_podcasts), style = Type.item.copy(color = accent))
+    val state = model.opml
+    val separator = stringResource(R.string.list_separator)
     val result =
-        when {
-            importing -> stringResource(R.string.opml_importing)
-            notOpml -> stringResource(R.string.opml_not_opml)
-            else ->
-                imported?.let { r ->
-                    val parts =
-                        listOfNotNull(
-                            pluralStringResource(R.plurals.opml_added, r.added.toInt(), r.added.toInt()),
-                            r.already.takeIf { it > 0u }?.let { pluralStringResource(R.plurals.opml_already, it.toInt(), it.toInt()) },
-                            r.failed.size
-                                .takeIf { it > 0 }
-                                ?.let { pluralStringResource(R.plurals.opml_failed, it, it) },
-                        )
-                    parts.joinToString(" · ")
-                } ?: stringResource(R.string.opml_import_hint)
+        when (state) {
+            Opml.Importing -> stringResource(R.string.opml_importing)
+            Opml.NotOpml -> stringResource(R.string.opml_not_opml)
+            is Opml.Imported -> {
+                val r = state.report
+                listOfNotNull(
+                    pluralStringResource(R.plurals.opml_added, r.added.toInt(), r.added.toInt()),
+                    r.already.takeIf { it > 0u }?.let { pluralStringResource(R.plurals.opml_already, it.toInt(), it.toInt()) },
+                    r.failed.size
+                        .takeIf { it > 0 }
+                        ?.let { pluralStringResource(R.plurals.opml_failed, it, it) },
+                ).joinToString(separator)
+            }
+            else -> stringResource(R.string.opml_import_hint)
         }
     SettingRow(stringResource(R.string.opml_import), result) {
-        if (!importing) open.launch(arrayOf("text/x-opml", "text/xml", "application/xml", "application/octet-stream", "*/*"))
+        if (state != Opml.Importing) open.launch(arrayOf("text/x-opml", "text/xml", "application/xml", "application/octet-stream", "*/*"))
     }
     SettingRow(
         stringResource(R.string.opml_export),
-        stringResource(if (exported) R.string.opml_exported else R.string.opml_export_hint),
+        stringResource(if (state == Opml.Exported) R.string.opml_exported else R.string.opml_export_hint),
     ) { save.launch(OPML_NAME) }
+}
+
+/** A text file's bytes as text: UTF-16 by its byte order mark, else UTF-8. */
+private fun decodeText(bytes: ByteArray): String {
+    val ff = 0xFF.toByte()
+    val fe = 0xFE.toByte()
+    return when {
+        bytes.size >= 2 && bytes[0] == ff && bytes[1] == fe -> String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        bytes.size >= 2 && bytes[0] == fe && bytes[1] == ff -> String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        else -> bytes.decodeToString()
+    }
 }
 
 private const val OPML_TYPE = "text/x-opml"

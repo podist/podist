@@ -915,16 +915,15 @@ impl App {
     /// # Errors
     /// [`AppError::NotAFeed`] if it isn't OPML; [`AppError::Internal`] if the library fails.
     pub async fn import_opml(&self, xml: String) -> Result<OpmlImport, AppError> {
-        let urls = podist_core::opml::feeds(&xml).map_err(|e| AppError::NotAFeed(e.to_string()))?;
         let library = Arc::clone(&self.library);
         self.run(async move {
-            let have: Vec<String> = library
-                .podcasts()?
+            let urls =
+                podist_core::opml::feeds(&xml).map_err(|e| AppError::NotAFeed(e.to_string()))?;
+            let before: Vec<library::Podcast> = library.podcasts()?;
+            let ids: std::collections::HashSet<i64> = before.iter().map(|p| p.id).collect();
+            let (old, new): (Vec<String>, Vec<String>) = urls
                 .into_iter()
-                .map(|p| p.feed_url)
-                .collect();
-            let (old, new): (Vec<String>, Vec<String>) =
-                urls.into_iter().partition(|u| have.contains(u));
+                .partition(|u| before.iter().any(|p| &p.feed_url == u));
             let gate = Arc::new(tokio::sync::Semaphore::new(IMPORT_AT_ONCE));
             let mut tasks = tokio::task::JoinSet::new();
             for url in new {
@@ -940,11 +939,18 @@ impl App {
                 already: u32::try_from(old.len()).unwrap_or(u32::MAX),
                 failed: Vec::new(),
             };
+            // A feed found under another URL (moved, redirected, listed twice) isn't new.
+            let mut added = std::collections::HashSet::new();
             while let Some(done) = tasks.join_next().await {
                 match done {
-                    Ok((_, Ok(_))) => report.added += 1,
+                    Ok((_, Ok(id))) if !ids.contains(&id) && added.insert(id) => report.added += 1,
+                    Ok((_, Ok(_))) => report.already += 1,
                     Ok((url, Err(reason))) => report.failed.push(FailedImport { url, reason }),
-                    Err(e) => return Err(AppError::Internal(format!("task failed: {e}"))),
+                    // Not one feed's: the others go on.
+                    Err(e) => report.failed.push(FailedImport {
+                        url: String::new(),
+                        reason: format!("task failed: {e}"),
+                    }),
                 }
             }
             report.failed.sort_by(|a, b| a.url.cmp(&b.url));
@@ -2991,6 +2997,33 @@ mod tests {
             app.import_opml("<rss/>".into()).await,
             Err(AppError::NotAFeed(_))
         ));
+    }
+
+    /// A feed in the OPML under an old URL that redirects to one already subscribed isn't
+    /// counted as added.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn opml_import_counts_a_moved_feed_already_here() {
+        let base = serve_raw(|base| {
+            let moved = format!(
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: {base}/one\r\n\
+                 Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            vec![
+                Some(feed_bytes(base)),
+                Some(moved.into_bytes()),
+                Some(feed_bytes(base)),
+            ]
+        })
+        .await;
+        let app = app();
+        app.subscribe(format!("{base}/one")).await.unwrap();
+        let opml = format!("<opml><body><outline xmlUrl=\"{base}/old\"/></body></opml>");
+        let report = app.import_opml(opml).await.unwrap();
+        assert_eq!(
+            (report.added, report.already, report.failed.len()),
+            (0, 1, 0)
+        );
+        assert_eq!(app.podcasts().await.unwrap().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
