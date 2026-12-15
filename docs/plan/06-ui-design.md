@@ -135,7 +135,7 @@ no rounded corners. Touch targets ≥48 dp.
    couldn't be read), export to OPML (the system's save picker, `podist.opml`).
    `look`: accent color (a list picker of the six, stored in Rust's settings so a backup
    keeps it). `sound`: equalizer (the system panel for podist's session; the section is
-   hidden when no equalizer app is there, 05). `more`: android auto (only with Android Auto
+   hidden when no equalizer app is there, or before audio has played, D78). `more`: android auto (only with Android Auto
    installed; its own screen with the help below and "open android auto settings": Android
    Auto's launcher screen, else its app info), about (its own screen, 7).
    To come: storage cap, mobile data and the other download settings (07, user

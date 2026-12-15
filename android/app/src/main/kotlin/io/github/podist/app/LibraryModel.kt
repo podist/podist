@@ -15,6 +15,8 @@ import io.github.podist.app.work.UserDownloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 
 /** The app's screens: the library pivot is home, everything else one level deep (06). */
@@ -332,13 +334,25 @@ class LibraryModel(
     var accent by mutableStateOf(Accent.MAGENTA)
         private set
 
+    /** Picked this session: the stored one, read at start, no longer applies. */
+    private var accentChosen = false
+
+    /** One write at a time, in the order picked: the last pick is what's stored. */
+    private val accentWrites = Mutex()
+
     fun chooseAccent(chosen: Accent) {
+        val before = accent
         accent = chosen
+        accentChosen = true
         scope.launch {
-            try {
-                core.setAccent(chosen.name.lowercase())
-            } catch (e: AppException) {
-                notice = Notice.Failed(e.failure(), e.message.orEmpty())
+            accentWrites.withLock {
+                try {
+                    core.setAccent(chosen.name.lowercase())
+                } catch (e: AppException) {
+                    // Not stored: show what is, unless a later pick took over.
+                    if (accent == chosen) accent = before
+                    notice = Notice.Failed(e.failure(), e.message.orEmpty())
+                }
             }
         }
     }
@@ -347,7 +361,8 @@ class LibraryModel(
         scope.launch {
             try {
                 val name = core.accent()
-                Accent.entries.find { it.name.equals(name, ignoreCase = true) }?.let { accent = it }
+                val stored = Accent.entries.find { it.name.equals(name, ignoreCase = true) }
+                if (stored != null && !accentChosen) accent = stored
             } catch (_: AppException) {
                 // The default stays.
             }

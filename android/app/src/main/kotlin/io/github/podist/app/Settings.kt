@@ -37,6 +37,8 @@ import io.github.podist.app.core.AppException
 import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.playback.PlayerEvents
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.NumberFormat
@@ -62,8 +64,9 @@ class Picking(
 )
 
 /**
- * Settings (06): for now smart skip's (10). Each row shows its value; a tap opens a list
- * picker or turns it on or off. A change applies at once, to the episode playing too.
+ * Settings (06), in sections: look (accent), sound (equalizer), skip (smart skip, 10),
+ * podcasts (OPML), more (android auto, about). Each row shows its value; a tap opens a list
+ * picker, turns it on or off, or opens its screen. A change applies at once.
  */
 @Composable
 fun SettingsScreen(
@@ -107,8 +110,10 @@ fun SettingsScreen(
                 .padding(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
         ) {
             BasicText(stringResource(R.string.settings_title), style = Type.title)
+            Spacer(Modifier.height(Space.rowGap))
             LookSection(model) { picking = it }
             SoundSection(events)
+            Spacer(Modifier.height(Space.sectionGap))
             skip?.let { s -> SkipSection(s, ::change) { picking = it } }
             Spacer(Modifier.height(Space.sectionGap))
             OpmlSection(model)
@@ -149,7 +154,6 @@ private fun SkipSection(
     val seconds: @Composable (ULong) -> String = { secondsText((it / 1000uL).toUInt()) }
     val ms = { list: List<ULong> -> list.map { it * 1000uL } }
     Column {
-        Spacer(Modifier.height(Space.rowGap))
         BasicText(stringResource(R.string.settings_skip), style = Type.item.copy(color = accent))
         Choice(stringResource(R.string.setting_back_step), s.backMs, ms(STEPS), seconds) { s.copy(backMs = it) }
         Choice(stringResource(R.string.setting_forward_step), s.forwardMs, ms(STEPS), seconds) {
@@ -185,7 +189,6 @@ private fun LookSection(
 ) {
     val title = stringResource(R.string.setting_accent)
     val names = Accent.entries.map { stringResource(it.label) }
-    Spacer(Modifier.height(Space.rowGap))
     SectionTitle(stringResource(R.string.settings_look))
     SettingRow(title, names[model.accent.ordinal]) {
         open(Picking(title, names, model.accent.ordinal) { model.chooseAccent(Accent.entries[it]) })
@@ -193,20 +196,26 @@ private fun LookSection(
 }
 
 /**
- * The system's equalizer for podist's audio session (R3, 05); the section is hidden when
- * no equalizer app is there.
+ * The system's equalizer for podist's audio session (R3, 05). Hidden when no equalizer
+ * app is there, and until audio has played (there's no session to attach it to).
  */
 @Composable
 private fun SoundSection(events: PlayerEvents) {
     val context = LocalContext.current
-    val player by events.playerState.collectAsState()
+    val sessions = remember(events) { events.playerState.map { it?.audioSessionId }.distinctUntilChanged() }
+    val session by sessions.collectAsState(null)
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+    val hasPanel =
+        remember {
+            Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).resolveActivity(context.packageManager) != null
+        }
+    val id = session
+    if (!hasPanel || id == null) return
     val panel =
         Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
             .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
             .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_VOICE)
-            .apply { player?.audioSessionId?.let { putExtra(AudioEffect.EXTRA_AUDIO_SESSION, it) } }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
-    if (panel.resolveActivity(context.packageManager) == null) return
+            .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, id)
     Spacer(Modifier.height(Space.sectionGap))
     SectionTitle(stringResource(R.string.settings_sound))
     SettingRow(stringResource(R.string.setting_equalizer), stringResource(R.string.setting_equalizer_value)) {

@@ -8,6 +8,7 @@ import android.provider.Settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -27,7 +28,7 @@ const val ANDROID_AUTO = "com.google.android.projection.gearhead"
 @Composable
 fun AboutScreen() {
     val context = LocalContext.current
-    Column {
+    Column(Modifier.padding(end = Space.margin)) {
         BasicText(stringResource(R.string.about_title), style = Type.title)
         Spacer(Modifier.height(Space.rowGap))
         SettingRow(stringResource(R.string.about_version), version())
@@ -59,7 +60,7 @@ private fun open(
 @Composable
 fun AndroidAutoScreen() {
     val context = LocalContext.current
-    Column {
+    Column(Modifier.padding(end = Space.margin)) {
         BasicText(stringResource(R.string.auto_title), style = Type.title)
         Spacer(Modifier.height(Space.rowGap))
         BasicText(stringResource(R.string.auto_help), style = Type.body)
