@@ -9,7 +9,7 @@ Color
 - background `#000000` (true black, OLED)
 - text primary `#FFFFFF`, secondary `#8A8A8A`, disabled `#4A4A4A`, ghost header `#2C2C2C`
 - app icon (D88): a ring with a stem down from its left edge and one up from its right ("pl"),
-  on black; white until the user picks an accent, then in it (one launcher alias each).
+  white on black, whatever the accent.
 - accent: user-selectable, default magenta `#E8559A`; also orange `#F09609`, blue `#1BA1E2`,
   green `#339933`, lime `#8CBF26`, red `#E51400` (the Metro accents; D62)
 - accent only for: progress, active speed, selection, focus, skip feedback

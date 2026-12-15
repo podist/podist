@@ -55,9 +55,7 @@ import io.github.podist.app.playback.episodeOf
 import io.github.podist.app.work.EXTRA_OPEN_NEW
 import io.github.podist.app.work.cancelNewEpisodes
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 /** M0 check URL: the search API host the app will use (03). */
 private const val HTTPS_CHECK_URL = "https://api.podcastindex.org/"
@@ -214,11 +212,6 @@ private fun Root(app: PodistApplication) {
             }
             // Nothing in the player (the app was gone): the last episode back, paused (D72).
             LaunchedEffect(controller) { controller?.let { restoreLastPlayed(it, app.core) } }
-            // The launcher icon follows the accent picked (D88), once the stored one is known.
-            val context = LocalContext.current.applicationContext
-            LaunchedEffect(model?.accentKnown, model?.pickedAccent) {
-                if (model?.accentKnown == true) withContext(Dispatchers.IO) { setLauncherIcon(context, model.pickedAccent) }
-            }
             LaunchedEffect(controller, model?.voiceQuery) {
                 val c = controller ?: return@LaunchedEffect
                 val (query, at) = model?.voiceQuery ?: return@LaunchedEffect

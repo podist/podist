@@ -38,6 +38,9 @@ android {
     lint {
         warningsAsErrors = true
         abortOnError = true
+        // "A newer version exists" checks ask the network: they fail an unchanged tree
+        // whenever something upstream releases. Updates are their own changes.
+        disable += setOf("NewerVersionAvailable", "AndroidGradlePluginVersion", "GradleDependency")
         checkDependencies = true
     }
 }
