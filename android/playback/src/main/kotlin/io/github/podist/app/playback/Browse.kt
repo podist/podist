@@ -49,8 +49,8 @@ class BrowseTree(
         val node = nodeOf(parentId) ?: return null
         return core.children(node)?.map { child ->
             when (child) {
-                is BrowseItem.Folder -> folder(child.node, child.title)
-                is BrowseItem.Episode -> episode(child.id, child.title, child.podcastTitle)
+                is BrowseItem.Folder -> folder(child.node, child.title, child.artwork)
+                is BrowseItem.Episode -> episode(child.id, child.title, child.podcastTitle, child.artwork)
             }
         }
     }
@@ -73,12 +73,13 @@ class BrowseTree(
             .children(BrowseNode.Podcasts)
             ?.filterIsInstance<BrowseItem.Folder>()
             ?.firstOrNull { it.node == node }
-            ?.let { folder(node, it.title) }
+            ?.let { folder(node, it.title, it.artwork) }
     }
 
     private fun folder(
         node: BrowseNode,
         title: String,
+        artwork: String? = null,
     ) = MediaItem
         .Builder()
         .setMediaId(idOf(node))
@@ -89,8 +90,8 @@ class BrowseTree(
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
                 .apply {
-                    if (node is BrowseNode.Podcast && packageName != null) {
-                        setArtworkUri(podcastArtworkUri(packageName, node.id))
+                    if (node is BrowseNode.Podcast && packageName != null && artwork != null) {
+                        setArtworkUri(artworkUri(packageName, ArtworkKind.PODCAST, node.id, artwork))
                     }
                 }.setMediaType(
                     if (node is BrowseNode.Podcast) MediaMetadata.MEDIA_TYPE_PODCAST else MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
@@ -109,6 +110,7 @@ class BrowseTree(
         id: Long,
         title: String,
         podcastTitle: String,
+        artwork: String? = null,
     ) = MediaItem
         .Builder()
         .setMediaId(EPISODE_PREFIX + id)
@@ -119,8 +121,11 @@ class BrowseTree(
                 .setArtist(podcastTitle)
                 .setIsBrowsable(false)
                 .setIsPlayable(true)
-                .apply { packageName?.let { setArtworkUri(episodeArtworkUri(it, id)) } }
-                .setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
+                .apply {
+                    if (packageName != null && artwork != null) {
+                        setArtworkUri(artworkUri(packageName, ArtworkKind.EPISODE, id, artwork))
+                    }
+                }.setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
                 .build(),
         ).build()
 

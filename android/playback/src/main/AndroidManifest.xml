@@ -22,13 +22,14 @@
             </intent-filter>
         </service>
 
-        <!-- Artwork for browsers that can't read podist's files (Android Auto, 05):
-             read-only, artwork only. -->
+        <!-- Artwork for browsers that can't read podist's files (Android Auto, 05, D86):
+             read-only, stored artwork only, readable only by apps granted a URI (the
+             browser asking). -->
         <provider
             android:name=".ArtworkProvider"
             android:authorities="${applicationId}.artwork"
-            android:exported="true"
-            tools:ignore="ExportedContentProvider" />
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <!-- Media buttons while no session runs (after a reboot or the app being killed):
              Media3 starts the service and asks for playback resumption (05). -->

@@ -246,11 +246,18 @@ pub enum BrowseNode {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum BrowseItem {
     /// A folder. `title` is empty for the fixed ones (root's children): Kotlin names them.
-    Folder { node: BrowseNode, title: String },
+    /// `artwork`: a podcast's stored 512 px file, if stored (D86).
+    Folder {
+        node: BrowseNode,
+        title: String,
+        artwork: Option<String>,
+    },
     Episode {
         id: i64,
         title: String,
         podcast_title: String,
+        /// Its stored 512 px artwork (its own, else its podcast's), if stored (D86).
+        artwork: Option<String>,
     },
 }
 
@@ -718,17 +725,30 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
     let folder = |node| BrowseItem::Folder {
         node,
         title: String::new(),
+        artwork: None,
     };
-    let listed = |listing, limit| -> Result<_, LibraryError> {
-        Ok(library
+    // Only what's stored: browsing never fetches (D86).
+    let medium = |s: Option<podist_core::artwork::Stored>| {
+        s.map(|s| {
+            s.path(podist_core::artwork::Size::Medium)
+                .to_string_lossy()
+                .into_owned()
+        })
+    };
+    let episode_art = |id| library.stored_episode_artwork(id).map(medium);
+    let listed = |listing, limit| -> Result<Vec<BrowseItem>, LibraryError> {
+        library
             .listed(listing, limit)?
             .into_iter()
-            .map(|e| BrowseItem::Episode {
-                id: e.id,
-                title: e.title,
-                podcast_title: e.podcast_title,
+            .map(|e| {
+                Ok(BrowseItem::Episode {
+                    artwork: episode_art(e.id)?,
+                    id: e.id,
+                    title: e.title,
+                    podcast_title: e.podcast_title,
+                })
             })
-            .collect())
+            .collect()
     };
     let podcast_title = |p: &library::Podcast| {
         if p.title.is_empty() {
@@ -749,11 +769,14 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
         BrowseNode::Podcasts => library
             .podcasts()?
             .iter()
-            .map(|p| BrowseItem::Folder {
-                node: BrowseNode::Podcast { id: p.id },
-                title: podcast_title(p),
+            .map(|p| {
+                Ok(BrowseItem::Folder {
+                    node: BrowseNode::Podcast { id: p.id },
+                    title: podcast_title(p),
+                    artwork: medium(library.stored_podcast_artwork(p.id)?),
+                })
             })
-            .collect(),
+            .collect::<Result<_, LibraryError>>()?,
         BrowseNode::Podcast { id } => {
             let Some(podcast) = library.podcasts()?.into_iter().find(|p| p.id == id) else {
                 return Ok(None);
@@ -762,12 +785,15 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
             library
                 .episodes(id)?
                 .into_iter()
-                .map(|e| BrowseItem::Episode {
-                    id: e.id,
-                    title: e.title,
-                    podcast_title: title.clone(),
+                .map(|e| {
+                    Ok(BrowseItem::Episode {
+                        artwork: episode_art(e.id)?,
+                        id: e.id,
+                        title: e.title,
+                        podcast_title: title.clone(),
+                    })
                 })
-                .collect()
+                .collect::<Result<_, LibraryError>>()?
         }
     }))
 }
@@ -1063,6 +1089,39 @@ impl App {
         self.run(async move {
             let stored = library.podcast_artwork(podcast).await?;
             Ok(stored.map(|s| s.path(size.into()).to_string_lossy().into_owned()))
+        })
+        .await
+    }
+
+    /// A podcast's 512 px artwork file if it's stored; never fetched (D86: for browsers).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn stored_podcast_artwork(&self, podcast: i64) -> Result<Option<String>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library.stored_podcast_artwork(podcast)?.map(|s| {
+                s.path(podist_core::artwork::Size::Medium)
+                    .to_string_lossy()
+                    .into_owned()
+            }))
+        })
+        .await
+    }
+
+    /// An episode's 512 px artwork file (its own, else its podcast's) if stored; never
+    /// fetched (D86).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn stored_episode_artwork(&self, episode: i64) -> Result<Option<String>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || {
+            Ok(library.stored_episode_artwork(episode)?.map(|s| {
+                s.path(podist_core::artwork::Size::Medium)
+                    .to_string_lossy()
+                    .into_owned()
+            }))
         })
         .await
     }
@@ -3323,6 +3382,71 @@ mod tests {
         .into_bytes()
     }
 
+    /// Browsers get artwork only once it's stored (D86): never fetched for them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn browsers_get_stored_artwork_only() {
+        // A tiny PNG: 1×1, from bytes, so the test needs no image encoder.
+        const PNG: [u8; 67] = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let base = serve_raw(|base| {
+            let body = format!(
+                "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
+                 <channel><title>S</title><itunes:image href=\"{base}/art.png\"/>\
+                 <item><guid>a</guid><enclosure url=\"{base}/a.mp3\" type=\"audio/mpeg\"/></item>\
+                 </channel></rss>"
+            );
+            let feed = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let mut art = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                PNG.len()
+            )
+            .into_bytes();
+            art.extend_from_slice(&PNG);
+            vec![Some(feed.into_bytes()), Some(art)]
+        })
+        .await;
+        let app = app();
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        assert_eq!(app.stored_podcast_artwork(id).await.unwrap(), None);
+        assert_eq!(app.stored_episode_artwork(episode).await.unwrap(), None);
+        let folders = || async {
+            app.browse_children(BrowseNode::Podcasts)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert!(matches!(
+            &folders().await[0],
+            BrowseItem::Folder { artwork: None, .. }
+        ));
+        let medium = app.podcast_artwork(id, ArtworkSize::Medium).await.unwrap();
+        assert!(medium.is_some());
+        assert_eq!(app.stored_podcast_artwork(id).await.unwrap(), medium);
+        assert_eq!(
+            app.stored_episode_artwork(episode).await.unwrap(),
+            medium,
+            "the podcast's"
+        );
+        assert!(
+            matches!(&folders().await[0], BrowseItem::Folder { artwork, .. } if *artwork == medium)
+        );
+        let episodes = app
+            .browse_children(BrowseNode::Podcast { id })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&episodes[0], BrowseItem::Episode { artwork, .. } if *artwork == medium));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_accent_round_trips() {
         let app = app();
@@ -3730,7 +3854,8 @@ mod tests {
             podcasts,
             [BrowseItem::Folder {
                 node: BrowseNode::Podcast { id },
-                title: "S".into()
+                title: "S".into(),
+                artwork: None,
             }]
         );
         let episodes = app

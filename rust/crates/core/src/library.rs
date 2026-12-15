@@ -1845,6 +1845,58 @@ impl Library {
         }
     }
 
+    /// A podcast's artwork if it's stored, without fetching it (D86: browsers in the car are
+    /// shown only what's here).
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn stored_podcast_artwork(
+        &self,
+        id: SubscriptionId,
+    ) -> Result<Option<Stored>, LibraryError> {
+        let url: Option<String> = self
+            .with_db(|db| {
+                db.conn()
+                    .query_row(
+                        "SELECT artwork_url FROM cache.feed WHERE subscription_id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+            })?
+            .flatten();
+        match url {
+            Some(url) => Ok(self.stored_artwork(&url)?.0),
+            None => Ok(None),
+        }
+    }
+
+    /// An episode's own artwork if stored, else its podcast's if stored; never fetched.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn stored_episode_artwork(&self, episode: i64) -> Result<Option<Stored>, LibraryError> {
+        let row: Option<(Option<String>, SubscriptionId)> = self.with_db(|db| {
+            db.conn()
+                .query_row(
+                    "SELECT nullif(trim(artwork_url), ''), subscription_id FROM cache.episode
+                     WHERE id = ?1",
+                    [episode],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+        })?;
+        let Some((own, podcast)) = row else {
+            return Ok(None);
+        };
+        if let Some(url) = own
+            && let Some(stored) = self.stored_artwork(&url)?.0
+        {
+            return Ok(Some(stored));
+        }
+        self.stored_podcast_artwork(podcast)
+    }
+
     /// Reads the feed at `url` without subscribing: what it is and its `episodes` newest
     /// episodes (search's details view, 06). Nothing is stored.
     ///
@@ -3934,11 +3986,24 @@ mod tests {
         .await;
         let lib = library();
         let id = lib.subscribe(&format!("{url}/feed")).await.unwrap();
+        let a = lib.episodes(id).unwrap()[0].id;
+        // Nothing stored yet: browsers get nothing, and nothing is fetched (D86).
+        assert_eq!(lib.stored_podcast_artwork(id).unwrap(), None);
+        assert_eq!(lib.stored_episode_artwork(a).unwrap(), None);
+        assert_eq!(lib.stored_episode_artwork(999).unwrap(), None);
         let stored = lib.podcast_artwork(id).await.unwrap().unwrap();
+        assert_eq!(
+            lib.stored_podcast_artwork(id).unwrap(),
+            Some(stored.clone())
+        );
+        assert_eq!(
+            lib.stored_episode_artwork(a).unwrap(),
+            Some(stored.clone()),
+            "the podcast's"
+        );
         assert_eq!((stored.width, stored.height), (1500, 1500));
         assert!(stored.exists());
         // The episode has none of its own: the podcast's, from the store (no new request).
-        let a = lib.episodes(id).unwrap()[0].id;
         assert_eq!(lib.episode_artwork(a).await.unwrap(), Some(stored.clone()));
         assert_eq!(server.await.unwrap().len(), 2);
         assert!(matches!(

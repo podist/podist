@@ -44,7 +44,8 @@ class PodistApplication :
         private set
 
     override val ready: Boolean
-        get() = startupError == null
+        // Also not before onCreate has made it: content providers start first (D86).
+        get() = startupError == null && ::core.isInitialized
 
     /** Library state and navigation; lives as long as the process (see [LibraryModel]). */
     lateinit var library: LibraryModel

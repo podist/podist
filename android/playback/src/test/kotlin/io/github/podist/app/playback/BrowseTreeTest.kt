@@ -17,14 +17,14 @@ class BrowseTreeTest {
                 when (node) {
                     BrowseNode.Root ->
                         listOf(
-                            BrowseItem.Folder(BrowseNode.InProgress, ""),
-                            BrowseItem.Folder(BrowseNode.New, ""),
-                            BrowseItem.Folder(BrowseNode.Podcasts, ""),
+                            BrowseItem.Folder(BrowseNode.InProgress, "", null),
+                            BrowseItem.Folder(BrowseNode.New, "", null),
+                            BrowseItem.Folder(BrowseNode.Podcasts, "", null),
                         )
-                    BrowseNode.InProgress -> listOf(BrowseItem.Episode(11, "Ep 2", "Serial"))
+                    BrowseNode.InProgress -> listOf(BrowseItem.Episode(11, "Ep 2", "Serial", null))
                     BrowseNode.New -> emptyList()
-                    BrowseNode.Podcasts -> listOf(BrowseItem.Folder(BrowseNode.Podcast(1), "Serial"))
-                    is BrowseNode.Podcast -> if (node.id == 1L) listOf(BrowseItem.Episode(10, "Ep 1", "Serial")) else null
+                    BrowseNode.Podcasts -> listOf(BrowseItem.Folder(BrowseNode.Podcast(1), "Serial", null))
+                    is BrowseNode.Podcast -> if (node.id == 1L) listOf(BrowseItem.Episode(10, "Ep 1", "Serial", null)) else null
                 }
 
             override suspend fun titles(episode: Long) =
