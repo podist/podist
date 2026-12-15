@@ -96,5 +96,9 @@ listened to in the last 7 days. Deleting a file sets `download_state = 'none'`; 
 state and silence data for other files are untouched.
 
 ## Reporting
-`PlanReport` and `CleanupReport` list queued, skipped (with reason) and deleted items.
-Settings shows the last report so the user can see why something was or wasn't downloaded.
+`PlanReport` lists what a run downloaded, what failed and what it skipped (with reason);
+cleanup returns what it deleted and why. Settings › downloads › download status (D91) shows
+why something was or wasn't downloaded, worked out when opened from the plan as it stands
+(free space and network now), not a stored report: what's downloaded and why it's held
+(plays next, in progress, upcoming, kept, played, not needed), what will download, and
+what's wanted but waiting, and why (no room, mobile data, failed today).

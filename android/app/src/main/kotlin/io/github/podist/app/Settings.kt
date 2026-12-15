@@ -148,7 +148,7 @@ fun SettingsScreen(
             LookSection(model) { picking = it }
             SoundSection(events)
             NewSection(core, model, { error = it }) { picking = it }
-            DownloadsSection(core, { error = it }) { picking = it }
+            DownloadsSection(core, { error = it }, { model.screen = Screen.DownloadStatus }) { picking = it }
             NotificationsSection(core) { error = it }
             Spacer(Modifier.height(Space.sectionGap))
             skip?.let { s -> SkipSection(s, ::change) { picking = it } }
@@ -319,6 +319,7 @@ private fun NewSection(
 private fun DownloadsSection(
     core: App,
     failed: (Notice.Failed) -> Unit,
+    status: () -> Unit,
     open: (Picking) -> Unit,
 ) {
     var settings by remember { mutableStateOf<DownloadSettings?>(null) }
@@ -371,6 +372,8 @@ private fun DownloadsSection(
             },
         )
     }
+    // What's downloaded and why, and what's waiting (D91).
+    SettingRow(stringResource(R.string.setting_download_status), stringResource(R.string.setting_download_status_value), status)
 }
 
 /**
@@ -461,7 +464,7 @@ private fun openNotificationSettings(context: Context) {
 
 /** A storage cap: "500 MB", "2 GB", "1.5 GB", or no limit. */
 @Composable
-private fun capText(bytes: ULong): String {
+internal fun capText(bytes: ULong): String {
     val locale = LocalConfiguration.current.locales[0]
     val format = remember(locale) { NumberFormat.getInstance(locale).apply { maximumFractionDigits = 1 } }
     return when {

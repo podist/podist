@@ -23,7 +23,7 @@ type FeedOrPage = Result<(ParsedFeed, Validators, String), (FeedError, Option<St
 
 mod housekeeping;
 mod smart_skip;
-pub use housekeeping::{DownloadSettings, PlanReport};
+pub use housekeeping::{DownloadSettings, DownloadStatus, PlanReport};
 pub use smart_skip::PodcastSkip;
 
 /// `subscription.id`.
@@ -2928,6 +2928,45 @@ mod tests {
             .unwrap();
         assert_eq!(guids(&lib), ["c", "b", "a"]);
         assert!(matches!(lib.episodes(99), Err(LibraryError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn the_download_status_says_what_and_why() {
+        use crate::plan::{Held, Skip, Want};
+        let (url, _s) = serve_with(|base| {
+            let feed = format!(
+                "<rss version=\"2.0\" xmlns:itunes=\"http://www.itunes.com/dtds/podcast-1.0.dtd\">\
+                 <channel><title>Show</title><itunes:type>serial</itunes:type>\
+                 <item><guid>a</guid><title>A</title>\
+                 <enclosure url=\"{base}/a.mp3\" type=\"audio/mpeg\" length=\"11\"/></item>\
+                 </channel></rss>"
+            );
+            vec![
+                ok(&feed),
+                response("200 OK", "ETag: \"a1\"\r\n", "AUDIO BYTES"),
+            ]
+        })
+        .await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let a = lib.episodes(id).unwrap()[0].id;
+        // Subscribed just now: active, so its next unplayed episode will download.
+        let status = lib.download_status(10 << 30, false).unwrap();
+        assert_eq!(status.plan.download, [(a, Want::Upcoming)]);
+        assert_eq!((status.held.len(), status.used_bytes), (0, 0));
+        assert_eq!(status.cap_bytes, crate::plan::DEFAULT_CAP_BYTES);
+        assert_eq!(
+            lib.download_status(10 << 30, true).unwrap().plan.skipped,
+            [(a, Want::Upcoming, Skip::Metered)],
+            "on mobile data only the next episode"
+        );
+        lib.run_download_plan(10 << 30, false, &[], usize::MAX)
+            .await
+            .unwrap();
+        let status = lib.download_status(10 << 30, false).unwrap();
+        assert_eq!(status.held, [(a, Held::Wanted(Want::Upcoming))]);
+        assert_eq!(status.used_bytes, 11);
+        assert_eq!(status.plan.download, []);
     }
 
     #[tokio::test]

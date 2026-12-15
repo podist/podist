@@ -293,6 +293,52 @@ pub fn cleanup(inputs: &Inputs, room: u64, holding: &[i64]) -> Vec<(i64, Delete)
     out
 }
 
+/// Why a downloaded episode is on the device (the download status, D91).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// In the wanted set, for this reason.
+    Wanted(Want),
+    /// The user keeps it.
+    Kept,
+    /// Played: deleted a day after (or at once to make room).
+    Played,
+    /// None of these: deleted after 30 days untouched, or to make room.
+    Other,
+}
+
+/// The downloaded episodes and why each is held: the wanted ones in priority order, then the
+/// rest, most recently downloaded first.
+#[must_use]
+pub fn held(inputs: &Inputs) -> Vec<(i64, Held)> {
+    let episodes = all_episodes(inputs);
+    let downloaded = |id: i64| {
+        episodes
+            .iter()
+            .any(|e| e.id == id && e.downloaded_at.is_some())
+    };
+    let mut out: Vec<(i64, Held)> = wanted(inputs)
+        .into_iter()
+        .filter(|&(id, _)| downloaded(id))
+        .map(|(id, why)| (id, Held::Wanted(why)))
+        .collect();
+    let mut rest: Vec<&Episode> = episodes
+        .into_iter()
+        .filter(|e| e.downloaded_at.is_some() && !out.iter().any(|&(id, _)| id == e.id))
+        .collect();
+    rest.sort_by_key(|e| std::cmp::Reverse(e.downloaded_at));
+    out.extend(rest.into_iter().map(|e| {
+        let why = if e.kept {
+            Held::Kept
+        } else if e.played {
+            Held::Played
+        } else {
+            Held::Other
+        };
+        (e.id, why)
+    }));
+    out
+}
+
 fn all_episodes(inputs: &Inputs) -> Vec<&Episode> {
     inputs.podcasts.iter().flat_map(|p| &p.episodes).collect()
 }
@@ -329,6 +375,44 @@ mod tests {
             order: EpisodeOrder::NewestFirst,
             episodes,
         }
+    }
+
+    #[test]
+    fn held_lists_downloads_wanted_first_then_newest() {
+        let downloaded = |id, at: i64| Episode {
+            downloaded_at: Some(NOW - at),
+            ..episode(id)
+        };
+        let mut inp = inputs(vec![podcast(
+            1,
+            vec![
+                downloaded(1, 50),
+                Episode {
+                    kept: true,
+                    ..downloaded(2, 40)
+                },
+                Episode {
+                    played: true,
+                    played_at: Some(NOW - 10),
+                    ..downloaded(3, 30)
+                },
+                downloaded(4, 20),
+                downloaded(5, 10),
+                episode(6),
+            ],
+        )]);
+        // Not active (no listening, subscribed long ago): only the next one is wanted.
+        inp.next = Some(1);
+        assert_eq!(
+            held(&inp),
+            [
+                (1, Held::Wanted(Want::Next)),
+                (5, Held::Other),
+                (4, Held::Other),
+                (3, Held::Played),
+                (2, Held::Kept),
+            ]
+        );
     }
 
     fn inputs(podcasts: Vec<Podcast>) -> Inputs {

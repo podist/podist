@@ -134,9 +134,9 @@ Accept: search works with the key removed; now-playing artwork is the original r
 - [x] Metered pacing for playback-started downloads (D27, D58; emulator on cellular: stopped
       at 5.9 MB playing from 0:00, read on after a skip to 7:48 and stopped at 13.0 MB;
       45 s idle then a skip: read on, no stall error)
-- [ ] Plan + cleanup pure functions with tests; reports in settings (functions, library and
-      FFI calls done, cleanup runs on start and on an episode's end; reports in settings
-      come with the settings screen)
+- [x] Plan + cleanup pure functions with tests; reports in settings (functions, library and
+      FFI calls done, cleanup runs on start and on an episode's end; the report is a live
+      download status in settings, D91; emulator: 15 downloads with reasons, 1 to download)
 - [x] WorkManager refresh/download workers; UIDT for user downloads (D57: `RefreshWorker`
       every 6 h refreshes and starts `DownloadWorker`, one episode per run; emulator:
       refresh → three runs → three downloads. Tapped downloads: `UserDownloads`, a
@@ -223,7 +223,8 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
 
 ## M9 — Release prep
 - [x] OPML import/export
-- [ ] Settings and About complete
+- [x] Settings and About complete (the last pieces: third-party licenses, D90; the
+      download status, D91)
 - [x] New-episode notifications (user, 2026-12-15; D85; emulator: permission asked, the
       background refresh took the notice, the notification opens `new`)
 - [x] Auto-download settings at the top level (user, 2026-12-15; D84): storage cap, mobile

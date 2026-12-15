@@ -43,6 +43,17 @@ pub struct PlanReport {
     pub remaining: usize,
 }
 
+/// The download status (D91): what's downloaded and why, what the plan would download now,
+/// and what's wanted but waiting, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadStatus {
+    pub held: Vec<(i64, plan::Held)>,
+    /// What the downloads take now, played ones included.
+    pub used_bytes: u64,
+    pub cap_bytes: u64,
+    pub plan: plan::Plan,
+}
+
 const CAP_KEY: &str = "download_cap_bytes";
 const MOBILE_KEY: &str = "download_on_mobile";
 const KEEP_KEY: &str = "keep_downloaded_default";
@@ -328,6 +339,31 @@ impl Library {
         Ok(plan::plan(&self.plan_inputs(free_bytes, metered)?)
             .download
             .len())
+    }
+
+    /// The download status (D91), with the device's free space and network now.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn download_status(
+        &self,
+        free_bytes: u64,
+        metered: bool,
+    ) -> Result<DownloadStatus, LibraryError> {
+        let inputs = self.plan_inputs(free_bytes, metered)?;
+        let used_bytes = inputs
+            .podcasts
+            .iter()
+            .flat_map(|p| &p.episodes)
+            .filter(|e| e.downloaded_at.is_some())
+            .filter_map(|e| e.bytes)
+            .sum();
+        Ok(DownloadStatus {
+            held: plan::held(&inputs),
+            used_bytes,
+            cap_bytes: inputs.cap_bytes,
+            plan: plan::plan(&inputs),
+        })
     }
 
     /// Downloads what the plan says (04), in priority order, at most `max` of them. Returns

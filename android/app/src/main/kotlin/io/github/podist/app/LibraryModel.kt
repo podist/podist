@@ -55,6 +55,9 @@ sealed interface Screen {
     /** About (06), from [Settings]. */
     data object About : Screen
 
+    /** Settings › downloads › download status (D91). */
+    data object DownloadStatus : Screen
+
     /** About › third-party licenses (06). */
     data object Licenses : Screen
 
@@ -150,7 +153,7 @@ class LibraryModel(
                 is Screen.SearchDetails -> Screen.Search
                 is Screen.EpisodeDetails -> s.from
                 Screen.Settings -> Screen.More
-                Screen.About, Screen.AndroidAuto -> Screen.Settings
+                Screen.About, Screen.AndroidAuto, Screen.DownloadStatus -> Screen.Settings
                 Screen.Licenses -> Screen.About
                 else -> Screen.Library
             }
