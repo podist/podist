@@ -5,6 +5,7 @@
     <string name="notification_skip_back">Skip back</string>
     <string name="notification_skip_forward">Skip forward</string>
     <string name="notification_speed">Playback speed</string>
+    <string name="notification_mark_played">Mark played</string>
     <!-- Player error shown by system media controls and Android Auto. -->
     <string name="playback_error">Can\'t play this episode</string>
     <!-- Browse tree folders (Android Auto, 05). -->

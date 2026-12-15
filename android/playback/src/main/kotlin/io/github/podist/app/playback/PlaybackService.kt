@@ -47,6 +47,9 @@ import java.io.File
 /** The notification's speed button (05, D44). */
 private val SPEED = SessionCommand("io.github.podist.app.SPEED", Bundle.EMPTY)
 
+/** The notification's mark played (05, D81): the next episode plays, or playback stops. */
+private val MARK_PLAYED = SessionCommand("io.github.podist.app.MARK_PLAYED", Bundle.EMPTY)
+
 /** The app asks: drop the item (its episode is gone, D75). */
 val CLEAR = SessionCommand("io.github.podist.app.CLEAR", Bundle.EMPTY)
 
@@ -198,6 +201,12 @@ class PlaybackService : MediaLibraryService() {
                 .setSessionCommand(SPEED)
                 .setSlots(CommandButton.SLOT_OVERFLOW)
                 .build(),
+            CommandButton
+                .Builder(CommandButton.ICON_CHECK_CIRCLE_FILLED)
+                .setDisplayName(getString(R.string.notification_mark_played))
+                .setSessionCommand(MARK_PLAYED)
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .build(),
         )
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -273,6 +282,7 @@ class PlaybackService : MediaLibraryService() {
                     MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                         .buildUpon()
                         .add(SPEED)
+                        .add(MARK_PLAYED)
                         // Only the app itself may clear the player.
                         .apply { if (controller.packageName == service.packageName) add(CLEAR) }
                         .build(),
@@ -288,6 +298,7 @@ class PlaybackService : MediaLibraryService() {
                 (session.player as? SkipInputs)?.player?.clear()
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
+            if (customCommand == MARK_PLAYED) return markPlayed(session.player)
             if (customCommand != SPEED) {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
@@ -385,6 +396,70 @@ class PlaybackService : MediaLibraryService() {
                     item.buildUpon().setUri(uri).build()
                 },
             )
+
+        /**
+         * Marks the episode playing played (D81) and moves on as if it had ended: its next
+         * episode (R5, auto-play next), playing if it was, or a stop when none follows.
+         */
+        private fun markPlayed(player: Player): ListenableFuture<SessionResult> {
+            val podist = service.application as PodistCore
+            val episode = player.currentMediaItem?.mediaId?.let(::episodeOf)
+            if (!podist.ready || episode == null) {
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+            }
+            val result = SettableFuture.create<SessionResult>()
+            val job =
+                service.scope.launch {
+                    try {
+                        val next = podist.core.nextEpisode(episode).also { podist.core.markPlayed(episode, true) }
+                        // Changed meanwhile (another episode chosen, or Rust moved on at the
+                        // end before Kotlin heard): that one stays.
+                        val heard =
+                            podist.events.playerState.value
+                                ?.itemId
+                        if (player.currentMediaItem?.mediaId?.let(::episodeOf) != episode ||
+                            (heard != null && heard != episode.toULong())
+                        ) {
+                            result.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                            return@launch
+                        }
+                        if (next == null) {
+                            // Stopped where a played episode starts over: its start.
+                            player.pause()
+                            player.seekTo(0)
+                        } else {
+                            val titles = podist.core.episodeTitles(next)
+                            val playing = player.playWhenReady
+                            player.setMediaItem(
+                                MediaItem
+                                    .Builder()
+                                    .setMediaId(EPISODE_PREFIX + next)
+                                    .setMediaMetadata(
+                                        MediaMetadata
+                                            .Builder()
+                                            .setTitle(titles.title)
+                                            .setArtist(titles.podcastTitle)
+                                            .build(),
+                                    ).build(),
+                            )
+                            // Paused: shown, not opened (nothing fetched until play, D72).
+                            if (playing) {
+                                player.prepare()
+                                player.play()
+                            }
+                        }
+                        result.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        result.set(SessionResult(SessionError.ERROR_UNKNOWN))
+                    }
+                }
+            job.invokeOnCompletion { cause ->
+                if (!result.isDone) result.setException(cause ?: UnsupportedOperationException("no answer"))
+            }
+            return result
+        }
 
         /**
          * "Play X on podist" (Android Auto's voice, 05, D79): X is a podcast; Rust picks its

@@ -43,7 +43,9 @@ Since Android 13 the system builds media-control buttons from the player state; 
 which commands go in which slot, not their size. Up to 5 slots; collapsed view shows 3.
 - Collapsed slots: play/pause, back (`SLOT_BACK` custom button), forward
   (`SLOT_FORWARD` custom button). No previous/next episode buttons.
-- Overflow: speed (cycles 1.0 → 1.25 → 1.5 → 1.75 → 2.0 → 0.5 → 0.75, D44), mark played.
+- Overflow: speed (cycles 1.0 → 1.25 → 1.5 → 1.75 → 2.0 → 0.5 → 0.75, D44), mark played
+  (D81: marks the episode played and moves on as if it ended: its podcast's next episode,
+  playing if it was, or a stop when none follows or auto-play next is off).
 - Bold, heavy-stroke glyphs so they read at the system's fixed size.
 - Spike S1 (O9, decided D41: system controls only): tested a custom large-button layout using
   `MediaStyleNotificationHelper.DecoratedMediaCustomViewStyle` on Android 13–17. Ship only

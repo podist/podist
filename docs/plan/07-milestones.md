@@ -49,7 +49,7 @@ Accept: gap-detector test (08) passes across a 3-file playlist at 1.0x and 1.5x.
       15/30 icons until the bold glyphs of 05 and smart skip's amounts)
 - [x] Notification overflow: speed cycles the D44 presets (emulator: full cycle); saving it per
       podcast (D39) comes with the library-backed player
-- [ ] Notification overflow: mark played (needs the library, M3)
+- [x] Notification overflow: mark played (D81; emulator: marked, the next episode played)
 - [x] Skip inputs from app, notification, headset and car routed to `skip_input` (all go
       through `SkipInputs`; emulator: app, notification, media keys; car in 08)
 - [x] Audio focus, becoming-noisy, EQ broadcast. Emulator: focus held as media/speech,
@@ -238,7 +238,7 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
 - [x] R8 minify verified on release build (2026-12-15: minified release on the emulator
       played, skipped to a silence with the haptic callback, opened settings; no missing
       classes)
-- [ ] Reproducible build comparison passes (with O16)
+- [ ] Reproducible build comparison passes: our Linux x86_64 signed release matches F-Droid's build (D82)
 - [ ] Battery check: 1 h playback screen off, compare to a reference app
 - [ ] F-Droid inclusion request once a tagged release builds cleanly
 Accept: release APK passes the full 08 checklist.
