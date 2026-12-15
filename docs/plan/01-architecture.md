@@ -207,7 +207,7 @@ emulator in M0: valid certificates pass; expired, self-signed and wrong-host one
   checks they agree.
 - Not reproducible across host platforms (macOS vs Linux): Cargo hashes the host-built build
   scripts and proc-macros into downstream crates' metadata, which changes symbol names and
-  code layout. Anything compared with F-Droid's build must be built on Linux x86_64 (O16).
+  code layout. Anything compared with F-Droid's build must be built on Linux x86_64 (D82).
 - F-Droid: `fdroid/io.github.podist.app.yml` is the build recipe; `scripts/fdroid-build.sh`
   runs it in fdroidserver's Docker image. M0: build and scanner pass (the scanner only removes
   the Gradle wrapper jar and `gradle-daemon-jvm.properties`, as for every app); the resulting

@@ -1527,6 +1527,17 @@ impl App {
         self.blocking(move || Ok(browse(&library, node)?)).await
     }
 
+    /// The episode that follows `episode` (R5: its podcast's order and auto-play next);
+    /// `None` to stop.
+    ///
+    /// # Errors
+    /// If the episode doesn't exist or the library fails.
+    pub async fn next_episode(&self, episode: i64) -> Result<Option<i64>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.next_episode(episode)?))
+            .await
+    }
+
     /// An episode's title and podcast, e.g. after the player moved on to it by itself.
     ///
     /// # Errors
@@ -3093,6 +3104,20 @@ mod tests {
             None,
             "nothing played yet"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_next_episode_is_asked_for() {
+        let base = serve_raw(|base| vec![Some(feed_bytes(base))]).await;
+        let app = app();
+        let id = app.subscribe(format!("{base}/feed")).await.unwrap();
+        let episode = app.episodes(id).await.unwrap()[0].id;
+        assert_eq!(
+            app.next_episode(episode).await.unwrap(),
+            None,
+            "the only one"
+        );
+        assert!(app.next_episode(9_999).await.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
