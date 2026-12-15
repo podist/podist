@@ -2,6 +2,8 @@
 package io.github.podist.app
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,8 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -162,26 +162,44 @@ private fun InProgressRow(
 private val PROGRESS_LINE = 2.dp
 private const val MINUTE_MS = 60_000L
 
+/** How many episodes' artwork the podcasts page's row shows (2×2). */
+const val IN_PROGRESS_SHOWN = 4
+
 /** As many as the page lists (Rust's IN_PROGRESS_LISTED, also Android Auto's). */
 const val IN_PROGRESS_LISTED = 50
 
-/** The podcasts page's way in (D87): a resume glyph where artwork would be. */
+/**
+ * The podcasts page's way in (D87): the latest in-progress episodes' artwork, up to four in
+ * a 2×2 grid where a podcast's artwork would be (the user's pick); one fills it alone.
+ */
 @Composable
-fun ResumeGlyph(size: Dp) {
-    val color = Palette.primary
-    Canvas(Modifier.size(size)) {
-        val stroke = 2.dp.toPx()
-        val r = this.size.minDimension / 2 - stroke
-        drawCircle(color, radius = r, style = Stroke(stroke))
-        val c = center
-        val k = r * 0.42f
-        val play =
-            Path().apply {
-                moveTo(c.x - k * 0.6f, c.y - k)
-                lineTo(c.x - k * 0.6f, c.y + k)
-                lineTo(c.x + k, c.y)
-                close()
+fun InProgressArtwork(
+    core: App,
+    episodes: List<Long>,
+    size: Dp,
+) {
+    val gap = 2.dp
+    if (episodes.size == 1) {
+        val px = with(LocalDensity.current) { size.roundToPx() }
+        val art = rememberArtwork(episodes[0], px) { core.episodeArtwork(episodes[0], ArtworkSize.SMALL) }
+        Box(Modifier.size(size).background(Palette.ghost)) { Artwork(art, Modifier.size(size)) }
+        return
+    }
+    val cell = (size - gap) / 2
+    val px = with(LocalDensity.current) { cell.roundToPx() }
+    Column(Modifier.size(size), verticalArrangement = Arrangement.spacedBy(gap)) {
+        for (rowIndex in 0..1) {
+            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                for (col in 0..1) {
+                    val id = episodes.getOrNull(rowIndex * 2 + col)
+                    Box(Modifier.size(cell).background(Palette.ghost)) {
+                        if (id != null) {
+                            val art = rememberArtwork(id, px) { core.episodeArtwork(id, ArtworkSize.SMALL) }
+                            Artwork(art, Modifier.size(cell))
+                        }
+                    }
+                }
             }
-        drawPath(play, color)
+        }
     }
 }

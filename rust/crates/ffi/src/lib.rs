@@ -3828,10 +3828,12 @@ mod tests {
         });
         let eps = app.episodes(id).await.unwrap();
         assert!(eps[0].played, "episode 1 played to its end");
-        assert_eq!(
-            app.last_played().await.unwrap().map(|l| l.episode),
-            Some(two)
-        );
+        // Saved on the saver thread, a moment after the move.
+        poll(
+            || async { app.last_played().await.unwrap().map(|l| l.episode) },
+            |&e| e == Some(two),
+        )
+        .await;
         // Near the end of 2, episode 3 is opened (its download starts) and queued...
         app.seek_to(15_000);
         let mut downloaded = false;
