@@ -243,7 +243,8 @@ Accept: release APK passes the full 08 checklist.
 - [ ] Browse tree polish (notify on subscribe/refresh), artwork
       sizes for car screens
 - [ ] Voice search (`onSearch`) backed by library search
-- [ ] Settings › android auto help + "open android auto settings" button
+- [x] Settings › android auto help + "open android auto settings" button (pulled forward
+      2026-12-15 with the settings screen; final wording still to check in M10)
 - [ ] Same steps in the F-Droid full description
 - [ ] Test with Desktop Head Unit and one real car
 Accept: browse, play, skip (single/double) and resume work in DHU from an F-Droid-style build.

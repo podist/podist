@@ -64,6 +64,10 @@ which commands go in which slot, not their size. Up to 5 slots; collapsed view s
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS"/>
 <uses-permission android:name="android.permission.VIBRATE"/>  <!-- smart skip's tick (10) -->
+<queries>  <!-- settings rows shown only when there's something to open (06) -->
+  <intent><action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL"/></intent>
+  <package android:name="com.google.android.projection.gearhead"/>
+</queries>
 
 <service android:name=".playback.PlaybackService"
     android:foregroundServiceType="mediaPlayback"

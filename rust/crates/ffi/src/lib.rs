@@ -1404,6 +1404,24 @@ impl App {
         Ok(())
     }
 
+    /// The accent color chosen (06), by name; `None` for the default.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn accent(&self) -> Result<Option<String>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.accent()?)).await
+    }
+
+    /// Stores the accent color chosen, by name (Kotlin knows the colors).
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn set_accent(&self, name: String) -> Result<(), AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(library.set_accent(&name)?)).await
+    }
+
     /// The global skip settings (10).
     ///
     /// # Errors
@@ -2962,6 +2980,14 @@ mod tests {
         w.extend_from_slice(&data.to_le_bytes());
         w.resize(w.len() + data as usize, 0);
         w
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_accent_round_trips() {
+        let app = app();
+        assert_eq!(app.accent().await.unwrap(), None);
+        app.set_accent("orange".into()).await.unwrap();
+        assert_eq!(app.accent().await.unwrap().as_deref(), Some("orange"));
     }
 
     /// OPML (R8): an import subscribes to what's new in it and reports the rest; an export

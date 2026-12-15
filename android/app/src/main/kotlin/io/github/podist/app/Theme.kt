@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
@@ -31,13 +32,14 @@ object Palette {
  */
 enum class Accent(
     val color: Color,
+    @StringRes val label: Int,
 ) {
-    MAGENTA(Color(0xFFE8559A)),
-    ORANGE(Color(0xFFF09609)),
-    BLUE(Color(0xFF1BA1E2)),
-    GREEN(Color(0xFF339933)),
-    LIME(Color(0xFF8CBF26)),
-    RED(Color(0xFFE51400)),
+    MAGENTA(Color(0xFFE8559A), R.string.accent_magenta),
+    ORANGE(Color(0xFFF09609), R.string.accent_orange),
+    BLUE(Color(0xFF1BA1E2), R.string.accent_blue),
+    GREEN(Color(0xFF339933), R.string.accent_green),
+    LIME(Color(0xFF8CBF26), R.string.accent_lime),
+    RED(Color(0xFFE51400), R.string.accent_red),
 }
 
 /** Selawik (06, D62): Light for the large sizes only, Regular for everything else. */

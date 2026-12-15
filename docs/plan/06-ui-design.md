@@ -133,11 +133,16 @@ no rounded corners. Touch targets ≥48 dp.
    notification's skip icons show the steps (Media3 has 5, 10, 15 and 30 s; others plain).
    `podcasts`: import from OPML (the result in its value line: added · already here ·
    couldn't be read), export to OPML (the system's save picker, `podist.opml`).
-   To come: storage cap, mobile data, accent, equalizer, last download report,
-   android auto (help), about.
+   `look`: accent color (a list picker of the six, stored in Rust's settings so a backup
+   keeps it). `sound`: equalizer (the system panel for podist's session; the section is
+   hidden when no equalizer app is there, or before audio has played, D78). `more`: android auto (only with Android Auto
+   installed; its own screen with the help below and "open android auto settings": Android
+   Auto's launcher screen, else its app info), about (its own screen, 7).
+   To come: storage cap, mobile data and the other download settings (07, user
+   2026-12-15), last download report.
 7. About: version, license (GPL-3.0), source code (github.com/podist/podist),
-   report an issue (github.com/podist/podist/issues), Podcast Index credit,
-   third-party licenses.
+   report an issue (github.com/podist/podist/issues), Podcast Index credit (rows; links
+   open in the browser). Third-party licenses still to come (they need a generated list).
 
 Navigation: library is home; everything else is one level deep. Predictive back supported.
 Keep a 24 dp gutter at screen edges free of horizontal gestures so system back doesn't

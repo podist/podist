@@ -5,6 +5,15 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Settings shows a row only when what it opens is there (06, 05): the system's
+         equalizer panel, Android Auto. -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL" />
+        </intent>
+        <package android:name="com.google.android.projection.gearhead" />
+    </queries>
+
     <!-- Voice search ("play … on podist") is M10 (05, 07): until then no search intent. The
          browser service and its intent filter are in playback's manifest (merged), which
          this module's lint doesn't read. -->

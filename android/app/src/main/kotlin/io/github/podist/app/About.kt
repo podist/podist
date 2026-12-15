@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.podist.app
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.core.net.toUri
+import io.github.podist.app.core.version
+
+private const val SOURCE_URL = "https://github.com/podist/podist"
+private const val ISSUES_URL = "https://github.com/podist/podist/issues"
+private const val PODCAST_INDEX_URL = "https://podcastindex.org"
+
+/** Android Auto's package: its help shows only when it's installed (06). */
+const val ANDROID_AUTO = "com.google.android.projection.gearhead"
+
+/** About (06): version, license, where the source is and issues go, credits. */
+@Composable
+fun AboutScreen() {
+    val context = LocalContext.current
+    Column(Modifier.padding(end = Space.margin)) {
+        BasicText(stringResource(R.string.about_title), style = Type.title)
+        Spacer(Modifier.height(Space.rowGap))
+        SettingRow(stringResource(R.string.about_version), version())
+        SettingRow(stringResource(R.string.about_license), stringResource(R.string.about_license_value))
+        SettingRow(stringResource(R.string.about_source), SOURCE_URL) { open(context, SOURCE_URL) }
+        SettingRow(stringResource(R.string.about_issue), ISSUES_URL) { open(context, ISSUES_URL) }
+        SettingRow(stringResource(R.string.about_search), stringResource(R.string.about_search_value)) {
+            open(context, PODCAST_INDEX_URL)
+        }
+    }
+}
+
+/** A web page in the user's browser; nothing if there's no browser. */
+private fun open(
+    context: Context,
+    url: String,
+) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+    } catch (_: ActivityNotFoundException) {
+        // No browser: the address is on screen to copy by hand.
+    }
+}
+
+/**
+ * Settings › android auto (06): how to let Android Auto show an app that isn't from the
+ * Play Store, and a button to its settings.
+ */
+@Composable
+fun AndroidAutoScreen() {
+    val context = LocalContext.current
+    Column(Modifier.padding(end = Space.margin)) {
+        BasicText(stringResource(R.string.auto_title), style = Type.title)
+        Spacer(Modifier.height(Space.rowGap))
+        BasicText(stringResource(R.string.auto_help), style = Type.body)
+        Spacer(Modifier.height(Space.rowGap))
+        Action(stringResource(R.string.auto_open)) { openAndroidAuto(context) }
+    }
+}
+
+/** Android Auto's own screen if it has one to launch, else its app info (step 1's way). */
+private fun openAndroidAuto(context: Context) {
+    val launch = context.packageManager.getLaunchIntentForPackage(ANDROID_AUTO)
+    val intent =
+        launch ?: Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$ANDROID_AUTO".toUri())
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        // Uninstalled since the row was shown.
+    }
+}

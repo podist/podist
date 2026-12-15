@@ -15,6 +15,8 @@ import io.github.podist.app.work.UserDownloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 
 /** The app's screens: the library pivot is home, everything else one level deep (06). */
@@ -46,6 +48,12 @@ sealed interface Screen {
 
     /** Settings (06), from [More]. */
     data object Settings : Screen
+
+    /** About (06), from [Settings]. */
+    data object About : Screen
+
+    /** Settings › android auto (06): how to show podist in the car. */
+    data object AndroidAuto : Screen
 
     data object NowPlaying : Screen
 }
@@ -127,6 +135,7 @@ class LibraryModel(
                 is Screen.SearchDetails -> Screen.Search
                 is Screen.EpisodeDetails -> s.from
                 Screen.Settings -> Screen.More
+                Screen.About, Screen.AndroidAuto -> Screen.Settings
                 else -> Screen.Library
             }
     }
@@ -321,7 +330,43 @@ class LibraryModel(
     /** Which podcast each tapped download belongs to, for its failure notice. */
     private val podcastOf = mutableMapOf<Long, Long>()
 
+    /** The accent color chosen (06); magenta until read. */
+    var accent by mutableStateOf(Accent.MAGENTA)
+        private set
+
+    /** Picked this session: the stored one, read at start, no longer applies. */
+    private var accentChosen = false
+
+    /** One write at a time, in the order picked: the last pick is what's stored. */
+    private val accentWrites = Mutex()
+
+    fun chooseAccent(chosen: Accent) {
+        val before = accent
+        accent = chosen
+        accentChosen = true
+        scope.launch {
+            accentWrites.withLock {
+                try {
+                    core.setAccent(chosen.name.lowercase())
+                } catch (e: AppException) {
+                    // Not stored: show what is, unless a later pick took over.
+                    if (accent == chosen) accent = before
+                    notice = Notice.Failed(e.failure(), e.message.orEmpty())
+                }
+            }
+        }
+    }
+
     init {
+        scope.launch {
+            try {
+                val name = core.accent()
+                val stored = Accent.entries.find { it.name.equals(name, ignoreCase = true) }
+                if (stored != null && !accentChosen) accent = stored
+            } catch (_: AppException) {
+                // The default stays.
+            }
+        }
         scope.launch {
             UserDownloads.running.collect { downloading = it }
         }

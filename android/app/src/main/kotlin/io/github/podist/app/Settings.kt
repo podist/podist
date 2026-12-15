@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.audiofx.AudioEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -16,6 +20,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,7 +35,10 @@ import androidx.compose.ui.unit.dp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.SkipSettings
+import io.github.podist.app.playback.PlayerEvents
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.NumberFormat
@@ -56,13 +64,15 @@ class Picking(
 )
 
 /**
- * Settings (06): for now smart skip's (10). Each row shows its value; a tap opens a list
- * picker or turns it on or off. A change applies at once, to the episode playing too.
+ * Settings (06), in sections: look (accent), sound (equalizer), skip (smart skip, 10),
+ * podcasts (OPML), more (android auto, about). Each row shows its value; a tap opens a list
+ * picker, turns it on or off, or opens its screen. A change applies at once.
  */
 @Composable
 fun SettingsScreen(
     core: App,
     model: LibraryModel,
+    events: PlayerEvents,
     changed: (SkipSettings) -> Unit,
 ) {
     var skip by remember { mutableStateOf<SkipSettings?>(null) }
@@ -100,9 +110,15 @@ fun SettingsScreen(
                 .padding(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
         ) {
             BasicText(stringResource(R.string.settings_title), style = Type.title)
+            Spacer(Modifier.height(Space.rowGap))
+            LookSection(model) { picking = it }
+            SoundSection(events)
+            Spacer(Modifier.height(Space.sectionGap))
             skip?.let { s -> SkipSection(s, ::change) { picking = it } }
             Spacer(Modifier.height(Space.sectionGap))
             OpmlSection(model)
+            Spacer(Modifier.height(Space.sectionGap))
+            MoreSection(model)
         }
         FailureToast(error) { error = null }
         FailureToast(model.opmlFailure) { model.opmlFailure = null }
@@ -138,7 +154,6 @@ private fun SkipSection(
     val seconds: @Composable (ULong) -> String = { secondsText((it / 1000uL).toUInt()) }
     val ms = { list: List<ULong> -> list.map { it * 1000uL } }
     Column {
-        Spacer(Modifier.height(Space.rowGap))
         BasicText(stringResource(R.string.settings_skip), style = Type.item.copy(color = accent))
         Choice(stringResource(R.string.setting_back_step), s.backMs, ms(STEPS), seconds) { s.copy(backMs = it) }
         Choice(stringResource(R.string.setting_forward_step), s.forwardMs, ms(STEPS), seconds) {
@@ -158,6 +173,81 @@ private fun SkipSection(
         }
         Spacer(Modifier.height(Space.rowGap))
         BasicText(stringResource(R.string.settings_skip_help), style = Type.body.copy(color = Palette.secondary))
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    BasicText(text, style = Type.item.copy(color = accent))
+}
+
+/** The accent color (06): one of the six, magenta by default. */
+@Composable
+private fun LookSection(
+    model: LibraryModel,
+    open: (Picking) -> Unit,
+) {
+    val title = stringResource(R.string.setting_accent)
+    val names = Accent.entries.map { stringResource(it.label) }
+    SectionTitle(stringResource(R.string.settings_look))
+    SettingRow(title, names[model.accent.ordinal]) {
+        open(Picking(title, names, model.accent.ordinal) { model.chooseAccent(Accent.entries[it]) })
+    }
+}
+
+/**
+ * The system's equalizer for podist's audio session (R3, 05). Hidden when no equalizer
+ * app is there, and until audio has played (there's no session to attach it to).
+ */
+@Composable
+private fun SoundSection(events: PlayerEvents) {
+    val context = LocalContext.current
+    val sessions = remember(events) { events.playerState.map { it?.audioSessionId }.distinctUntilChanged() }
+    val session by sessions.collectAsState(null)
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+    val hasPanel =
+        remember {
+            Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).resolveActivity(context.packageManager) != null
+        }
+    val id = session
+    if (!hasPanel || id == null) return
+    val panel =
+        Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
+            .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+            .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_VOICE)
+            .putExtra(AudioEffect.EXTRA_AUDIO_SESSION, id)
+    Spacer(Modifier.height(Space.sectionGap))
+    SectionTitle(stringResource(R.string.settings_sound))
+    SettingRow(stringResource(R.string.setting_equalizer), stringResource(R.string.setting_equalizer_value)) {
+        try {
+            launcher.launch(panel)
+        } catch (_: ActivityNotFoundException) {
+            // Gone since the row was shown.
+        }
+    }
+}
+
+/** Android Auto's help (only with Android Auto installed) and about (06). */
+@Composable
+private fun MoreSection(model: LibraryModel) {
+    val context = LocalContext.current
+    val auto =
+        remember {
+            try {
+                context.packageManager.getPackageInfo(ANDROID_AUTO, 0)
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
+    SectionTitle(stringResource(R.string.settings_more))
+    if (auto) {
+        SettingRow(stringResource(R.string.setting_android_auto), stringResource(R.string.setting_android_auto_value)) {
+            model.screen = Screen.AndroidAuto
+        }
+    }
+    SettingRow(stringResource(R.string.setting_about), stringResource(R.string.setting_about_value)) {
+        model.screen = Screen.About
     }
 }
 
