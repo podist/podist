@@ -28,6 +28,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import io.github.podist.app.core.AppException
+import io.github.podist.app.core.BrowseNode
 import io.github.podist.app.core.PlaybackState
 import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.core.nextSpeedPreset
@@ -35,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -50,6 +52,9 @@ val CLEAR = SessionCommand("io.github.podist.app.CLEAR", Bundle.EMPTY)
 /** The default steps (10), for the buttons before the settings are read. */
 private const val DEFAULT_BACK_MS = 15_000uL
 private const val DEFAULT_FORWARD_MS = 30_000uL
+
+/** How long library changes gather before browsers are told. */
+private const val CHANGES_SETTLE_MS = 500L
 
 /** A haptic tick where the system has none of its own. */
 private const val TICK_MS = 10L
@@ -112,6 +117,18 @@ class PlaybackService : MediaLibraryService() {
                     session?.notifyChildrenChanged(IN_PROGRESS_ID, Int.MAX_VALUE, null)
                     session?.notifyChildrenChanged(NEW_ID, Int.MAX_VALUE, null)
                 }
+        }
+        // A subscription, refresh or played mark changes the lists, and those podcasts'
+        // episodes (05).
+        // A burst (marking many played) is told once, after it settles.
+        scope.launch {
+            podist.events.libraryChanges.filterNotNull().collect {
+                delay(CHANGES_SETTLE_MS)
+                val podcasts = podist.events.takeLibraryChanges() ?: return@collect
+                val s = session ?: return@collect
+                listOf(PODCASTS_ID, NEW_ID, IN_PROGRESS_ID).forEach { s.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
+                podcasts.forEach { s.notifyChildrenChanged(BrowseTree.idOf(BrowseNode.Podcast(it)), Int.MAX_VALUE, null) }
+            }
         }
         // The skip buttons show the steps set (10).
         scope.launch {

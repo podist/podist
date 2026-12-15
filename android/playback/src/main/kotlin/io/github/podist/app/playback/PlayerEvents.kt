@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 
 private const val TAG = "podist"
 
@@ -92,4 +94,21 @@ class PlayerEvents : AppEvents {
     override fun smartSkipLanded() {
         landings.tryEmit(Unit)
     }
+
+    /**
+     * Library changes not yet passed on (05: browsers reload): the podcasts whose episodes
+     * may have changed, merged, so a burst (marking many played) loses nothing and is told
+     * once. Null when there are none.
+     */
+    val libraryChanges: StateFlow<Set<Long>?>
+        get() = changes
+
+    private val changes = MutableStateFlow<Set<Long>?>(null)
+
+    override fun libraryChanged(podcasts: List<Long>) {
+        changes.update { (it ?: emptySet()) + podcasts }
+    }
+
+    /** The changes so far, cleared. */
+    fun takeLibraryChanges(): Set<Long>? = changes.getAndUpdate { null }
 }
