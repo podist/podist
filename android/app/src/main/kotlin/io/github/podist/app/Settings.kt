@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.audiofx.AudioEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -16,6 +20,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.SkipSettings
+import io.github.podist.app.playback.PlayerEvents
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,6 +69,7 @@ class Picking(
 fun SettingsScreen(
     core: App,
     model: LibraryModel,
+    events: PlayerEvents,
     changed: (SkipSettings) -> Unit,
 ) {
     var skip by remember { mutableStateOf<SkipSettings?>(null) }
@@ -100,9 +107,13 @@ fun SettingsScreen(
                 .padding(start = Space.margin, end = Space.margin, top = 20.dp, bottom = 20.dp),
         ) {
             BasicText(stringResource(R.string.settings_title), style = Type.title)
+            LookSection(model) { picking = it }
+            SoundSection(events)
             skip?.let { s -> SkipSection(s, ::change) { picking = it } }
             Spacer(Modifier.height(Space.sectionGap))
             OpmlSection(model)
+            Spacer(Modifier.height(Space.sectionGap))
+            MoreSection(model)
         }
         FailureToast(error) { error = null }
         FailureToast(model.opmlFailure) { model.opmlFailure = null }
@@ -158,6 +169,76 @@ private fun SkipSection(
         }
         Spacer(Modifier.height(Space.rowGap))
         BasicText(stringResource(R.string.settings_skip_help), style = Type.body.copy(color = Palette.secondary))
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    BasicText(text, style = Type.item.copy(color = accent))
+}
+
+/** The accent color (06): one of the six, magenta by default. */
+@Composable
+private fun LookSection(
+    model: LibraryModel,
+    open: (Picking) -> Unit,
+) {
+    val title = stringResource(R.string.setting_accent)
+    val names = Accent.entries.map { stringResource(it.label) }
+    Spacer(Modifier.height(Space.rowGap))
+    SectionTitle(stringResource(R.string.settings_look))
+    SettingRow(title, names[model.accent.ordinal]) {
+        open(Picking(title, names, model.accent.ordinal) { model.chooseAccent(Accent.entries[it]) })
+    }
+}
+
+/**
+ * The system's equalizer for podist's audio session (R3, 05); the section is hidden when
+ * no equalizer app is there.
+ */
+@Composable
+private fun SoundSection(events: PlayerEvents) {
+    val context = LocalContext.current
+    val player by events.playerState.collectAsState()
+    val panel =
+        Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL)
+            .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+            .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_VOICE)
+            .apply { player?.audioSessionId?.let { putExtra(AudioEffect.EXTRA_AUDIO_SESSION, it) } }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
+    if (panel.resolveActivity(context.packageManager) == null) return
+    Spacer(Modifier.height(Space.sectionGap))
+    SectionTitle(stringResource(R.string.settings_sound))
+    SettingRow(stringResource(R.string.setting_equalizer), stringResource(R.string.setting_equalizer_value)) {
+        try {
+            launcher.launch(panel)
+        } catch (_: ActivityNotFoundException) {
+            // Gone since the row was shown.
+        }
+    }
+}
+
+/** Android Auto's help (only with Android Auto installed) and about (06). */
+@Composable
+private fun MoreSection(model: LibraryModel) {
+    val context = LocalContext.current
+    val auto =
+        remember {
+            try {
+                context.packageManager.getPackageInfo(ANDROID_AUTO, 0)
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
+    SectionTitle(stringResource(R.string.settings_more))
+    if (auto) {
+        SettingRow(stringResource(R.string.setting_android_auto), stringResource(R.string.setting_android_auto_value)) {
+            model.screen = Screen.AndroidAuto
+        }
+    }
+    SettingRow(stringResource(R.string.setting_about), stringResource(R.string.setting_about_value)) {
+        model.screen = Screen.About
     }
 }
 

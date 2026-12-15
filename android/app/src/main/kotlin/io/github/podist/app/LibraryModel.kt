@@ -47,6 +47,12 @@ sealed interface Screen {
     /** Settings (06), from [More]. */
     data object Settings : Screen
 
+    /** About (06), from [Settings]. */
+    data object About : Screen
+
+    /** Settings › android auto (06): how to show podist in the car. */
+    data object AndroidAuto : Screen
+
     data object NowPlaying : Screen
 }
 
@@ -127,6 +133,7 @@ class LibraryModel(
                 is Screen.SearchDetails -> Screen.Search
                 is Screen.EpisodeDetails -> s.from
                 Screen.Settings -> Screen.More
+                Screen.About, Screen.AndroidAuto -> Screen.Settings
                 else -> Screen.Library
             }
     }
@@ -321,7 +328,30 @@ class LibraryModel(
     /** Which podcast each tapped download belongs to, for its failure notice. */
     private val podcastOf = mutableMapOf<Long, Long>()
 
+    /** The accent color chosen (06); magenta until read. */
+    var accent by mutableStateOf(Accent.MAGENTA)
+        private set
+
+    fun chooseAccent(chosen: Accent) {
+        accent = chosen
+        scope.launch {
+            try {
+                core.setAccent(chosen.name.lowercase())
+            } catch (e: AppException) {
+                notice = Notice.Failed(e.failure(), e.message.orEmpty())
+            }
+        }
+    }
+
     init {
+        scope.launch {
+            try {
+                val name = core.accent()
+                Accent.entries.find { it.name.equals(name, ignoreCase = true) }?.let { accent = it }
+            } catch (_: AppException) {
+                // The default stays.
+            }
+        }
         scope.launch {
             UserDownloads.running.collect { downloading = it }
         }

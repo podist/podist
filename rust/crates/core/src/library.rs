@@ -1354,6 +1354,35 @@ impl Library {
         Ok(())
     }
 
+    /// The accent color chosen (06), by name; `None` for the default.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn accent(&self) -> Result<Option<String>, LibraryError> {
+        Ok(self.with_db(|db| {
+            db.conn()
+                .query_row("SELECT value FROM setting WHERE key = 'accent'", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+        })?)
+    }
+
+    /// Stores the accent color chosen, by name.
+    ///
+    /// # Errors
+    /// If the database fails.
+    pub fn set_accent(&self, name: &str) -> Result<(), LibraryError> {
+        self.with_db(|db| {
+            db.conn().execute(
+                "INSERT INTO setting (key, value) VALUES ('accent', ?1)
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [name],
+            )
+        })?;
+        Ok(())
+    }
+
     /// Remembers `episode` as the one played last (stored by subscription and guid).
     ///
     /// # Errors
@@ -2148,6 +2177,15 @@ mod tests {
 
     fn sql<T: rusqlite::types::FromSql>(lib: &Library, q: &str) -> T {
         lib.with_db(|db| db.conn().query_row(q, [], |r| r.get(0)).unwrap())
+    }
+
+    #[test]
+    fn the_accent_is_remembered() {
+        let lib = library();
+        assert_eq!(lib.accent().unwrap(), None);
+        lib.set_accent("blue").unwrap();
+        lib.set_accent("lime").unwrap();
+        assert_eq!(lib.accent().unwrap().as_deref(), Some("lime"));
     }
 
     #[tokio::test]

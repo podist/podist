@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
         val app = application as PodistApplication
         // Opened from the notification: straight to now playing (not on a recreate).
         if (savedInstanceState == null) openPlayerIfAsked(intent)
-        setContent { PodistTheme { Root(app) } }
+        setContent { PodistTheme(if (app.ready) app.library.accent else Accent.MAGENTA) { Root(app) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -145,7 +145,7 @@ private fun Root(app: PodistApplication) {
                         SearchScreen(app.core, model, style)
                     } else if (error == null && model != null && base == Screen.Settings) {
                         // Its own scrolling column, under its list pickers.
-                        SettingsScreen(app.core, model) { app.skipSettings.value = it }
+                        SettingsScreen(app.core, model, app.events) { app.skipSettings.value = it }
                     } else if (error == null && model != null && base == Screen.Library) {
                         LibraryPivot(app.core, model, controller, now?.mediaId, style)
                     } else {
@@ -162,6 +162,8 @@ private fun Root(app: PodistApplication) {
                                 base is Screen.SearchDetails -> SearchDetailsScreen(app.core, model, base.result)
                                 base is Screen.EpisodeDetails -> EpisodeDetailsScreen(app.core, model, controller, base.episode)
                                 base == Screen.More -> MoreScreen(model, style)
+                                base == Screen.About -> AboutScreen()
+                                base == Screen.AndroidAuto -> AndroidAutoScreen()
                             }
                         }
                     }
@@ -318,6 +320,7 @@ private fun depth(screen: Screen?): Int =
     when (screen) {
         null, Screen.Library -> 0
         is Screen.SearchDetails, is Screen.EpisodeDetails, Screen.Settings -> 2
+        Screen.About, Screen.AndroidAuto -> 3
         else -> 1
     }
 
