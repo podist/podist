@@ -13,7 +13,7 @@ import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.BrowseItem
 import io.github.podist.app.core.BrowseNode
-import io.github.podist.app.core.EpisodeTitles
+import io.github.podist.app.core.EpisodeDetails
 
 const val ROOT_ID = "root"
 const val IN_PROGRESS_ID = "in_progress"
@@ -26,14 +26,15 @@ interface BrowseSource {
     /** The children of [node], or null for a podcast that isn't there. */
     suspend fun children(node: BrowseNode): List<BrowseItem>?
 
-    suspend fun titles(episode: Long): EpisodeTitles
+    /** An episode's titles and progress, and its podcast. */
+    suspend fun details(episode: Long): EpisodeDetails
 }
 
 fun App.browseSource() =
     object : BrowseSource {
         override suspend fun children(node: BrowseNode) = browseChildren(node)
 
-        override suspend fun titles(episode: Long) = episodeTitles(episode)
+        override suspend fun details(episode: Long) = episodeDetails(episode)
     }
 
 /**
@@ -58,28 +59,21 @@ class BrowseTree(
         return core.children(node)?.map { child ->
             when (child) {
                 is BrowseItem.Folder -> folder(child.node, child.title, child.artwork, counts(child.newEpisodes, child.inProgress))
-                is BrowseItem.Episode ->
-                    episode(
-                        child.id,
-                        child.title,
-                        child.podcastTitle,
-                        child.artwork,
-                        Progress(child.positionMs, child.durationMs, child.played),
-                    )
+                is BrowseItem.Episode -> episode(child.id, child.title, child.podcastTitle, child.artwork, progressOf(child))
             }
         }
     }
 
-    /** The item [mediaId] names (a folder, or an episode with its titles); null if none. */
+    /** The item [mediaId] names (a folder, or an episode with its titles and progress); null if none. */
     suspend fun item(mediaId: String): MediaItem? {
         episodeOf(mediaId)?.let { id ->
-            val titles =
+            val details =
                 try {
-                    core.titles(id)
+                    core.details(id)
                 } catch (e: AppException) {
                     return null
                 }
-            return episode(id, titles.title, titles.podcastTitle)
+            return episode(id, details.title, details.podcastTitle, progress = progressOf(details))
         }
         val node = nodeOf(mediaId) ?: return null
         if (node !is BrowseNode.Podcast) return folder(node, "")
@@ -191,6 +185,12 @@ class BrowseTree(
     }
 
     companion object {
+        /** An episode's progress for the car, as the browse tree lists it (D95). */
+        fun progressOf(e: BrowseItem.Episode) = Progress(e.positionMs, e.durationMs, e.played)
+
+        /** The same, for an item looked up by its id. */
+        fun progressOf(d: EpisodeDetails) = Progress(d.positionMs, d.durationMs, d.played)
+
         fun idOf(node: BrowseNode): String =
             when (node) {
                 BrowseNode.Root -> ROOT_ID

@@ -9,7 +9,8 @@ import androidx.media3.session.MediaConstants
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.BrowseItem
 import io.github.podist.app.core.BrowseNode
-import io.github.podist.app.core.EpisodeTitles
+import io.github.podist.app.core.DownloadState
+import io.github.podist.app.core.EpisodeDetails
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -44,8 +45,12 @@ class BrowseTreeTest {
                         }
                 }
 
-            override suspend fun titles(episode: Long) =
-                if (episode == 10L) EpisodeTitles("Ep 1", "Serial") else throw AppException.Internal("gone")
+            override suspend fun details(episode: Long) =
+                if (episode == 10L) {
+                    EpisodeDetails(10, 1, "Serial", "Ep 1", null, null, 60_000, DownloadState.NONE, 15_000u, false)
+                } else {
+                    throw AppException.Internal("gone")
+                }
         }
 
     private val tree = BrowseTree(source, quantity = { id, n -> "q$id:$n" }) { "text $it" }
@@ -76,6 +81,16 @@ class BrowseTreeTest {
         assertEquals(listOf("episode:10", "episode:12"), episodes.map { it.mediaId })
 
         // The car's played marks and progress bar (D95).
+        // What each listed episode and a looked-up one carry.
+        val listed = runBlocking { source.children(BrowseNode.Podcast(1)) }!!.filterIsInstance<BrowseItem.Episode>()
+        assertEquals(
+            listOf(BrowseTree.Progress(0u, null, false), BrowseTree.Progress(5_000u, 60_000, true)),
+            listed.map(BrowseTree::progressOf),
+        )
+        assertEquals(
+            BrowseTree.Progress(15_000u, 60_000, false),
+            BrowseTree.progressOf(runBlocking { source.details(10) }),
+        )
         val started = BrowseTree.Progress(30_000u, 120_000, false)
         assertEquals(MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_PARTIALLY_PLAYED, started.status())
         assertEquals(0.25, started.fraction()!!, 1e-9)
