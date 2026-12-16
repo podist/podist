@@ -99,6 +99,6 @@ state and silence data for other files are untouched.
 `PlanReport` lists what a run downloaded, what failed and what it skipped (with reason);
 cleanup returns what it deleted and why. Settings › downloads › download status (D91) shows
 why something was or wasn't downloaded, worked out when opened from the plan as it stands
-(free space and network now), not a stored report: what's downloaded and why it's held
+(free space and network now; again when the network comes or goes), not a stored report: what's downloaded and why it's held
 (plays next, in progress, upcoming, kept, played, not needed), what will download, and
 what's wanted but waiting, and why (no room, mobile data, failed today).
