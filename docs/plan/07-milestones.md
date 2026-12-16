@@ -264,11 +264,14 @@ Accept: release APK passes the full 08 checklist.
 - [ ] Browse tree polish (notify on subscribe/refresh: done 2026-12-15), artwork
       sizes for car screens. Bug (user, 2026-12-15): no artwork at all for podcasts or
       episodes in Android Auto — browse items had none; now served by `ArtworkProvider`
-      (D86; emulator: 512 px JPEG through it, refused without a grant; the car to check)
-- [ ] Bug (user, 2026-12-15): the latest Darknet Diaries wouldn't play from Android Auto at
+      (D86; emulator: 512 px JPEG through it, refused without a grant; the car, user
+      2026-12-16: artwork shows, rounded by Android Auto). Subtitles and progress bars
+      like the app's (D95; to check in the car)
+- [x] Bug (user, 2026-12-15): the latest Darknet Diaries wouldn't play from Android Auto at
       first; it did after playing another podcast and coming back (a first open or stream
-      start failing in the car path?)
-- [ ] Check (user, 2026-12-15: "hard to tell"): smart skip from Android Auto's controls:
+      start failing in the car path?). Not reproduced in the car on any of its episodes
+      (user, 2026-12-16): closed
+- [x] Check (user, 2026-12-15: "hard to tell"; 2026-12-16 in the car: it works): smart skip from Android Auto's controls:
       which commands the car sends for back/forward, whether two quick presses count as a
       double tap, and whether the tick or anything else shows a jump to a silence
 - [x] Voice search: "play X on podist" (D79) through the session's search item

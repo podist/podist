@@ -16,6 +16,10 @@ android {
         minSdk = 28
     }
 
+    // Unit tests run without Android: its stubs (Bundle for browse items' extras) return
+    // defaults instead of throwing. What's checked is the pure logic around them.
+    testOptions { unitTests.isReturnDefaultValues = true }
+
     lint {
         warningsAsErrors = true
         abortOnError = true

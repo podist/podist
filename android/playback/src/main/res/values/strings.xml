@@ -12,4 +12,14 @@
     <string name="browse_in_progress">In progress</string>
     <string name="browse_new">New</string>
     <string name="browse_podcasts">Podcasts</string>
+    <!-- A podcast's subtitle in Android Auto, as its row in the app (D95). -->
+    <string name="browse_separator">" · "</string>
+    <plurals name="browse_new_episodes">
+        <item quantity="one">%1$d new</item>
+        <item quantity="other">%1$d new</item>
+    </plurals>
+    <plurals name="browse_in_progress_episodes">
+        <item quantity="one">%1$d in progress</item>
+        <item quantity="other">%1$d in progress</item>
+    </plurals>
 </resources>

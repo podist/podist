@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+@file:OptIn(UnstableApi::class)
+
 package io.github.podist.app.playback
 
+import android.os.Bundle
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaConstants
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.BrowseItem
 import io.github.podist.app.core.BrowseNode
-import io.github.podist.app.core.EpisodeTitles
+import io.github.podist.app.core.EpisodeDetails
 
 const val ROOT_ID = "root"
 const val IN_PROGRESS_ID = "in_progress"
@@ -20,14 +26,15 @@ interface BrowseSource {
     /** The children of [node], or null for a podcast that isn't there. */
     suspend fun children(node: BrowseNode): List<BrowseItem>?
 
-    suspend fun titles(episode: Long): EpisodeTitles
+    /** An episode's titles and progress, and its podcast. */
+    suspend fun details(episode: Long): EpisodeDetails
 }
 
 fun App.browseSource() =
     object : BrowseSource {
         override suspend fun children(node: BrowseNode) = browseChildren(node)
 
-        override suspend fun titles(episode: Long) = episodeTitles(episode)
+        override suspend fun details(episode: Long) = episodeDetails(episode)
     }
 
 /**
@@ -39,6 +46,8 @@ class BrowseTree(
     private val core: BrowseSource,
     /** The app's package, for artwork URIs ([ArtworkProvider]); null: no artwork (tests). */
     private val packageName: String? = null,
+    /** A plurals resource's text for a count (resource, count). */
+    private val quantity: (Int, Int) -> String,
     /** A string resource's text. */
     private val text: (Int) -> String,
 ) {
@@ -49,22 +58,22 @@ class BrowseTree(
         val node = nodeOf(parentId) ?: return null
         return core.children(node)?.map { child ->
             when (child) {
-                is BrowseItem.Folder -> folder(child.node, child.title, child.artwork)
-                is BrowseItem.Episode -> episode(child.id, child.title, child.podcastTitle, child.artwork)
+                is BrowseItem.Folder -> folder(child.node, child.title, child.artwork, counts(child.newEpisodes, child.inProgress))
+                is BrowseItem.Episode -> episode(child.id, child.title, child.podcastTitle, child.artwork, progressOf(child))
             }
         }
     }
 
-    /** The item [mediaId] names (a folder, or an episode with its titles); null if none. */
+    /** The item [mediaId] names (a folder, or an episode with its titles and progress); null if none. */
     suspend fun item(mediaId: String): MediaItem? {
         episodeOf(mediaId)?.let { id ->
-            val titles =
+            val details =
                 try {
-                    core.titles(id)
+                    core.details(id)
                 } catch (e: AppException) {
                     return null
                 }
-            return episode(id, titles.title, titles.podcastTitle)
+            return episode(id, details.title, details.podcastTitle, progress = progressOf(details))
         }
         val node = nodeOf(mediaId) ?: return null
         if (node !is BrowseNode.Podcast) return folder(node, "")
@@ -73,13 +82,24 @@ class BrowseTree(
             .children(BrowseNode.Podcasts)
             ?.filterIsInstance<BrowseItem.Folder>()
             ?.firstOrNull { it.node == node }
-            ?.let { folder(node, it.title, it.artwork) }
+            ?.let { folder(node, it.title, it.artwork, counts(it.newEpisodes, it.inProgress)) }
     }
+
+    /** A podcast's subtitle in the car, as its row in the app: "2 new · 1 in progress" (D95). */
+    private fun counts(
+        new: UInt,
+        inProgress: UInt,
+    ): String? =
+        listOfNotNull(
+            new.toInt().takeIf { it > 0 }?.let { quantity(R.plurals.browse_new_episodes, it) },
+            inProgress.toInt().takeIf { it > 0 }?.let { quantity(R.plurals.browse_in_progress_episodes, it) },
+        ).joinToString(text(R.string.browse_separator)).ifEmpty { null }
 
     private fun folder(
         node: BrowseNode,
         title: String,
         artwork: String? = null,
+        subtitle: String? = null,
     ) = MediaItem
         .Builder()
         .setMediaId(idOf(node))
@@ -87,6 +107,10 @@ class BrowseTree(
             MediaMetadata
                 .Builder()
                 .setTitle(title.ifEmpty { nameOf(node) })
+                // With a display title, the legacy browser (Android Auto) takes the subtitle as
+                // given; without one, it makes its lines from the title, artist, album...
+                .setDisplayTitle(title.ifEmpty { nameOf(node) })
+                .setSubtitle(subtitle)
                 .setIsBrowsable(true)
                 .setIsPlayable(false)
                 .apply {
@@ -111,6 +135,7 @@ class BrowseTree(
         title: String,
         podcastTitle: String,
         artwork: String? = null,
+        progress: Progress? = null,
     ) = MediaItem
         .Builder()
         .setMediaId(EPISODE_PREFIX + id)
@@ -118,18 +143,54 @@ class BrowseTree(
             MediaMetadata
                 .Builder()
                 .setTitle(title)
+                .setDisplayTitle(title)
                 .setArtist(podcastTitle)
+                .setSubtitle(podcastTitle)
                 .setIsBrowsable(false)
                 .setIsPlayable(true)
                 .apply {
                     if (packageName != null && artwork != null) {
                         setArtworkUri(artworkUri(packageName, ArtworkKind.EPISODE, id, artwork))
                     }
+                    progress?.let { setExtras(it.extras()) }
                 }.setMediaType(MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE)
                 .build(),
         ).build()
 
+    /** Where an episode is, for the car's played marks and progress bar (D95). */
+    data class Progress(
+        val positionMs: ULong,
+        val durationMs: Long?,
+        val played: Boolean,
+    ) {
+        /** Played, started or not: Android Auto's completion status. */
+        fun status(): Int =
+            when {
+                played -> MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED
+                positionMs > 0u -> MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_PARTIALLY_PLAYED
+                else -> MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_NOT_PLAYED
+            }
+
+        /** The bar's fill, 0–1: only for one started and not played, with a known length. */
+        fun fraction(): Double? {
+            val total = durationMs?.takeIf { it > 0 } ?: return null
+            return if (!played && positionMs > 0u) (positionMs.toDouble() / total).coerceIn(0.0, 1.0) else null
+        }
+
+        fun extras(): Bundle =
+            Bundle().apply {
+                putInt(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS, status())
+                fraction()?.let { putDouble(MediaConstants.EXTRAS_KEY_COMPLETION_PERCENTAGE, it) }
+            }
+    }
+
     companion object {
+        /** An episode's progress for the car, as the browse tree lists it (D95). */
+        fun progressOf(e: BrowseItem.Episode) = Progress(e.positionMs, e.durationMs, e.played)
+
+        /** The same, for an item looked up by its id. */
+        fun progressOf(d: EpisodeDetails) = Progress(d.positionMs, d.durationMs, d.played)
+
         fun idOf(node: BrowseNode): String =
             when (node) {
                 BrowseNode.Root -> ROOT_ID

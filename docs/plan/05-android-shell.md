@@ -125,6 +125,11 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
   `ArtworkProvider` serves stored artwork only (never fetching), read-only, not exported:
   the service grants each browser read access to the URIs it lists. Items with nothing
   stored have no artwork.
+- What else the car shows (D95): a podcast's subtitle is its row's "2 new · 1 in progress";
+  an episode carries Media3's completion status (not played / started / played) and, when
+  started with a known length, the completion fraction for its progress bar. Items set a
+  display title, or the legacy browser Android Auto uses drops the subtitle. Fonts, colours
+  and the artwork's rounded corners are Android Auto's own.
 - `automotive_app_desc.xml` is in (D74, pulled forward from M10); help text (06, D78).
 - Voice search (D79): "play X on podist" treats X as a podcast (`App.voice_search`: the
   title the same, else containing it, else with all its words); it resumes that podcast's

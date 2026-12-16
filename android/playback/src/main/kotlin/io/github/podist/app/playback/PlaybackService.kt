@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -111,15 +112,31 @@ class PlaybackService : MediaLibraryService() {
                 .setMediaButtonPreferences(buttons(podist.skipSettings.value))
                 .also { builder -> openPlayer()?.let(builder::setSessionActivity) }
                 .build()
-        // Browsers (Android Auto) reload "in progress" and "new" when listening stops or the
-        // episode changes: where positions and played marks change.
+        // Browsers (Android Auto) reload what shows positions and played marks (D95) when
+        // listening stops or the episode changes: "in progress", "new", the podcasts' counts,
+        // and the episode lists of the episode left and the one now playing.
         scope.launch {
+            var heard = emptySet<Long>()
             podist.events.playerState
                 .map { it?.let { s -> s.itemId to (s.state == PlaybackState.PLAYING) } }
                 .distinctUntilChanged()
-                .collect {
-                    session?.notifyChildrenChanged(IN_PROGRESS_ID, Int.MAX_VALUE, null)
-                    session?.notifyChildrenChanged(NEW_ID, Int.MAX_VALUE, null)
+                .collectLatest { now ->
+                    now?.first?.toLong()?.let { heard = heard + it }
+                    // After Rust's saver has written the stop or the played mark.
+                    delay(CHANGES_SETTLE_MS)
+                    val s = session ?: return@collectLatest
+                    listOf(IN_PROGRESS_ID, NEW_ID, PODCASTS_ID).forEach { s.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
+                    val episodes = heard
+                    heard = setOfNotNull(now?.first?.toLong())
+                    episodes
+                        .mapNotNull { e ->
+                            try {
+                                podist.core.episodeDetails(e).podcast
+                            } catch (_: AppException) {
+                                null // gone (unsubscribed)
+                            }
+                        }.toSet()
+                        .forEach { s.notifyChildrenChanged(BrowseTree.idOf(BrowseNode.Podcast(it)), Int.MAX_VALUE, null) }
                 }
         }
         // A subscription, refresh or played mark changes the lists, and those podcasts'
@@ -369,7 +386,16 @@ class PlaybackService : MediaLibraryService() {
 
         private fun tree(): BrowseTree? {
             val podist = service.application as PodistCore
-            return if (podist.ready) BrowseTree(podist.core.browseSource(), service.packageName, service::getString) else null
+            return if (podist.ready) {
+                BrowseTree(
+                    podist.core.browseSource(),
+                    service.packageName,
+                    { id, n -> service.resources.getQuantityString(id, n, n) },
+                    service::getString,
+                )
+            } else {
+                null
+            }
         }
 
         /** Answers a browse request from the library, off the main thread's way. */

@@ -260,17 +260,25 @@ pub enum BrowseNode {
 pub enum BrowseItem {
     /// A folder. `title` is empty for the fixed ones (root's children): Kotlin names them.
     /// `artwork`: a podcast's stored 512 px file, if stored (D86).
+    /// A podcast's `new_episodes` and `in_progress`, for its subtitle in the car (D95); 0
+    /// for the fixed folders.
     Folder {
         node: BrowseNode,
         title: String,
         artwork: Option<String>,
+        new_episodes: u32,
+        in_progress: u32,
     },
+    /// `position_ms`, `duration_ms` and `played`: its progress bar in the car (D95).
     Episode {
         id: i64,
         title: String,
         podcast_title: String,
         /// Its stored 512 px artwork (its own, else its podcast's), if stored (D86).
         artwork: Option<String>,
+        position_ms: u64,
+        duration_ms: Option<i64>,
+        played: bool,
     },
 }
 
@@ -857,6 +865,8 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
         node,
         title: String::new(),
         artwork: None,
+        new_episodes: 0,
+        in_progress: 0,
     };
     // Only what's stored: browsing never fetches (D86).
     let medium = |s: Option<podist_core::artwork::Stored>| {
@@ -877,6 +887,10 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
                     id: e.id,
                     title: e.title,
                     podcast_title: e.podcast_title,
+                    position_ms: e.position_ms,
+                    duration_ms: e.duration_ms,
+                    // In progress and new are never played.
+                    played: false,
                 })
             })
             .collect()
@@ -905,6 +919,8 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
                     node: BrowseNode::Podcast { id: p.id },
                     title: podcast_title(p),
                     artwork: medium(library.stored_podcast_artwork(p.id)?),
+                    new_episodes: p.new_episodes,
+                    in_progress: p.in_progress,
                 })
             })
             .collect::<Result<_, LibraryError>>()?,
@@ -922,6 +938,9 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
                         id: e.id,
                         title: e.title,
                         podcast_title: title.clone(),
+                        position_ms: e.position_ms,
+                        duration_ms: e.duration_ms,
+                        played: e.played,
                     })
                 })
                 .collect::<Result<_, LibraryError>>()?
@@ -4094,6 +4113,7 @@ mod tests {
         .await;
         let eps = app.episodes(id).await.unwrap();
         assert!(eps[0].played, "episode 1 played to its end");
+        assert_browsed_played(&app, id, one).await;
         // Near the end of 2, episode 3 is opened (its download starts) and queued...
         app.seek_to(15_000);
         let mut downloaded = false;
@@ -4156,6 +4176,18 @@ mod tests {
         )
     }
 
+    /// The car shows `episode` of podcast `id` as played (D95).
+    async fn assert_browsed_played(app: &App, id: i64, episode: i64) {
+        let browsed = app
+            .browse_children(BrowseNode::Podcast { id })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(browsed.iter().any(
+            |b| matches!(b, BrowseItem::Episode { id: e, played: true, .. } if *e == episode)
+        ));
+    }
+
     async fn check_browse(app: &App, id: i64) {
         // (The fixture's episodes are dated yesterday: new, D66.)
         // The browse tree.
@@ -4176,6 +4208,8 @@ mod tests {
                 node: BrowseNode::Podcast { id },
                 title: "S".into(),
                 artwork: None,
+                new_episodes: 3,
+                in_progress: 0,
             }]
         );
         let episodes = app
@@ -4183,9 +4217,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(
-            matches!(&episodes[0], BrowseItem::Episode { podcast_title, .. } if podcast_title == "S")
-        );
+        assert!(matches!(
+            &episodes[0],
+            BrowseItem::Episode { podcast_title, position_ms: 0, played: false, .. } if podcast_title == "S"
+        ));
         assert_eq!(episodes.len(), 3);
         let new = app.browse_children(BrowseNode::New).await.unwrap().unwrap();
         assert_eq!(new.len(), 3, "nothing listened to yet");
