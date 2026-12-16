@@ -127,7 +127,14 @@ Accept: search works with the key removed; now-playing artwork is the original r
       downloaded, playing from 89%" in now playing and the mini player (done). A start from
       0:00: ~1–1.3 s, nearly all the first bytes through the ad redirects (podtrac → omny →
       tritondigital, a TLS handshake each). Look at: warm connections, starting the request
-      sooner, probing less before the first audio
+      sooner, probing less before the first audio. Measured 2026-12-15 on the Mac (Planet
+      Money, 4 redirects: swap.fm → byspotify → podtrac → simplecast): playback starts ~8 ms
+      after the first bytes (no probing cost; the position shown lags up to one 250 ms
+      tick); our client matches curl, 0.5–0.65 s to the first bytes cold, ~0.45 s with the
+      pool warm (reused for 90 s); no per-process TLS cost (warming elsewhere saves <0.1 s).
+      What's left is the publisher's chain. The one lever, pre-connecting to the first
+      tracker on play intent (~0.1–0.2 s), shows trackers a connection before a play: not
+      chosen (user, 2026-12-15: keep open, revisit with measurements from the phone)
 - [x] Download progress: on the podcast screen's episode rows, and a downloads view (06's
       library pivot `downloads`; an interim link on the library, D49) listing what's
       waiting, downloading and downloaded, with progress (user, 2026-12-10; emulator)
