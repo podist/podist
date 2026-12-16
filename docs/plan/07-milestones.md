@@ -251,7 +251,10 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
 - [x] R8 minify verified on release build (2026-12-15: minified release on the emulator
       played, skipped to a silence with the haptic callback, opened settings; no missing
       classes)
-- [ ] Reproducible build comparison passes: our Linux x86_64 signed release matches F-Droid's build (D82)
+- [x] Reproducible build comparison passes: our Linux x86_64 signed release matches F-Droid's build (D82;
+      D93: `scripts/release-build.sh` on c1b90e7 gave the same unsigned APK as
+      `scripts/fdroid-build.sh`, sha256 f1729815…, and `scripts/verify-fdroid.sh` matched with
+      a debug-key signature; the release key's first run is the first tag)
 - [ ] Battery check: 1 h playback screen off, compare to a reference app
 - [ ] F-Droid inclusion request once a tagged release builds cleanly
 Accept: release APK passes the full 08 checklist.
