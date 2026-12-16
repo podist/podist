@@ -27,7 +27,8 @@ printf 'RepoType: git\nRepo: https://github.com/rust-lang/rustup\n' > "$work/src
 sed -e "s|^Repo: .*|Repo: /podist-src|" -e "s|^    commit: .*|    commit: $ref|" \
   fdroid/io.github.podist.app.yml > "$work/metadata/io.github.podist.app.yml"
 
-ndk=$(awk '$1 == "ndk:" { print $2 }' fdroid/io.github.podist.app.yml)
+# The last Builds entry's (the recipe gains one per release).
+ndk=$(awk '$1 == "ndk:" { v = $2 } END { print v }' fdroid/io.github.podist.app.yml)
 
 echo "F-Droid build of $ref with NDK $ndk (log: build/fdroid/build.log)"
 # Local mode only uses NDKs already installed, so install the recipe's NDK first.
@@ -46,4 +47,5 @@ if ! ls "$work"/unsigned/*.apk > /dev/null 2>&1; then
   echo "F-Droid build FAILED"
   exit 1
 fi
+echo "$ref" > "$work/ref" # for scripts/verify-fdroid.sh
 ls -la "$work"/unsigned/*.apk

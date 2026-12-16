@@ -5,12 +5,22 @@
 # unsigned APK and verifies it. Usage: scripts/verify-fdroid.sh <our signed APK>
 # [F-Droid's unsigned APK, default: the one scripts/fdroid-build.sh left in build/fdroid/].
 set -eu
+# Before the cd below: relative paths mean where the command was run.
+abs() { (cd "$(dirname "$1")" && echo "$(pwd)/$(basename "$1")"); }
+signed=$(abs "$1")
+unsigned=${2:+$(abs "$2")}
 cd "$(dirname "$0")/.."
-signed=$1
-unsigned=${2:-$(ls build/fdroid/unsigned/*.apk | head -1)}
+if [ -z "$unsigned" ]; then
+  for f in build/fdroid/unsigned/*.apk; do [ -f "$f" ] && unsigned=$(pwd)/$f; done
+  [ -n "$unsigned" ] || { echo "no F-Droid build in build/fdroid/unsigned (run scripts/fdroid-build.sh)"; exit 1; }
+  [ -f build/fdroid/ref ] && echo "F-Droid's build is of $(cat build/fdroid/ref)"
+fi
 image=$(awk -F= '$1 == "image" { print $2 }' scripts/fdroid-build.sh)
 work=$(pwd)/build/verify
-rm -rf "$work"
+if [ -e "$work" ] && ! rm -rf "$work" 2>/dev/null; then
+  docker run --rm --platform linux/amd64 -v "$work:/w" --entrypoint sh "$image" -c 'rm -rf /w/* /w/.[!.]*'
+  rm -rf "$work"
+fi
 mkdir -p "$work/tmp"
 cp "$signed" "$work/signed.apk"
 cp "$unsigned" "$work/unsigned.apk"
