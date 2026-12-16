@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+@file:OptIn(UnstableApi::class)
+
 package io.github.podist.app.playback
 
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaConstants
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.BrowseItem
 import io.github.podist.app.core.BrowseNode
@@ -17,21 +22,33 @@ class BrowseTreeTest {
                 when (node) {
                     BrowseNode.Root ->
                         listOf(
-                            BrowseItem.Folder(BrowseNode.InProgress, "", null),
-                            BrowseItem.Folder(BrowseNode.New, "", null),
-                            BrowseItem.Folder(BrowseNode.Podcasts, "", null),
+                            BrowseItem.Folder(BrowseNode.InProgress, "", null, 0u, 0u),
+                            BrowseItem.Folder(BrowseNode.New, "", null, 0u, 0u),
+                            BrowseItem.Folder(BrowseNode.Podcasts, "", null, 0u, 0u),
                         )
-                    BrowseNode.InProgress -> listOf(BrowseItem.Episode(11, "Ep 2", "Serial", null))
+                    BrowseNode.InProgress -> listOf(BrowseItem.Episode(11, "Ep 2", "Serial", null, 30_000u, 120_000, false))
                     BrowseNode.New -> emptyList()
-                    BrowseNode.Podcasts -> listOf(BrowseItem.Folder(BrowseNode.Podcast(1), "Serial", null))
-                    is BrowseNode.Podcast -> if (node.id == 1L) listOf(BrowseItem.Episode(10, "Ep 1", "Serial", null)) else null
+                    BrowseNode.Podcasts ->
+                        listOf(
+                            BrowseItem.Folder(BrowseNode.Podcast(1), "Serial", null, 2u, 1u),
+                            BrowseItem.Folder(BrowseNode.Podcast(2), "Quiet", null, 0u, 0u),
+                        )
+                    is BrowseNode.Podcast ->
+                        if (node.id == 1L) {
+                            listOf(
+                                BrowseItem.Episode(10, "Ep 1", "Serial", null, 0u, null, false),
+                                BrowseItem.Episode(12, "Ep 0", "Serial", null, 5_000u, 60_000, true),
+                            )
+                        } else {
+                            null
+                        }
                 }
 
             override suspend fun titles(episode: Long) =
                 if (episode == 10L) EpisodeTitles("Ep 1", "Serial") else throw AppException.Internal("gone")
         }
 
-    private val tree = BrowseTree(source) { "text $it" }
+    private val tree = BrowseTree(source, quantity = { id, n -> "q$id:$n" }) { "text $it" }
 
     private fun children(parent: String) = runBlocking { tree.children(parent) }
 
@@ -48,8 +65,28 @@ class BrowseTreeTest {
         val podcasts = children("podcasts")!!
         assertEquals("podcast:1", podcasts[0].mediaId)
         assertEquals("Serial", podcasts[0].mediaMetadata.title)
+        // A podcast's subtitle, as its row in the app (D95); none with nothing new or started.
+        val sep = "text ${R.string.browse_separator}"
+        assertEquals(
+            "q${R.plurals.browse_new_episodes}:2${sep}q${R.plurals.browse_in_progress_episodes}:1",
+            podcasts[0].mediaMetadata.subtitle,
+        )
+        assertNull(podcasts[1].mediaMetadata.subtitle)
         val episodes = children("podcast:1")!!
-        assertEquals(listOf("episode:10"), episodes.map { it.mediaId })
+        assertEquals(listOf("episode:10", "episode:12"), episodes.map { it.mediaId })
+
+        // The car's played marks and progress bar (D95).
+        val started = BrowseTree.Progress(30_000u, 120_000, false)
+        assertEquals(MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_PARTIALLY_PLAYED, started.status())
+        assertEquals(0.25, started.fraction()!!, 1e-9)
+        val done = BrowseTree.Progress(5_000u, 60_000, true)
+        assertEquals(MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_FULLY_PLAYED, done.status())
+        assertNull(done.fraction())
+        val fresh = BrowseTree.Progress(0u, null, false)
+        assertEquals(MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_NOT_PLAYED, fresh.status())
+        assertNull(fresh.fraction())
+        assertNull("no length, no bar", BrowseTree.Progress(5_000u, null, false).fraction())
+        assertEquals(1.0, BrowseTree.Progress(90_000u, 60_000, false).fraction()!!, 1e-9)
         assertEquals(true, episodes[0].mediaMetadata.isPlayable)
         assertEquals("Serial", episodes[0].mediaMetadata.artist)
     }

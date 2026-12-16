@@ -369,7 +369,16 @@ class PlaybackService : MediaLibraryService() {
 
         private fun tree(): BrowseTree? {
             val podist = service.application as PodistCore
-            return if (podist.ready) BrowseTree(podist.core.browseSource(), service.packageName, service::getString) else null
+            return if (podist.ready) {
+                BrowseTree(
+                    podist.core.browseSource(),
+                    service.packageName,
+                    { id, n -> service.resources.getQuantityString(id, n, n) },
+                    service::getString,
+                )
+            } else {
+                null
+            }
         }
 
         /** Answers a browse request from the library, off the main thread's way. */
