@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -46,12 +50,36 @@ fun DownloadStatusScreen(
     val context = LocalContext.current.applicationContext
     var failure by remember { mutableStateOf<Notice.Failed?>(null) }
     var offline by remember { mutableStateOf(false) }
-    // Again after every load (a refresh) and when a download starts, ends or is deleted.
-    val status by produceState<DownloadStatus?>(null, core, model.loads, model.downloadsChanged) {
+    // The network coming or going changes the plan (offline, mobile data): worked out again
+    // when that changes (not on every signal-strength update).
+    var network by remember { mutableStateOf(context.meteredNow()) }
+    DisposableEffect(context) {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val callback =
+            // From what the callback says: asking again may still see the network just lost.
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(n: Network) {
+                    network = null
+                }
+
+                // Also follows every new default network.
+                override fun onCapabilitiesChanged(
+                    n: Network,
+                    capabilities: NetworkCapabilities,
+                ) {
+                    network = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                }
+            }
+        manager?.registerDefaultNetworkCallback(callback)
+        onDispose { manager?.unregisterNetworkCallback(callback) }
+    }
+    // Again after every load (a refresh), when a download starts, ends or is deleted, and
+    // when the network changes.
+    val status by produceState<DownloadStatus?>(null, core, model.loads, model.downloadsChanged, network) {
         value =
             try {
                 val free = withContext(Dispatchers.IO) { freeBytes(context as PodistCore) }
-                val metered = context.meteredNow()
+                val metered = network
                 // Offline: the plan as on wi-fi, under a line saying nothing downloads now.
                 offline = metered == null
                 core.downloadStatus(free, metered ?: false).also { failure = null }
