@@ -239,7 +239,8 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
 - [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
 - [x] App icon and wordmark (user, 2026-12-15: designed, D88). Icon done: adaptive, the white
       mark on black (following the accent was dropped: it closed the app and unpinned it).
-      Wordmark: the F-Droid feature graphic, the word alone (D94)
+      Wordmark: the F-Droid feature graphic, the word alone (D94). Refined after living with
+      it (user, 2026-12-16): thicker strokes and the second stem as an i (D96)
 - [x] In progress in the app (user, 2026-12-15, after liking Android Auto's "In progress"):
       a shortcut to an in-progress page on the `podcasts` view, and each podcast row shows
       how many of its episodes are in progress (with "N new"); designed, D87
