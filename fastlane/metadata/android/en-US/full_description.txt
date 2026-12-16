@@ -8,7 +8,22 @@ podist is a small podcast player that does a few things well: it plays without g
 <li>Skip intros, set per podcast</li>
 <li>Search with Podcast Index, or paste any RSS feed; OPML import and export</li>
 <li>Works with system equalizers, Bluetooth, headset and lock-screen controls</li>
+<li>Android Auto: browse your podcasts, new episodes and what you're in the middle of, or say "play X on podist"</li>
 </ul>
+
+<b>Android Auto</b>
+
+Android Auto only shows apps from the Play Store unless you allow others. This is a one-time setup:
+
+<ol>
+<li>Open Android Auto's settings. On Pixel: Settings › Apps › Android Auto › Additional settings in the app. On Samsung: Settings › Apps › Android Auto › Configure in Android Auto.</li>
+<li>Scroll down and tap "Version" about 10 times until developer mode turns on.</li>
+<li>Tap the ⋮ menu › Developer settings, and turn on "Unknown sources".</li>
+<li>Back in Android Auto settings, open "Customize launcher" and tick podist.</li>
+<li>Reconnect your phone to the car.</li>
+</ol>
+
+Menu names vary by phone and Android Auto version. podist's Settings › android auto has the same steps and a button to Android Auto's settings.
 
 No account, no tracking, no ads. Your listening history stays on your phone.
 
