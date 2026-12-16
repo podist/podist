@@ -274,6 +274,7 @@ Accept: release APK passes the full 08 checklist.
       button (`onSearch` results) isn't built.
 - [x] Settings › android auto help + "open android auto settings" button (pulled forward
       2026-12-15 with the settings screen; final wording still to check in M10)
-- [ ] Same steps in the F-Droid full description
+- [x] Same steps in the F-Droid full description (2026-12-15: a feature line and the five
+      steps; keep it in step with `auto_help` when the in-app wording is checked)
 - [ ] Test with Desktop Head Unit and one real car
 Accept: browse, play, skip (single/double) and resume work in DHU from an F-Droid-style build.
