@@ -208,6 +208,11 @@ emulator in M0: valid certificates pass; expired, self-signed and wrong-host one
 - Not reproducible across host platforms (macOS vs Linux): Cargo hashes the host-built build
   scripts and proc-macros into downstream crates' metadata, which changes symbol names and
   code layout. Anything compared with F-Droid's build must be built on Linux x86_64 (D82).
+- Releases (D93): `scripts/release-build.sh [ref]` builds a clean clone in F-Droid's pinned
+  image (Linux x86_64; same NDK, Rust and cargo-ndk as the recipe, read from it) and signs
+  with `$PODIST_KEYSTORE`; `scripts/verify-fdroid.sh <signed APK>` checks it against
+  `scripts/fdroid-build.sh`'s output with fdroidserver's `verify_apks`. Verified on c1b90e7:
+  identical unsigned APKs.
 - F-Droid: `fdroid/io.github.podist.app.yml` is the build recipe; `scripts/fdroid-build.sh`
   runs it in fdroidserver's Docker image. M0: build and scanner pass (the scanner only removes
   the Gradle wrapper jar and `gradle-daemon-jvm.properties`, as for every app); the resulting

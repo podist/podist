@@ -92,6 +92,7 @@ A run of downloaded episodes should show 0 of both.
 In CI now (`.github/workflows/ci.yml`): `cargo test`, `clippy -D warnings`, `cargo deny check`,
 coverage, the repo checks, the Android target checks and the Gradle gates.
 Not in CI yet (manual until we push; add when we do): the F-Droid build and a reproducibility
-check (build the release APK twice from clean checkouts and compare). Reproducibility only
+check: `scripts/release-build.sh` then `scripts/verify-fdroid.sh` against
+`scripts/fdroid-build.sh`'s APK (D93; before every release). Reproducibility only
 holds on the same host platform (01), so that CI check must run on Linux x86_64 like F-Droid. `scripts/fdroid-build.sh` is the local F-Droid build (~25 min on Apple silicon,
 emulated); run it at each milestone end and before every release.
