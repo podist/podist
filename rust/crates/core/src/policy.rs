@@ -234,7 +234,8 @@ pub fn podcast_for_query<'a>(
 /// title the same as `query`, then ones containing its words in a row, then ones with all
 /// its words, then ones whose words all appear in it ("planet money podcast"). Within a
 /// kind, the closer match first: the shorter title, or for the last kind the longer one;
-/// then the later item. Empty when `query` has no words.
+/// then the earlier item, so callers order `items` by what should win a tie. Empty when
+/// `query` has no words.
 #[must_use]
 pub fn titles_matching<'a>(
     items: impl IntoIterator<Item = (i64, &'a str)>,
@@ -266,7 +267,7 @@ pub fn titles_matching<'a>(
             Some((rank, closer, at, id))
         })
         .collect();
-    ranked.sort_by_key(|&(rank, closer, at, _)| std::cmp::Reverse((rank, closer, at)));
+    ranked.sort_by_key(|&(rank, closer, at, _)| (std::cmp::Reverse((rank, closer)), at));
     ranked.into_iter().map(|(_, _, _, id)| id).collect()
 }
 
@@ -653,8 +654,8 @@ mod tests {
         assert_eq!(titles_matching(all, "planet money"), [3, 1]);
         assert_eq!(
             titles_matching(all, "money"),
-            [3, 2, 1],
-            "a tie: the later first"
+            [2, 3, 1],
+            "a tie: the earlier first"
         );
         assert_eq!(titles_matching(all, "  "), Vec::<i64>::new());
     }

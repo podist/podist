@@ -334,11 +334,22 @@ class PlaybackService : MediaLibraryService() {
             browser: MediaSession.ControllerInfo,
             query: String,
             params: LibraryParams?,
-        ): ListenableFuture<LibraryResult<Void>> =
-            answer { tree ->
-                session.notifySearchResultChanged(browser, query, tree.search(query).size, params)
+        ): ListenableFuture<LibraryResult<Void>> {
+            // Android Auto waits for this count, so it's always sent: 0 when podist isn't
+            // ready or the search fails, or the car's search screen spins forever.
+            if (tree() == null) session.notifySearchResultChanged(browser, query, 0, params)
+            return answer { tree ->
+                val count =
+                    try {
+                        tree.search(query).size
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        0
+                    }
+                session.notifySearchResultChanged(browser, query, count, params)
                 LibraryResult.ofVoid()
             }
+        }
 
         override fun onGetSearchResult(
             session: MediaLibrarySession,

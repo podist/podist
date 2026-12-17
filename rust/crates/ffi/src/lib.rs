@@ -917,7 +917,8 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
 
 /// Android Auto's search (D99): podcasts whose names match `query`, best first, then up to
 /// [`SEARCH_EPISODES`] episodes whose titles do, all from the library (no online search in
-/// the car). The same matching as "play X on podist" (D79).
+/// the car). The same matching as "play X on podist" (D79). Ties go to the podcast first by
+/// name and to the newest episode. A podcast removed meanwhile is left out.
 fn browse_search(library: &Library, query: &str) -> Result<Vec<BrowseItem>, LibraryError> {
     use podist_core::policy::titles_matching;
     let podcasts = library.podcasts()?;
@@ -930,13 +931,15 @@ fn browse_search(library: &Library, query: &str) -> Result<Vec<BrowseItem>, Libr
     let mut episodes = Vec::new();
     for p in &podcasts {
         let name = podcast_name(p);
-        episodes.extend(
-            library
-                .episodes(p.id)?
-                .into_iter()
-                .map(|e| (name.clone(), e)),
-        );
+        match library.episodes(p.id) {
+            Ok(list) => episodes.extend(list.into_iter().map(|e| (name.clone(), e))),
+            // Unsubscribed while searching: its matches are gone, the others' aren't.
+            Err(LibraryError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
     }
+    // Newest first, so the newest wins a tie (undated ones last).
+    episodes.sort_by_key(|(_, e)| std::cmp::Reverse(e.published_at));
     let ids = titles_matching(
         episodes.iter().map(|(_, e)| (e.id, e.title.as_str())),
         query,
