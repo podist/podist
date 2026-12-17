@@ -115,11 +115,28 @@ class BrowseTreeTest {
         // The second line says how far (D95): nothing for one not started, "played" when done,
         // time left when started.
         assertEquals("Serial", episodes[0].mediaMetadata.subtitle)
-        assertEquals("Serial${sep}text ${R.string.browse_played}", episodes[1].mediaMetadata.subtitle)
+        assertEquals("text ${R.string.browse_played}${sep}Serial", episodes[1].mediaMetadata.subtitle)
         assertEquals(
-            "Serial${sep}text ${R.string.browse_left}:text ${R.string.browse_minutes}:2",
+            "text ${R.string.browse_left}:text ${R.string.browse_minutes}:2${sep}Serial",
             children("in_progress")!![0].mediaMetadata.subtitle,
         )
+    }
+
+    @Test
+    fun long_podcast_names_are_cut_in_the_car() {
+        assertEquals("Serial", capped("Serial"))
+        val thirty = "a".repeat(NAME_MAX)
+        assertEquals(thirty, capped(thirty))
+        assertEquals(
+            "Actually Sounds Like (A-Side/\u2026",
+            capped("Actually Sounds Like (A-Side/B-Side Combined Audio Feed)"),
+        )
+        assertEquals(NAME_MAX, capped("x".repeat(80)).length)
+        // A space before the cut doesn't stay before the ellipsis.
+        assertEquals("a".repeat(28) + "\u2026", capped("a".repeat(28) + " bcdef"))
+        // Whole characters: an emoji isn't split.
+        val emoji = "\uD83C\uDF99".repeat(40)
+        assertEquals(NAME_MAX, capped(emoji).codePointCount(0, capped(emoji).length))
     }
 
     @Test
