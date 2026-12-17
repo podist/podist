@@ -156,7 +156,8 @@ no rounded corners. Touch targets ≥48 dp.
    `notifications` (D85): new episodes (off / on for the podcasts you choose; turning it
    on asks for Android's permission, refused stays off); a podcast's settings then show
    "notify about new episodes" (off by default). The notification: "4 new episodes" over the
-   podcasts' names, a tap opens `new`.
+   podcasts' names, a tap opens `new`. Episodes count as seen (not announced, the notice
+   cleared) only when the `new` page is on screen, not on every open (D100).
    `downloads` ends with "download status" (D91): its own screen, three sections
    (downloaded, with space used of the limit; will download; waiting), each episode with
    its podcast and reason.

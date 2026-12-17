@@ -503,8 +503,6 @@ class LibraryModel(
             rotating = false
             return
         }
-        // Open: the "N new" marks show what refreshes found; it isn't announced (D85).
-        scope.launch { seen() }
         if (quietRefresh != null || notice == Notice.Busy) return
         // At most every 5 minutes (D71): coming back from another app or waking the screen
         // counts as an open. A refresh the user asks for always runs.
@@ -528,7 +526,6 @@ class LibraryModel(
                 }
                 try {
                     core.refreshAll()
-                    seen()
                 } catch (e: AppException.Network) {
                     // Opening the app offline isn't worth a notice.
                 } catch (e: AppException) {
@@ -539,7 +536,18 @@ class LibraryModel(
             }
     }
 
-    /** What refreshes found is shown here, so the background won't announce it (D85). */
+    /** The `new` page is on screen: what's on it has been seen (D100). */
+    fun lookingAtNew(): Boolean = screen == Screen.Library && pivotPage == NEW_PAGE
+
+    /**
+     * Looking at `new` is seeing it (D100): the background won't announce what's there. Only
+     * then, not on every open, so episodes the app's own refresh found are still announced
+     * until the user looks.
+     */
+    fun newSeen() {
+        scope.launch { seen() }
+    }
+
     private suspend fun seen() {
         try {
             core.newEpisodesSeen()
