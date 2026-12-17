@@ -123,6 +123,18 @@ class BrowseTreeTest {
     }
 
     @Test
+    fun a_browsed_episode_goes_to_the_player_without_its_progress_line() {
+        val browsed = children("in_progress")!![0]
+        val played = BrowseTree.forPlayer(browsed)
+        assertEquals("Serial", played.mediaMetadata.subtitle)
+        assertEquals("Ep 2", played.mediaMetadata.title)
+        assertEquals("episode:11", played.mediaId)
+        // Not an episode: as it was.
+        val folder = children(ROOT_ID)!![0]
+        assertEquals(folder, BrowseTree.forPlayer(folder))
+    }
+
+    @Test
     fun items_and_unknown_nodes() {
         assertNull(children("podcast:99"))
         assertNull(children("podcast:x"))

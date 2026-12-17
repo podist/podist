@@ -413,8 +413,9 @@ class PlaybackService : MediaLibraryService() {
                 ?.searchQuery
                 ?.let(::playFromSearch) ?: withTitles(
                 mediaItems.map { item ->
-                    // Episodes need no URI: Rust finds their file or stream by id.
-                    if (episodeOf(item.mediaId) != null) return@map item
+                    // Episodes need no URI: Rust finds their file or stream by id. One picked
+                    // from the browse list leaves its progress line there (D95).
+                    if (episodeOf(item.mediaId) != null) return@map BrowseTree.forPlayer(item)
                     val uri = item.requestMetadata.mediaUri?.takeIf(::allowed)
                     item.buildUpon().setUri(uri).build()
                 },

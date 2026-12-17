@@ -220,6 +220,32 @@ class BrowseTree(
         /** An episode's progress for the car, as the browse tree lists it (D95). */
         fun progressOf(e: BrowseItem.Episode) = Progress(e.positionMs, e.durationMs, e.played)
 
+        /**
+         * A browsed episode as it goes to the player: its subtitle back to its podcast and no
+         * progress extras, which are a snapshot of the browse list ("49 min left") and would
+         * otherwise stay on now playing for the whole listen. Other items as they are.
+         */
+        fun forPlayer(item: MediaItem): MediaItem {
+            if (episodeOf(item.mediaId) == null) return item
+            val m = item.mediaMetadata
+            val extras =
+                m.extras?.let {
+                    Bundle(it).apply {
+                        remove(MediaConstants.EXTRAS_KEY_COMPLETION_STATUS)
+                        remove(MediaConstants.EXTRAS_KEY_COMPLETION_PERCENTAGE)
+                    }
+                }
+            return item
+                .buildUpon()
+                .setMediaMetadata(
+                    m
+                        .buildUpon()
+                        .setSubtitle(m.artist)
+                        .setExtras(extras)
+                        .build(),
+                ).build()
+        }
+
         /** The same, for an item looked up by its id. */
         fun progressOf(d: EpisodeDetails) = Progress(d.positionMs, d.durationMs, d.played)
 
