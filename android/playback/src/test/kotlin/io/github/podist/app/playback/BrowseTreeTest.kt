@@ -137,6 +137,17 @@ class BrowseTreeTest {
         // Whole characters: an emoji isn't split.
         val emoji = "\uD83C\uDF99".repeat(40)
         assertEquals(NAME_MAX, capped(emoji).codePointCount(0, capped(emoji).length))
+        // Characters made of several code points stay whole at the cut: a family (joined
+        // emoji), a flag (a pair), an accent written apart.
+        val family = "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67"
+        assertEquals("a".repeat(28) + family + "\u2026", capped("a".repeat(28) + family + "bcdef"))
+        assertEquals("a".repeat(29) + "\u2026", capped("a".repeat(29) + family + "bcdef"))
+        val flag = "\uD83C\uDDE8\uD83C\uDDE6"
+        assertEquals("a".repeat(28) + flag + "\u2026", capped("a".repeat(28) + flag + "xyz"))
+        val accent = "e\u0301"
+        assertEquals("a".repeat(28) + accent + "\u2026", capped("a".repeat(28) + accent + "xyz"))
+        // Thirty such characters fit as they are.
+        assertEquals(family.repeat(NAME_MAX), capped(family.repeat(NAME_MAX)))
     }
 
     @Test

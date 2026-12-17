@@ -14,6 +14,7 @@ import io.github.podist.app.core.AppException
 import io.github.podist.app.core.BrowseItem
 import io.github.podist.app.core.BrowseNode
 import io.github.podist.app.core.EpisodeDetails
+import java.text.BreakIterator
 
 const val ROOT_ID = "root"
 const val IN_PROGRESS_ID = "in_progress"
@@ -23,10 +24,21 @@ const val PODCASTS_ID = "podcasts"
 /** The most of a podcast's name an episode's line in the car shows (D95). */
 internal const val NAME_MAX = 30
 
-/** [name], cut to [NAME_MAX] characters with an ellipsis; whole characters, never half an emoji. */
+/**
+ * [name], cut to [NAME_MAX] characters with an ellipsis. Characters as people see them
+ * (grapheme clusters): a family emoji, a flag or an accented letter is one, never cut inside.
+ */
 internal fun capped(name: String): String {
-    if (name.codePointCount(0, name.length) <= NAME_MAX) return name
-    return name.substring(0, name.offsetByCodePoints(0, NAME_MAX - 1)).trimEnd() + "\u2026"
+    val chars = BreakIterator.getCharacterInstance().apply { setText(name) }
+    var end = 0
+    repeat(NAME_MAX) {
+        val next = chars.next()
+        if (next == BreakIterator.DONE) return name
+        if (it < NAME_MAX - 1) end = next
+    }
+    // Exactly NAME_MAX characters: it fits.
+    if (chars.next() == BreakIterator.DONE) return name
+    return name.substring(0, end).trimEnd() + "\u2026"
 }
 
 private const val MINUTE_MS = 60_000L
