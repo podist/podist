@@ -45,6 +45,9 @@ class BrowseTreeTest {
                         }
                 }
 
+            override suspend fun search(query: String) =
+                if (query == "serial") listOf(BrowseItem.Folder(BrowseNode.Podcast(1), "Serial", null, 2u, 1u)) else emptyList()
+
             override suspend fun details(episode: Long) =
                 if (episode == 10L) {
                     EpisodeDetails(10, 1, "Serial", "Ep 1", null, null, 60_000, DownloadState.NONE, 15_000u, false)
@@ -120,6 +123,20 @@ class BrowseTreeTest {
             "text ${R.string.browse_left}:text ${R.string.browse_minutes}:2${sep}Serial",
             children("in_progress")!![0].mediaMetadata.subtitle,
         )
+    }
+
+    @Test
+    fun search_results_and_pages() {
+        val found = runBlocking { tree.search("serial") }
+        assertEquals(listOf("podcast:1"), found.map { it.mediaId })
+        assertEquals(true, found[0].mediaMetadata.isBrowsable)
+        assertEquals(emptyList<String>(), runBlocking { tree.search("x") }.map { it.mediaId })
+        val all = (1..5).toList()
+        assertEquals(listOf(3, 4), pageOf(all, 1, 2))
+        assertEquals(listOf(5), pageOf(all, 2, 2))
+        assertEquals(emptyList<Int>(), pageOf(all, 3, 2))
+        assertEquals(all, pageOf(all, 0, 0))
+        assertEquals("no overflow", emptyList<Int>(), pageOf(all, Int.MAX_VALUE, Int.MAX_VALUE))
     }
 
     @Test

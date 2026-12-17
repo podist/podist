@@ -144,6 +144,10 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
   playback resumption answers instead: to confirm in the DHU check). Android Auto's request reaches the session as an item with a search query
   (`onAddMediaItems`); the phone's Assistant sends `MEDIA_PLAY_FROM_SEARCH` to the activity,
   which plays it and opens now playing. Nothing matching plays nothing.
+- Android Auto's search button (D99): `onSearch` counts and `onGetSearchResult` lists the
+  library's matches (`App.browse_search`): podcasts whose names match, best first (tap opens
+  their episodes), then up to 30 episodes whose titles do (tap plays), the same matching as
+  voice search. No online search in the car.
 - Do not use the Car App Library: apps built on it reportedly won't run in Android Auto
   unless installed from Google Play.
 - F-Droid users must enable "Unknown sources" in Android Auto developer settings
