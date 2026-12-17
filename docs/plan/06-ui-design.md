@@ -37,7 +37,9 @@ no rounded corners. Touch targets ≥48 dp.
 | Back / forward | 88 dp | 24 dp in a 60 dp ring | Now playing |
 | Speed | 64 × 48 dp | text 19 sp, accent; a tap opens the picker | Now playing |
 | Play/pause | 76 dp | 32 dp | Mini player (full height of the strip) |
-- Now playing's controls sit in thin 2 dp circles (D68, Zune's), no fills.
+- Now playing's controls sit in thin 2 dp circles (D68, Zune's), no fills. The skip arrows
+  carry their step in seconds ("15", "30") under the arrowheads while a single tap is a
+  fixed step; with smart single tap on for the item heard, no number (D98).
 - Controls row spans the full width, targets touching, no dead zones.
 - Double-tap on now-playing artwork toggles play/pause.
 - Controls sit in the bottom third of the screen, within thumb reach.

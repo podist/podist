@@ -53,7 +53,11 @@ class BrowseTreeTest {
                 }
         }
 
-    private val tree = BrowseTree(source, quantity = { id, n -> "q$id:$n" }) { "text $it" }
+    private val tree =
+        BrowseTree(source, quantity = { id, n -> "q$id:$n" }) { id, args ->
+            "text $id" +
+                args.joinToString(prefix = if (args.isEmpty()) "" else ":", separator = ",")
+        }
 
     private fun children(parent: String) = runBlocking { tree.children(parent) }
 
@@ -61,6 +65,7 @@ class BrowseTreeTest {
 
     @Test
     fun the_tree_goes_from_root_to_episodes() {
+        val sep = "text ${R.string.browse_separator}"
         val root = children(ROOT_ID)!!
         assertEquals(listOf("in_progress", "new", "podcasts"), root.map { it.mediaId })
         assertEquals("text ${R.string.browse_in_progress}", root[0].mediaMetadata.title)
@@ -71,7 +76,6 @@ class BrowseTreeTest {
         assertEquals("podcast:1", podcasts[0].mediaId)
         assertEquals("Serial", podcasts[0].mediaMetadata.title)
         // A podcast's subtitle, as its row in the app (D95); none with nothing new or started.
-        val sep = "text ${R.string.browse_separator}"
         assertEquals(
             "q${R.plurals.browse_new_episodes}:2${sep}q${R.plurals.browse_in_progress_episodes}:1",
             podcasts[0].mediaMetadata.subtitle,
@@ -102,8 +106,20 @@ class BrowseTreeTest {
         assertNull(fresh.fraction())
         assertNull("no length, no bar", BrowseTree.Progress(5_000u, null, false).fraction())
         assertEquals(1.0, BrowseTree.Progress(90_000u, 60_000, false).fraction()!!, 1e-9)
+        assertEquals(90_000L, started.leftMs())
+        assertNull(done.leftMs())
+        assertNull(fresh.leftMs())
+        assertEquals("at least a minute", 60_000L, BrowseTree.Progress(59_500u, 60_000, false).leftMs())
         assertEquals(true, episodes[0].mediaMetadata.isPlayable)
         assertEquals("Serial", episodes[0].mediaMetadata.artist)
+        // The second line says how far (D95): nothing for one not started, "played" when done,
+        // time left when started.
+        assertEquals("Serial", episodes[0].mediaMetadata.subtitle)
+        assertEquals("Serial${sep}text ${R.string.browse_played}", episodes[1].mediaMetadata.subtitle)
+        assertEquals(
+            "Serial${sep}text ${R.string.browse_left}:text ${R.string.browse_minutes}:2",
+            children("in_progress")!![0].mediaMetadata.subtitle,
+        )
     }
 
     @Test

@@ -19,6 +19,7 @@ const val ROOT_ID = "root"
 const val IN_PROGRESS_ID = "in_progress"
 const val NEW_ID = "new"
 const val PODCASTS_ID = "podcasts"
+private const val MINUTE_MS = 60_000L
 private const val PODCAST_PREFIX = "podcast:"
 
 /** What the browse tree reads from Rust ([App]; a fake in tests). */
@@ -48,9 +49,14 @@ class BrowseTree(
     private val packageName: String? = null,
     /** A plurals resource's text for a count (resource, count). */
     private val quantity: (Int, Int) -> String,
-    /** A string resource's text. */
-    private val text: (Int) -> String,
+    /** A string resource's text, formatted with the arguments. */
+    private val format: (Int, Array<out Any>) -> String,
 ) {
+    private fun text(
+        id: Int,
+        vararg args: Any,
+    ): String = format(id, args)
+
     fun root(): MediaItem = folder(BrowseNode.Root, "")
 
     /** The children of [parentId], or null if there's no such node. */
@@ -94,6 +100,26 @@ class BrowseTree(
             new.toInt().takeIf { it > 0 }?.let { quantity(R.plurals.browse_new_episodes, it) },
             inProgress.toInt().takeIf { it > 0 }?.let { quantity(R.plurals.browse_in_progress_episodes, it) },
         ).joinToString(text(R.string.browse_separator)).ifEmpty { null }
+
+    /**
+     * An episode's second line: its podcast, and how far it is, as the app's in-progress page
+     * says it ("49 min left", "played"): Android Auto draws no progress bar (user, 2026-12-17:
+     * Audible and Pocket Casts put it in this line too).
+     */
+    private fun episodeLine(
+        podcastTitle: String,
+        progress: Progress?,
+    ): String {
+        val left = progress?.leftMs()?.let { text(R.string.browse_left, duration(it)) }
+        val state = if (progress?.played == true) text(R.string.browse_played) else left
+        return listOfNotNull(podcastTitle, state).joinToString(text(R.string.browse_separator))
+    }
+
+    /** As the app writes lengths: "49 min", "1 h 21 min". */
+    private fun duration(ms: Long): String {
+        val minutes = ((ms + 30_000) / 60_000).toInt()
+        return if (minutes < 60) text(R.string.browse_minutes, minutes) else text(R.string.browse_hours_minutes, minutes / 60, minutes % 60)
+    }
 
     private fun folder(
         node: BrowseNode,
@@ -145,7 +171,7 @@ class BrowseTree(
                 .setTitle(title)
                 .setDisplayTitle(title)
                 .setArtist(podcastTitle)
-                .setSubtitle(podcastTitle)
+                .setSubtitle(episodeLine(podcastTitle, progress))
                 .setIsBrowsable(false)
                 .setIsPlayable(true)
                 .apply {
@@ -170,6 +196,12 @@ class BrowseTree(
                 positionMs > 0u -> MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_PARTIALLY_PLAYED
                 else -> MediaConstants.EXTRAS_VALUE_COMPLETION_STATUS_NOT_PLAYED
             }
+
+        /** Time left: for one started and not played, with a known length; at least a minute ("0 min left" reads as done). */
+        fun leftMs(): Long? {
+            val total = durationMs?.takeIf { it > 0 } ?: return null
+            return if (!played && positionMs > 0u) maxOf(total - positionMs.toLong(), MINUTE_MS) else null
+        }
 
         /** The bar's fill, 0–1: only for one started and not played, with a known length. */
         fun fraction(): Double? {

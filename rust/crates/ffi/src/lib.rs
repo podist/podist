@@ -2729,7 +2729,7 @@ mod tests {
 
     #[test]
     fn speed_presets_come_from_core() {
-        assert!((next_speed_preset(1.0) - 1.25).abs() < f32::EPSILON);
+        assert!((next_speed_preset(1.0) - 1.2).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -4295,10 +4295,15 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
         p.skip_input(Back);
         wait_until("-15 s again", at(70_850));
+        // The buttons know: a fixed step shows its number (D98).
+        assert_eq!(p.state().smart_single_tap, Some(false));
         // Smart single tap turned on: the item playing reads its settings again.
         smart_single.store(true, std::sync::atomic::Ordering::Relaxed);
         p.skip_settings_changed();
         std::thread::sleep(Duration::from_millis(400));
+        wait_until("the state says so", || {
+            p.state().smart_single_tap == Some(true)
+        });
         p.skip_input(Forward);
         wait_until("a single tap to the silence", at(100_850));
         assert_eq!(events.landed.load(std::sync::atomic::Ordering::Relaxed), 2);

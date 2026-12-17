@@ -72,6 +72,9 @@ pub struct PlayerState {
     pub underruns: u64,
     /// Times the device ran dry because the audio callback came late (AAudio xruns).
     pub xruns: u64,
+    /// Whether a single tap goes to a silence for the item heard (its podcast's setting, else
+    /// the app's; D98): the skip buttons then show no fixed step. `None` with nothing heard.
+    pub smart_single_tap: Option<bool>,
 }
 
 impl PlayerState {
@@ -86,6 +89,7 @@ impl PlayerState {
         last_command: 0,
         underruns: 0,
         xruns: 0,
+        smart_single_tap: None,
     };
 }
 
@@ -1409,6 +1413,11 @@ impl Control {
                 last_command: self.last_command,
                 underruns: status.underruns,
                 xruns: status.xruns,
+                smart_single_tap: self
+                    .entries
+                    .values()
+                    .find(|e| e.item == r.item)
+                    .map(|e| e.skip.smart_single),
             };
         }
         let key = status.position.map(|p| p.source);
@@ -1432,6 +1441,7 @@ impl Control {
             last_command: self.last_command,
             underruns: status.underruns,
             xruns: status.xruns,
+            smart_single_tap: entry.map(|e| e.skip.smart_single),
         }
     }
 

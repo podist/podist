@@ -40,13 +40,14 @@ pub fn effective_order(chosen: Option<EpisodeOrder>, itunes_type: Option<&str>) 
     })
 }
 
-/// The notification speed button's presets, ascending (D44).
-pub const SPEED_PRESETS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// The notification and Android Auto speed button's presets, ascending (D44, D97): speeds
+/// the app's picker offers that have a numbered icon, so the button shows what it's set to.
+pub const SPEED_PRESETS: [f32; 6] = [0.8, 1.0, 1.2, 1.5, 1.8, 2.0];
 
-/// The speed after `current` on the notification's speed button (D44): the next preset
-/// above it, wrapping from the top (2.0, or anything faster) to the slowest. From 1.0 that
-/// cycles 1.0 → 1.25 → 1.5 → 1.75 → 2.0 → 0.5 → 0.75 → 1.0; a speed set in the app between
-/// presets goes up to the next one.
+/// The speed after `current` on the speed button (D44, D97): the next preset above it,
+/// wrapping from the top (2.0, or anything faster) to the slowest. From 1.0 that cycles
+/// 1.0 → 1.2 → 1.5 → 1.8 → 2.0 → 0.8 → 1.0; a speed set in the app between presets goes up
+/// to the next one.
 #[must_use]
 pub fn next_speed_preset(current: f32) -> f32 {
     SPEED_PRESETS
@@ -453,17 +454,21 @@ mod tests {
             speed = next_speed_preset(speed);
             seen.push(speed);
         }
-        assert_eq!(seen, [1.0, 1.25, 1.5, 1.75, 2.0, 0.5, 0.75, 1.0]);
+        assert_eq!(seen, [1.0, 1.2, 1.5, 1.8, 2.0, 0.8, 1.0]);
         assert!(
             (next_speed_preset(1.3) - 1.5).abs() < f32::EPSILON,
             "between presets: up"
         );
         assert!(
-            (next_speed_preset(2.5) - 0.5).abs() < f32::EPSILON,
+            (next_speed_preset(0.5) - 0.8).abs() < f32::EPSILON,
+            "below all: the slowest"
+        );
+        assert!(
+            (next_speed_preset(2.5) - 0.8).abs() < f32::EPSILON,
             "above all: wrap"
         );
         assert!(
-            (next_speed_preset(1.2499) - 1.5).abs() < f32::EPSILON,
+            (next_speed_preset(1.1999) - 1.5).abs() < f32::EPSILON,
             "float noise"
         );
         assert!(

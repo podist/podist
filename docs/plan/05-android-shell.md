@@ -42,8 +42,11 @@ in-app buttons, notification custom buttons, and `COMMAND_SEEK_TO_NEXT` /
 Since Android 13 the system builds media-control buttons from the player state; apps choose
 which commands go in which slot, not their size. Up to 5 slots; collapsed view shows 3.
 - Collapsed slots: play/pause, back (`SLOT_BACK` custom button), forward
-  (`SLOT_FORWARD` custom button). No previous/next episode buttons.
-- Overflow: speed (cycles 1.0 → 1.25 → 1.5 → 1.75 → 2.0 → 0.5 → 0.75, D44), mark played
+  (`SLOT_FORWARD` custom button). No previous/next episode buttons. Their icons show the
+  fixed step ("10", "30") only while a single tap is fixed; with smart single tap on for the
+  item heard (its podcast's setting, else the app's) they show plain arrows (D98).
+- Overflow: speed (cycles 0.8 → 1.0 → 1.2 → 1.5 → 1.8 → 2.0, D44, D97; its icon shows the
+  speed's number, the plain speed icon for one set in the app without a numbered icon), mark played
   (D81: marks the episode played and moves on as if it ended: its podcast's next episode,
   playing if it was, or a stop when none follows or auto-play next is off).
 - Bold, heavy-stroke glyphs so they read at the system's fixed size.
@@ -126,8 +129,10 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
   the service grants each browser read access to the URIs it lists. Items with nothing
   stored have no artwork.
 - What else the car shows (D95): a podcast's subtitle is its row's "2 new · 1 in progress";
-  an episode carries Media3's completion status (not played / started / played) and, when
-  started with a known length, the completion fraction for its progress bar. Items set a
+  an episode's is its podcast and how far it is, as the in-progress page says it ("· 49 min
+  left", "· played"): Android Auto 18 draws no progress bars (Audible and Pocket Casts put
+  progress in that line too). Episodes still carry Media3's completion status and fraction,
+  for head units that draw them. Items set a
   display title, or the legacy browser Android Auto uses drops the subtitle. Fonts, colours
   and the artwork's rounded corners are Android Auto's own.
 - `automotive_app_desc.xml` is in (D74, pulled forward from M10); help text (06, D78).

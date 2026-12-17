@@ -30,7 +30,6 @@ import com.google.common.util.concurrent.SettableFuture
 import io.github.podist.app.core.AppException
 import io.github.podist.app.core.BrowseNode
 import io.github.podist.app.core.PlaybackState
-import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.core.nextSpeedPreset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +38,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -54,34 +54,11 @@ private val MARK_PLAYED = SessionCommand("io.github.podist.app.MARK_PLAYED", Bun
 /** The app asks: drop the item (its episode is gone, D75). */
 val CLEAR = SessionCommand("io.github.podist.app.CLEAR", Bundle.EMPTY)
 
-/** The default steps (10), for the buttons before the settings are read. */
-private const val DEFAULT_BACK_MS = 15_000uL
-private const val DEFAULT_FORWARD_MS = 30_000uL
-
 /** How long library changes gather before browsers are told. */
 private const val CHANGES_SETTLE_MS = 500L
 
 /** A haptic tick where the system has none of its own. */
 private const val TICK_MS = 10L
-
-/** The notification's back icon for a step: with its seconds where Media3 has one. */
-private fun backIcon(ms: ULong): Int =
-    when (ms) {
-        5_000uL -> CommandButton.ICON_SKIP_BACK_5
-        10_000uL -> CommandButton.ICON_SKIP_BACK_10
-        15_000uL -> CommandButton.ICON_SKIP_BACK_15
-        30_000uL -> CommandButton.ICON_SKIP_BACK_30
-        else -> CommandButton.ICON_SKIP_BACK
-    }
-
-private fun forwardIcon(ms: ULong): Int =
-    when (ms) {
-        5_000uL -> CommandButton.ICON_SKIP_FORWARD_5
-        10_000uL -> CommandButton.ICON_SKIP_FORWARD_10
-        15_000uL -> CommandButton.ICON_SKIP_FORWARD_15
-        30_000uL -> CommandButton.ICON_SKIP_FORWARD_30
-        else -> CommandButton.ICON_SKIP_FORWARD
-    }
 
 /** An activity intent extra: open the app on now playing (from the notification). */
 const val EXTRA_OPEN_PLAYER = "io.github.podist.app.OPEN_PLAYER"
@@ -109,7 +86,7 @@ class PlaybackService : MediaLibraryService() {
         session =
             MediaLibrarySession
                 .Builder(this, player, Callback(this))
-                .setMediaButtonPreferences(buttons(podist.skipSettings.value))
+                .setMediaButtonPreferences(buttons(ButtonState(podist.skipSettings.value, null, null)))
                 .also { builder -> openPlayer()?.let(builder::setSessionActivity) }
                 .build()
         // Browsers (Android Auto) reload what shows positions and played marks (D95) when
@@ -151,13 +128,13 @@ class PlaybackService : MediaLibraryService() {
                 podcasts.forEach { s.notifyChildrenChanged(BrowseTree.idOf(BrowseNode.Podcast(it)), Int.MAX_VALUE, null) }
             }
         }
-        // The skip buttons show the steps set (10).
+        // The buttons show the steps set (10), no step when a single tap goes to a silence,
+        // and the speed (D97, D98): what they show follows the settings and the item heard.
         scope.launch {
-            podist.skipSettings
-                .filterNotNull()
-                .map { it.backMs to it.forwardMs }
-                .distinctUntilChanged()
-                .collect { session?.setMediaButtonPreferences(buttons(podist.skipSettings.value)) }
+            combine(podist.skipSettings, podist.events.playerState) { skip, state ->
+                ButtonState(skip, state?.smartSingleTap, state?.speed)
+            }.distinctUntilChanged()
+                .collect { session?.setMediaButtonPreferences(buttons(it)) }
         }
         scope.launch {
             if (podist.skipSettings.value == null) {
@@ -198,22 +175,22 @@ class PlaybackService : MediaLibraryService() {
      * episode. They send seek back/forward, which [SkipInputs] turns into skip presses.
      * Speed sits in the overflow and cycles Rust's presets (D44).
      */
-    private fun buttons(skip: SkipSettings?): ImmutableList<CommandButton> =
+    private fun buttons(shown: ButtonState): ImmutableList<CommandButton> =
         ImmutableList.of(
             CommandButton
-                .Builder(backIcon(skip?.backMs ?: DEFAULT_BACK_MS))
+                .Builder(shown.backIcon())
                 .setDisplayName(getString(R.string.notification_skip_back))
                 .setPlayerCommand(Player.COMMAND_SEEK_BACK)
                 .setSlots(CommandButton.SLOT_BACK)
                 .build(),
             CommandButton
-                .Builder(forwardIcon(skip?.forwardMs ?: DEFAULT_FORWARD_MS))
+                .Builder(shown.forwardIcon())
                 .setDisplayName(getString(R.string.notification_skip_forward))
                 .setPlayerCommand(Player.COMMAND_SEEK_FORWARD)
                 .setSlots(CommandButton.SLOT_FORWARD)
                 .build(),
             CommandButton
-                .Builder(CommandButton.ICON_PLAYBACK_SPEED)
+                .Builder(speedIcon(shown.speed))
                 .setDisplayName(getString(R.string.notification_speed))
                 .setSessionCommand(SPEED)
                 .setSlots(CommandButton.SLOT_OVERFLOW)
@@ -391,7 +368,7 @@ class PlaybackService : MediaLibraryService() {
                     podist.core.browseSource(),
                     service.packageName,
                     { id, n -> service.resources.getQuantityString(id, n, n) },
-                    service::getString,
+                    { id, args -> service.getString(id, *args) },
                 )
             } else {
                 null
