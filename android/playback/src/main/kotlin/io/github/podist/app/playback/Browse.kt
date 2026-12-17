@@ -51,6 +51,9 @@ interface BrowseSource {
 
     /** An episode's titles and progress, and its podcast. */
     suspend fun details(episode: Long): EpisodeDetails
+
+    /** Android Auto's search (D99): matching podcasts, then episodes, from the library. */
+    suspend fun search(query: String): List<BrowseItem>
 }
 
 fun App.browseSource() =
@@ -58,6 +61,8 @@ fun App.browseSource() =
         override suspend fun children(node: BrowseNode) = browseChildren(node)
 
         override suspend fun details(episode: Long) = episodeDetails(episode)
+
+        override suspend fun search(query: String) = browseSearch(query)
     }
 
 /**
@@ -84,13 +89,17 @@ class BrowseTree(
     /** The children of [parentId], or null if there's no such node. */
     suspend fun children(parentId: String): List<MediaItem>? {
         val node = nodeOf(parentId) ?: return null
-        return core.children(node)?.map { child ->
-            when (child) {
-                is BrowseItem.Folder -> folder(child.node, child.title, child.artwork, counts(child.newEpisodes, child.inProgress))
-                is BrowseItem.Episode -> episode(child.id, child.title, child.podcastTitle, child.artwork, progressOf(child))
-            }
-        }
+        return core.children(node)?.map(::toItem)
     }
+
+    /** Android Auto's search results (D99), as the browse lists show them. */
+    suspend fun search(query: String): List<MediaItem> = core.search(query).map(::toItem)
+
+    private fun toItem(child: BrowseItem): MediaItem =
+        when (child) {
+            is BrowseItem.Folder -> folder(child.node, child.title, child.artwork, counts(child.newEpisodes, child.inProgress))
+            is BrowseItem.Episode -> episode(child.id, child.title, child.podcastTitle, child.artwork, progressOf(child))
+        }
 
     /** The item [mediaId] names (a folder, or an episode with its titles and progress); null if none. */
     suspend fun item(mediaId: String): MediaItem? {
@@ -291,5 +300,20 @@ class BrowseTree(
                 id.startsWith(PODCAST_PREFIX) -> id.removePrefix(PODCAST_PREFIX).toLongOrNull()?.let { BrowseNode.Podcast(it) }
                 else -> null
             }
+    }
+}
+
+/** One page of a browse list or search result; all of it for a page size of 0 or less. */
+internal fun <T> pageOf(
+    all: List<T>,
+    page: Int,
+    pageSize: Int,
+): List<T> {
+    // Long: a browser's page × size can overflow an Int.
+    val from = page.toLong() * pageSize
+    return when {
+        pageSize <= 0 -> all
+        from >= all.size -> emptyList()
+        else -> all.subList(from.toInt(), minOf(all.size.toLong(), from + pageSize).toInt())
     }
 }

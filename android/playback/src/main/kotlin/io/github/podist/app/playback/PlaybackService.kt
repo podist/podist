@@ -320,14 +320,47 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
             answer { tree ->
                 val all = tree.children(parentId) ?: return@answer LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
-                // Long: a browser's page × size can overflow an Int.
-                val from = page.toLong() * pageSize
-                val shown =
-                    when {
-                        pageSize <= 0 -> all
-                        from >= all.size -> emptyList()
-                        else -> all.subList(from.toInt(), minOf(all.size.toLong(), from + pageSize).toInt())
+                val shown = pageOf(all, page, pageSize)
+                grantArtwork(browser, shown)
+                LibraryResult.ofItemList(shown, params)
+            }
+
+        /**
+         * Android Auto's search (D99): the library's matches, counted for the browser, which
+         * then asks for them page by page.
+         */
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> {
+            // Android Auto waits for this count, so it's always sent: 0 when podist isn't
+            // ready or the search fails, or the car's search screen spins forever.
+            if (tree() == null) session.notifySearchResultChanged(browser, query, 0, params)
+            return answer { tree ->
+                val count =
+                    try {
+                        tree.search(query).size
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        0
                     }
+                session.notifySearchResultChanged(browser, query, count, params)
+                LibraryResult.ofVoid()
+            }
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            answer { tree ->
+                val shown = pageOf(tree.search(query), page, pageSize)
                 grantArtwork(browser, shown)
                 LibraryResult.ofItemList(shown, params)
             }

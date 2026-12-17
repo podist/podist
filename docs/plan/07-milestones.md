@@ -285,7 +285,8 @@ Accept: release APK passes the full 08 checklist.
 - [x] Voice search: "play X on podist" (D79) through the session's search item
       (`onAddMediaItems`) and the Assistant's `MEDIA_PLAY_FROM_SEARCH`; the Assistant intent
       checked on the emulator, Android Auto's in the DHU check below. Android Auto's search
-      button (`onSearch` results) isn't built.
+      button: built (user, 2026-12-17: "search doesn't really work"; D99): the library's matching
+      podcasts, then episodes.
 - [x] Settings › android auto help + "open android auto settings" button (pulled forward
       2026-12-15 with the settings screen; final wording still to check in M10)
 - [x] Same steps in the F-Droid full description (2026-12-15: a feature line and the five

@@ -868,14 +868,6 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
         new_episodes: 0,
         in_progress: 0,
     };
-    // Only what's stored: browsing never fetches (D86).
-    let medium = |s: Option<podist_core::artwork::Stored>| {
-        s.map(|s| {
-            s.path(podist_core::artwork::Size::Medium)
-                .to_string_lossy()
-                .into_owned()
-        })
-    };
     let episode_art = |id| library.stored_episode_artwork(id).map(medium);
     let listed = |listing, limit| -> Result<Vec<BrowseItem>, LibraryError> {
         library
@@ -895,13 +887,6 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
             })
             .collect()
     };
-    let podcast_title = |p: &library::Podcast| {
-        if p.title.is_empty() {
-            p.feed_url.clone()
-        } else {
-            p.title.clone()
-        }
-    };
     Ok(Some(match node {
         BrowseNode::Root => vec![
             folder(BrowseNode::InProgress),
@@ -914,38 +899,107 @@ fn browse(library: &Library, node: BrowseNode) -> Result<Option<Vec<BrowseItem>>
         BrowseNode::Podcasts => library
             .podcasts()?
             .iter()
-            .map(|p| {
-                Ok(BrowseItem::Folder {
-                    node: BrowseNode::Podcast { id: p.id },
-                    title: podcast_title(p),
-                    artwork: medium(library.stored_podcast_artwork(p.id)?),
-                    new_episodes: p.new_episodes,
-                    in_progress: p.in_progress,
-                })
-            })
+            .map(|p| podcast_folder(library, p))
             .collect::<Result<_, LibraryError>>()?,
         BrowseNode::Podcast { id } => {
             let Some(podcast) = library.podcasts()?.into_iter().find(|p| p.id == id) else {
                 return Ok(None);
             };
-            let title = podcast_title(&podcast);
+            let title = podcast_name(&podcast);
             library
                 .episodes(id)?
                 .into_iter()
-                .map(|e| {
-                    Ok(BrowseItem::Episode {
-                        artwork: episode_art(e.id)?,
-                        id: e.id,
-                        title: e.title,
-                        podcast_title: title.clone(),
-                        position_ms: e.position_ms,
-                        duration_ms: e.duration_ms,
-                        played: e.played,
-                    })
-                })
+                .map(|e| episode_item(library, e, &title))
                 .collect::<Result<_, LibraryError>>()?
         }
     }))
+}
+
+/// Android Auto's search (D99): podcasts whose names match `query`, best first, then up to
+/// [`SEARCH_EPISODES`] episodes whose titles do, all from the library (no online search in
+/// the car). The same matching as "play X on podist" (D79). Ties go to the podcast first by
+/// name and to the newest episode. A podcast removed meanwhile is left out.
+fn browse_search(library: &Library, query: &str) -> Result<Vec<BrowseItem>, LibraryError> {
+    use podist_core::policy::titles_matching;
+    let podcasts = library.podcasts()?;
+    let mut found: Vec<BrowseItem> =
+        titles_matching(podcasts.iter().map(|p| (p.id, p.title.as_str())), query)
+            .into_iter()
+            .filter_map(|id| podcasts.iter().find(|p| p.id == id))
+            .map(|p| podcast_folder(library, p))
+            .collect::<Result<_, _>>()?;
+    let mut episodes = Vec::new();
+    for p in &podcasts {
+        let name = podcast_name(p);
+        match library.episodes(p.id) {
+            Ok(list) => episodes.extend(list.into_iter().map(|e| (name.clone(), e))),
+            // Unsubscribed while searching: its matches are gone, the others' aren't.
+            Err(LibraryError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    // Newest first, so the newest wins a tie (undated ones last).
+    episodes.sort_by_key(|(_, e)| std::cmp::Reverse(e.published_at));
+    let ids = titles_matching(
+        episodes.iter().map(|(_, e)| (e.id, e.title.as_str())),
+        query,
+    );
+    for id in ids.into_iter().take(SEARCH_EPISODES) {
+        if let Some(at) = episodes.iter().position(|(_, e)| e.id == id) {
+            let (name, e) = episodes.swap_remove(at);
+            found.push(episode_item(library, e, &name)?);
+        }
+    }
+    Ok(found)
+}
+
+/// How many episodes Android Auto's search lists (D99).
+const SEARCH_EPISODES: usize = 30;
+
+/// A stored artwork's 512 px file: only what's stored, browsing never fetches (D86).
+fn medium(s: Option<podist_core::artwork::Stored>) -> Option<String> {
+    s.map(|s| {
+        s.path(podist_core::artwork::Size::Medium)
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// A podcast's name, or its feed's address before the first fetch.
+fn podcast_name(p: &library::Podcast) -> String {
+    if p.title.is_empty() {
+        p.feed_url.clone()
+    } else {
+        p.title.clone()
+    }
+}
+
+/// A podcast as a browse folder, with its counts (D95).
+fn podcast_folder(library: &Library, p: &library::Podcast) -> Result<BrowseItem, LibraryError> {
+    Ok(BrowseItem::Folder {
+        node: BrowseNode::Podcast { id: p.id },
+        title: podcast_name(p),
+        artwork: medium(library.stored_podcast_artwork(p.id)?),
+        new_episodes: p.new_episodes,
+        in_progress: p.in_progress,
+    })
+}
+
+/// One of a podcast's episodes as a browse item, with its progress (D95).
+fn episode_item(
+    library: &Library,
+    e: library::EpisodeSummary,
+    podcast_title: &str,
+) -> Result<BrowseItem, LibraryError> {
+    Ok(BrowseItem::Episode {
+        artwork: library.stored_episode_artwork(e.id).map(medium)?,
+        id: e.id,
+        title: e.title,
+        podcast_title: podcast_title.to_owned(),
+        position_ms: e.position_ms,
+        duration_ms: e.duration_ms,
+        played: e.played,
+    })
 }
 
 /// Saves one of the player's reports, or checkpoints (on the saver thread). Playback
@@ -1964,6 +2018,17 @@ impl App {
     ) -> Result<Option<Vec<BrowseItem>>, AppError> {
         let library = Arc::clone(&self.library);
         self.blocking(move || Ok(browse(&library, node)?)).await
+    }
+
+    /// Android Auto's search (D99): matching podcasts, then matching episodes, from the
+    /// library.
+    ///
+    /// # Errors
+    /// If the library fails.
+    pub async fn browse_search(&self, query: String) -> Result<Vec<BrowseItem>, AppError> {
+        let library = Arc::clone(&self.library);
+        self.blocking(move || Ok(browse_search(&library, &query)?))
+            .await
     }
 
     /// The episode that follows `episode` (R5: its podcast's order and auto-play next);
@@ -4245,6 +4310,18 @@ mod tests {
                 .await
                 .unwrap(),
             None
+        );
+        // Android Auto's search (D99): the podcast, then its matching episodes.
+        let found = app.browse_search("s".into()).await.unwrap();
+        assert!(matches!(&found[0], BrowseItem::Folder { title, .. } if title == "S"));
+        let two = app.browse_search("two".into()).await.unwrap();
+        assert_eq!(two.len(), 1);
+        assert!(
+            matches!(&two[0], BrowseItem::Episode { title, podcast_title, .. } if title == "Two" && podcast_title == "S")
+        );
+        assert_eq!(
+            app.browse_search("nothing like it".into()).await.unwrap(),
+            []
         );
     }
 

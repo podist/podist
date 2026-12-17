@@ -220,23 +220,35 @@ fn words(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// The podcast a voice search means ("play X on podist", D79): a title the same as `query`,
-/// else one containing its words in a row, else one with all its words, else one whose
-/// words all appear in it ("planet money podcast"). Ties go to the closer match: the
-/// shorter title, or for the last kind the longer one. `None` when nothing matches or
-/// `query` has no words.
+/// The podcast a voice search means ("play X on podist", D79): the best of
+/// [`titles_matching`]. `None` when nothing matches or `query` has no words.
 #[must_use]
 pub fn podcast_for_query<'a>(
     podcasts: impl IntoIterator<Item = (i64, &'a str)>,
     query: &str,
 ) -> Option<i64> {
+    titles_matching(podcasts, query).first().copied()
+}
+
+/// The items whose titles match `query`, best first (D79; Android Auto's search, D99): a
+/// title the same as `query`, then ones containing its words in a row, then ones with all
+/// its words, then ones whose words all appear in it ("planet money podcast"). Within a
+/// kind, the closer match first: the shorter title, or for the last kind the longer one;
+/// then the earlier item, so callers order `items` by what should win a tie. Empty when
+/// `query` has no words.
+#[must_use]
+pub fn titles_matching<'a>(
+    items: impl IntoIterator<Item = (i64, &'a str)>,
+    query: &str,
+) -> Vec<i64> {
     let q = words(query);
     if q.is_empty() {
-        return None;
+        return Vec::new();
     }
-    podcasts
+    let mut ranked: Vec<(u8, i64, usize, i64)> = items
         .into_iter()
-        .filter_map(|(id, title)| {
+        .enumerate()
+        .filter_map(|(at, (id, title))| {
             let t = words(title);
             let len = i64::try_from(t.len()).unwrap_or(i64::MAX);
             // Within a rank, the closer match: the shorter title, except where the title is
@@ -252,10 +264,11 @@ pub fn podcast_for_query<'a>(
             } else {
                 return None;
             };
-            Some((rank, closer, id))
+            Some((rank, closer, at, id))
         })
-        .max_by_key(|&(rank, closer, _)| (rank, closer))
-        .map(|(_, _, id)| id)
+        .collect();
+    ranked.sort_by_key(|&(rank, closer, at, _)| (std::cmp::Reverse((rank, closer)), at));
+    ranked.into_iter().map(|(_, _, _, id)| id).collect()
 }
 
 /// An episode as a voice search weighs it.
@@ -631,6 +644,20 @@ mod tests {
         // Titles that are parts of what was said: the one covering more of it.
         let parts = [(1, "Money"), (2, "Planet Money")];
         assert_eq!(podcast_for_query(parts, "planet money podcast"), Some(2));
+        // Every match, best first, for Android Auto's search (D99).
+        let all = [
+            (1, "Planet Money Extra"),
+            (2, "Money Talks"),
+            (3, "Planet Money"),
+            (4, "The Indicator"),
+        ];
+        assert_eq!(titles_matching(all, "planet money"), [3, 1]);
+        assert_eq!(
+            titles_matching(all, "money"),
+            [2, 3, 1],
+            "a tie: the earlier first"
+        );
+        assert_eq!(titles_matching(all, "  "), Vec::<i64>::new());
     }
 
     #[test]
