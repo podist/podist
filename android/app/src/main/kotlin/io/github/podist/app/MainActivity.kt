@@ -271,11 +271,13 @@ private fun Root(app: PodistApplication) {
             // Now playing slides up over the screen it was opened from (D71).
             PlayerSheet(open = screen == Screen.NowPlaying, onClose = { model?.back() }) {
                 val rust by app.events.playerState.collectAsState()
+                val skip by app.skipSettings.collectAsState()
                 NowPlayingScreen(
                     now,
                     controller,
                     style,
                     skippedIntro = rust?.skippedIntroMs != null,
+                    steps = fixedSteps(skip, rust?.smartSingleTap),
                     core = app.core,
                     openPodcast = { episode -> model?.openPodcastOf(episode) },
                     openEpisode = { episode -> model?.screen = Screen.EpisodeDetails(episode, Screen.NowPlaying) },

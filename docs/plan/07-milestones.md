@@ -232,6 +232,11 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
       download status, D91)
 - [x] New-episode notifications (user, 2026-12-15; D85; emulator: permission asked, the
       background refresh took the notice, the notification opens `new`)
+- [ ] Bug (user, 2026-12-17): never got a new-episode notification on the phone. Suspects:
+      over-filtering (the podcast's notify switch, `announce` only when a podcast already
+      had episodes, the global switch) or the background refresh not running/announcing
+      while the app isn't in the foreground (WorkManager schedule, Doze, the worker's path
+      to `take_new_episode_notice`)
 - [x] Auto-download settings at the top level (user, 2026-12-15; D84): storage cap, mobile
       data, episodes new podcasts keep; each podcast's auto-download and keep N
 - [x] `new` list settings (user, 2026-12-15; D83): how many episodes to show and how new
@@ -267,7 +272,9 @@ Accept: release APK passes the full 08 checklist.
       episodes in Android Auto — browse items had none; now served by `ArtworkProvider`
       (D86; emulator: 512 px JPEG through it, refused without a grant; the car, user
       2026-12-16: artwork shows, rounded by Android Auto). Subtitles and progress bars
-      like the app's (D95; to check in the car)
+      like the app's (D95; Desktop Head Unit 2026-12-17: subtitles show; progress as "· N min
+      left"/"· played" text, since Android Auto 18 draws no bars). Speed button shows its
+      number (D97); skip buttons drop the number with smart single tap (D98)
 - [x] Bug (user, 2026-12-15): the latest Darknet Diaries wouldn't play from Android Auto at
       first; it did after playing another podcast and coming back (a first open or stream
       start failing in the car path?). Not reproduced in the car on any of its episodes

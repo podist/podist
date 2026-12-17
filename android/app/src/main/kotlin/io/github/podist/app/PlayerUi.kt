@@ -61,6 +61,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
 import io.github.podist.app.core.ArtworkSize
+import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.playback.EXTRA_POSITION
 import io.github.podist.app.playback.episodeOf
 import kotlinx.coroutines.delay
@@ -230,6 +231,8 @@ fun NowPlayingScreen(
     skippedIntro: Boolean,
     core: App,
     openPodcast: (Long) -> Unit,
+    /** The fixed steps to show on the skip buttons, in seconds; null with smart single tap (D98). */
+    steps: Pair<Int, Int>? = null,
     openEpisode: ((Long) -> Unit)? = null,
 ) {
     // No controller yet (connecting, e.g. after a rotation): nothing to say.
@@ -353,6 +356,7 @@ fun NowPlayingScreen(
                         Modifier.weight(1f),
                         glyph = 24.dp,
                         ring = 60.dp,
+                        caption = steps?.first?.toString(),
                     ) { drawSkip(back = true) }
                     PlayPause(now, controller, target = 96.dp, glyph = 30.dp, ring = 84.dp)
                     Control(
@@ -362,6 +366,7 @@ fun NowPlayingScreen(
                         Modifier.weight(1f),
                         glyph = 24.dp,
                         ring = 60.dp,
+                        caption = steps?.second?.toString(),
                     ) { drawSkip(back = false) }
                 }
             }
@@ -483,6 +488,8 @@ private fun Control(
     modifier: Modifier = Modifier,
     glyph: Dp = target * 0.55f,
     ring: Dp? = null,
+    /** A small line under the glyph, inside the ring: a skip button's step (D98). */
+    caption: String? = null,
     draw: DrawScope.() -> Unit,
 ) {
     Box(
@@ -499,9 +506,32 @@ private fun Control(
                 drawCircle(Palette.primary, radius = (size.minDimension - stroke) / 2, style = Stroke(stroke))
             }
         }
-        Canvas(Modifier.size(glyph), onDraw = draw)
+        if (caption == null) {
+            Canvas(Modifier.size(glyph), onDraw = draw)
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Canvas(Modifier.size(glyph * CAPTIONED_GLYPH), onDraw = draw)
+                BasicText(caption, style = Type.meta.copy(color = Palette.primary, fontSize = CAPTION_SIZE))
+            }
+        }
     }
 }
+
+/**
+ * The skip buttons' fixed steps in seconds, as the system's buttons show them (D98): the
+ * app's steps, or none when a single tap goes to a silence for the item heard (its podcast's
+ * setting; the app's before anything plays).
+ */
+fun fixedSteps(
+    skip: SkipSettings?,
+    itemSmartSingle: Boolean?,
+): Pair<Int, Int>? {
+    if (skip == null || (itemSmartSingle ?: skip.smartSingleTap)) return null
+    return (skip.backMs / 1000u).toInt() to (skip.forwardMs / 1000u).toInt()
+}
+
+private const val CAPTIONED_GLYPH = 0.8f
+private val CAPTION_SIZE = 12.sp
 
 private val RING_STROKE = 2.dp
 

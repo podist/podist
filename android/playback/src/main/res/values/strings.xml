@@ -14,6 +14,11 @@
     <string name="browse_podcasts">Podcasts</string>
     <!-- A podcast's subtitle in Android Auto, as its row in the app (D95). -->
     <string name="browse_separator">" · "</string>
+    <!-- An episode's second line in Android Auto: how far it is, as the app says it (D95). -->
+    <string name="browse_left">%1$s left</string>
+    <string name="browse_played">played</string>
+    <string name="browse_minutes">%1$d min</string>
+    <string name="browse_hours_minutes">%1$d h %2$d min</string>
     <plurals name="browse_new_episodes">
         <item quantity="one">%1$d new</item>
         <item quantity="other">%1$d new</item>
