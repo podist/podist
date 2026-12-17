@@ -129,9 +129,10 @@ No wake lock of our own: the audio framework holds one while the stream plays (D
   the service grants each browser read access to the URIs it lists. Items with nothing
   stored have no artwork.
 - What else the car shows (D95): a podcast's subtitle is its row's "2 new · 1 in progress";
-  an episode's is its podcast and how far it is, as the in-progress page says it ("· 49 min
-  left", "· played"): Android Auto 18 draws no progress bars (Audible and Pocket Casts put
-  progress in that line too). Episodes still carry Media3's completion status and fraction,
+  an episode's is how far it is, as the in-progress page says it, then its podcast, cut to 30
+  characters ("49 min left · Actually Sounds Like (A-Side/…", "played · Serial"): Android
+  Auto 18 draws no progress bars (Audible and Pocket Casts put progress in that line too), and
+  the app can't know the car's screen width, so the time leads and long names are cut. Episodes still carry Media3's completion status and fraction,
   for head units that draw them. Items set a
   display title, or the legacy browser Android Auto uses drops the subtitle. Fonts, colours
   and the artwork's rounded corners are Android Auto's own.

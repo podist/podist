@@ -14,11 +14,33 @@ import io.github.podist.app.core.AppException
 import io.github.podist.app.core.BrowseItem
 import io.github.podist.app.core.BrowseNode
 import io.github.podist.app.core.EpisodeDetails
+import java.text.BreakIterator
 
 const val ROOT_ID = "root"
 const val IN_PROGRESS_ID = "in_progress"
 const val NEW_ID = "new"
 const val PODCASTS_ID = "podcasts"
+
+/** The most of a podcast's name an episode's line in the car shows (D95). */
+internal const val NAME_MAX = 30
+
+/**
+ * [name], cut to [NAME_MAX] characters with an ellipsis. Characters as people see them
+ * (grapheme clusters): a family emoji, a flag or an accented letter is one, never cut inside.
+ */
+internal fun capped(name: String): String {
+    val chars = BreakIterator.getCharacterInstance().apply { setText(name) }
+    var end = 0
+    repeat(NAME_MAX) {
+        val next = chars.next()
+        if (next == BreakIterator.DONE) return name
+        if (it < NAME_MAX - 1) end = next
+    }
+    // Exactly NAME_MAX characters: it fits.
+    if (chars.next() == BreakIterator.DONE) return name
+    return name.substring(0, end).trimEnd() + "\u2026"
+}
+
 private const val MINUTE_MS = 60_000L
 private const val PODCAST_PREFIX = "podcast:"
 
@@ -102,9 +124,11 @@ class BrowseTree(
         ).joinToString(text(R.string.browse_separator)).ifEmpty { null }
 
     /**
-     * An episode's second line: its podcast, and how far it is, as the app's in-progress page
-     * says it ("49 min left", "played"): Android Auto draws no progress bar (user, 2026-12-17:
-     * Audible and Pocket Casts put it in this line too).
+     * An episode's second line: how far it is, as the app's in-progress page says it ("49 min
+     * left", "played"; Android Auto draws no progress bar, user 2026-12-17: Audible and Pocket
+     * Casts put it in this line too), then its podcast, cut to [NAME_MAX] characters. The time
+     * comes first so a narrow screen cuts the name, never the time: the app can't know the
+     * car's screen width (D95).
      */
     private fun episodeLine(
         podcastTitle: String,
@@ -112,7 +136,7 @@ class BrowseTree(
     ): String {
         val left = progress?.leftMs()?.let { text(R.string.browse_left, duration(it)) }
         val state = if (progress?.played == true) text(R.string.browse_played) else left
-        return listOfNotNull(podcastTitle, state).joinToString(text(R.string.browse_separator))
+        return listOfNotNull(state, capped(podcastTitle)).joinToString(text(R.string.browse_separator))
     }
 
     /** As the app writes lengths: "49 min", "1 h 21 min". */
