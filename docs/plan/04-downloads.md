@@ -91,6 +91,11 @@ The user deletes downloads from the downloads page (D71): each is marked `declin
 never downloaded automatically again (not as the next episode either; the podcast's next
 one takes its place); a download the user asks for clears it. The playing one is kept.
 
+Unfinished downloads (a stopped or failed `.part`, mostly left by streaming) go by the
+first two rules, timed from when they were last written; they don't count against the cap,
+so none goes to make room. The user can delete one, or download it again, from the
+downloads page (D101).
+
 Never delete: the current episode, the next episode, `kept` episodes, in-progress episodes
 listened to in the last 7 days. Deleting a file sets `download_state = 'none'`; listening
 state and silence data for other files are untouched.

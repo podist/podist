@@ -191,6 +191,10 @@ impl Library {
                     // counts as downloaded long ago.
                     downloaded_at: complete.then(|| at.unwrap_or(0)),
                     failed_at: at.filter(|_| state == DownloadState::Failed),
+                    // Its file stays for a resume; without a time (from before one was
+                    // recorded), written long ago.
+                    unfinished_at: matches!(state, DownloadState::Partial | DownloadState::Failed)
+                        .then(|| at.unwrap_or(0)),
                     bytes: r
                         .get::<_, Option<i64>>(11)?
                         .and_then(|n| u64::try_from(n).ok()),
@@ -302,7 +306,8 @@ impl Library {
                     db.conn()
                         .query_row(
                             "SELECT file_path FROM cache.episode
-                             WHERE id = ?1 AND download_state = 'complete'",
+                             WHERE id = ?1
+                               AND download_state IN ('complete', 'partial', 'failed')",
                             [episode],
                             |r| r.get(0),
                         )

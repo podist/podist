@@ -21,8 +21,12 @@
     <string name="download_done_size">downloaded · %1$s</string>
     <string name="download_queued">waiting to download</string>
     <string name="download_failed">download failed</string>
-    <string name="download_stopped_size">download stopped · %1$s file</string>
     <string name="download_stopped">download stopped</string>
+    <!-- A stopped or failed download (D101): how far it got; it resumes from there. -->
+    <string name="download_stopped_at">stopped at %1$d%% of %2$s</string>
+    <string name="download_failed_at">failed at %1$d%% of %2$s</string>
+    <string name="download_stopped_bytes">stopped · %1$s so far</string>
+    <string name="download_failed_bytes">failed · %1$s so far</string>
     <string name="download_progress">downloading · %1$d%%</string>
     <string name="download_progress_bytes">downloading · %1$s</string>
     <string name="library_search">search podcasts</string>
@@ -72,6 +76,10 @@
     <plurals name="downloads_delete">
         <item quantity="one">delete %1$d</item>
         <item quantity="other">delete %1$d</item>
+    </plurals>
+    <plurals name="downloads_download">
+        <item quantity="one">download %1$d</item>
+        <item quantity="other">download %1$d</item>
     </plurals>
     <!-- Lowercase, like every action (06). -->
     <string name="downloads_cancel" tools:ignore="ButtonCase">cancel</string>

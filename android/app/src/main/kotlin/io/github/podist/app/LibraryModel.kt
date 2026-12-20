@@ -428,6 +428,12 @@ class LibraryModel(
         startDownload(episode)
     }
 
+    /** Downloads [episode] again from the downloads page: resumes a stopped one, retries a failed one. */
+    fun resume(episode: Long) {
+        if (episode in downloading) return
+        startDownload(episode)
+    }
+
     fun reload() {
         scope.launch { load() }
     }

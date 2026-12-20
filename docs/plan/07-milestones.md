@@ -237,6 +237,9 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
       and every open counted what the app's own refresh found as seen, so little was left
       for the 6-hourly background refresh to announce (app updates also restart its wait).
       Changed (D100): seen only when the `new` page is on screen
+- [x] Downloads page (user, 2026-12-20): many "download stopped" with no reason, no retry,
+      no delete; they were stream leftovers and cleanup never removed them. Now (D101): how
+      far each got, selectable to delete or download again, cleaned up like finished ones
 - [x] Auto-download settings at the top level (user, 2026-12-15; D84): storage cap, mobile
       data, episodes new podcasts keep; each podcast's auto-download and keep N
 - [x] `new` list settings (user, 2026-12-15; D83): how many episodes to show and how new
