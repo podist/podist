@@ -6,7 +6,8 @@ UI. Free software (GPL-3.0-or-later; the audio crates are MIT), local-first, dis
 only through F-Droid.
 
 This README is for developers. The design, its decisions and the milestone plan live in
-[`docs/plan/`](docs/plan/) (start with `00-vision.md`); working rules for this repo are
+[`docs/plan/`](docs/plan/) (start with `00-vision.md`; what's known to be wrong or left to do is in
+[`11-known-issues.md`](docs/plan/11-known-issues.md)); working rules for this repo are
 in [`CLAUDE.md`](CLAUDE.md).
 
 ## Layout
