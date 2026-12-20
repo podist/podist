@@ -9,10 +9,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use audio_engine::decode::Decoder;
-use audio_engine::silence::{LevelMeter, SilenceRules, find_silences};
 use podist_core::skip::{self, Silence};
 use podist_core::stream::Cancel;
+use tonearm::decode::Decoder;
+use tonearm::silence::{LevelMeter, SilenceRules, find_silences};
 
 /// What counts as silence (10). Runs from 300 ms are kept, the shortest minimum the
 /// settings offer; `resolve_skip` passes over those shorter than the setting.
@@ -347,7 +347,7 @@ fn analyse(shared: &Shared, store: &dyn Store, episode: i64, cancel: &Cancel) {
 mod tests {
     use std::collections::HashMap;
 
-    use audio_engine::decode::{DecodeError, Format};
+    use tonearm::decode::{DecodeError, Format};
 
     use super::*;
 

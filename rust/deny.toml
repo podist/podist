@@ -54,3 +54,5 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# The shared audio engine (D102), MIT; its own deny.toml keeps copyleft out of it.
+allow-git = ["https://github.com/podist/tonearm"]

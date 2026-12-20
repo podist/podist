@@ -15,12 +15,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use audio_engine::decode::{Decoder, SymphoniaDecoder};
-use audio_engine::engine::{Engine, EngineConfig, EngineEvent, State, Status};
-use audio_engine::pipeline::{Item, clamp_speed};
-use audio_engine::sink::Sink;
 use podist_core::skip::{Direction, Press, Silence, SkipSettings, Tap, TapCounter, resolve_skip};
 use podist_core::stream::Cancel;
+use tonearm::decode::{Decoder, SymphoniaDecoder};
+use tonearm::engine::{Engine, EngineConfig, EngineEvent, State, Status};
+use tonearm::pipeline::{Item, clamp_speed};
+use tonearm::sink::Sink;
 
 /// Ticks: ~4 Hz while playing or buffering (02), 1 Hz otherwise (the engine's housekeeping
 /// still needs it).
@@ -576,7 +576,7 @@ struct Control {
     shared_item: Arc<Mutex<Option<u64>>>,
     want: Want,
     /// The latest position heard, and when a position was last reported.
-    heard: Option<audio_engine::clock::Position>,
+    heard: Option<tonearm::clock::Position>,
     last_saved: Instant,
     /// An entry that played to its end: its position stays saved at 0 (D50).
     finished: Option<Key>,

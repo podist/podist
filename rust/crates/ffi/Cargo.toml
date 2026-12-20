@@ -12,17 +12,17 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-audio-engine = { version = "0.1.0", path = "../audio-engine" }
 podist-core = { version = "0.1.0", path = "../core" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync"] }
+tonearm = { git = "https://github.com/podist/tonearm" }
 uniffi = "0.33.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
-audio-aaudio = { version = "0.1.0", path = "../audio-aaudio" }
 jni = "0.22.4"
 libc = "0.2.191"
 rustls-platform-verifier = "0.7.1"
+tonearm-aaudio = { git = "https://github.com/podist/tonearm" }
 
 [lib]
 name = "podist_ffi"

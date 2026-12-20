@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Enforces the 01 crate table: only podist-ffi and podist-cli may depend on podist-core,
-# and nothing may depend on podist-ffi or podist-cli. Keeps GPL code out of the MIT audio
-# crates (D20). Covers every dependency kind on every target.
+# and nothing may depend on podist-ffi or podist-cli. Covers every dependency kind on every
+# target. The MIT audio crates are in tonearm now (D102), which keeps GPL code out on its own.
 set -eu
 cd "$(dirname "$0")/../rust"
 status=0

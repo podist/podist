@@ -9,7 +9,8 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 
 1. `00-vision.md` — goals, requirement IDs (R*), lessons (L*), non-goals
 2. `01-architecture.md` — crates, licenses, threading, FFI, build
-3. `02-audio-engine.md` — decode → resample → stretch → AAudio pipeline
+3. `02-audio-engine.md` — podcast playback on the engine: transitions, skip at start, streaming,
+   retries. The engine itself is tonearm (`~/dev/tonearm`, its `docs/design.md`)
 4. `03-library-feeds-search.md` — SQLite schema, feeds, rules, search, artwork
 5. `04-downloads.md` — download integrity, smart download, cleanup
 6. `05-android-shell.md` — Media3 service, notification, focus, EQ, backup, Android Auto
@@ -27,8 +28,9 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
   `android/bindings/.../NativeInit.kt`) that hands the application `Context` to Rust
   for TLS. Do not add other JNI.
 - Audio callback thread: no allocation, no locks, no logging, no I/O, no panics.
-- `audio-engine`, `audio-aaudio`, `audio-cpal` are MIT, must not depend on `core`, `ffi`,
-  any GPL crate, Android UI, or podcast concepts. They are reused by future audio projects.
+- The audio engine is tonearm (MIT, https://github.com/podist/tonearm, shared with
+  groovist; D102), a git dependency pinned by `Cargo.lock`. Engine changes are made there,
+  on a tonearm branch with its own gates, then pulled in here with `cargo update -p tonearm`.
 - The app and `core`, `ffi`, `cli` are GPL-3.0-or-later. Every source file has an SPDX header.
   `cargo deny check licenses` enforces the split; `scripts/check-deps.sh` enforces which
   crate may depend on which (01).
@@ -108,9 +110,6 @@ rust/
   rust-toolchain.toml        pinned Rust version
   deny.toml                  license and advisory policy
   crates/
-    audio-engine/   (MIT)    sources, decode, resample, stretch, ring, silence analysis, Sink trait
-    audio-aaudio/   (MIT)    AAudio Sink (android only)
-    audio-cpal/     (MIT)    host Sink for desktop dev/testing
     core/           (GPL)    package podist-core;    library, feeds, db, search, artwork, downloads, policies, smart skip
     ffi/            (GPL)    package podist-ffi;    UniFFI surface + AndroidInit shim; the only crate Kotlin sees
     cli/            (GPL)    package podist-cli;    desktop dev tool
@@ -131,7 +130,7 @@ docs/plan/                   this plan
 - `./gradlew :app:installDebug` from `android/` (Gradle invokes cargo-ndk and uniffi-bindgen;
   needs no env vars: JDK 21, SDK and NDK are found by Gradle, cargo via PATH or ~/.cargo/bin)
 - `.env` (via direnv) is only for running `cargo ndk`, `adb` and `sdkmanager` by hand
-- `scripts/device-decode-tests.sh`: audio-engine decoder tests on the connected device
-  (the platform decoder, MediaCodec, exists only there; 08)
+- tonearm's `scripts/device-decode-tests.sh`: the engine's decoder tests on the connected
+  device (the platform decoder, MediaCodec, exists only there; 08)
 - `scripts/fdroid-build.sh [ref]`: F-Droid build of a commit in Docker (~25 min); at each
   milestone end and before releases
