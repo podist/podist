@@ -127,8 +127,11 @@ class MainActivity : ComponentActivity() {
         val app = application as PodistApplication
         if (app.ready) {
             app.library.opened()
-            // Open: what refreshes found shows as "N new", so it isn't announced (D85).
-            cancelNewEpisodes(this)
+            // Back on `new`: what it shows has been seen, its notice too (D100).
+            if (app.library.lookingAtNew()) {
+                app.library.newSeen()
+                cancelNewEpisodes(this)
+            }
         }
     }
 
@@ -364,6 +367,15 @@ private fun LibraryPivot(
         model.reload()
     }
     LaunchedEffect(state.currentPage) { model.pivotPage = state.pivotPage(labels.size) }
+    // Looking at `new` is seeing it (D100): moving to it, or a load while on it, counts its
+    // episodes as seen and clears their notice.
+    val context = LocalContext.current
+    LaunchedEffect(model.pivotPage, model.screen, model.loads) {
+        if (model.lookingAtNew()) {
+            model.newSeen()
+            cancelNewEpisodes(context)
+        }
+    }
     // Asked for from outside (the new-episode notification, D85): the nearest slot showing it.
     LaunchedEffect(model.pivotPage) {
         val shown = state.pivotPage(labels.size)
@@ -383,7 +395,7 @@ private fun LibraryPivot(
                     // A refresh under way (pulled, or the empty `new` page's action).
                     if (model.refreshing) ProgressDots(Modifier.padding(top = 2.dp))
                 }
-            1 -> NewPage(core, model, controller, playing, newList)
+            NEW_PAGE -> NewPage(core, model, controller, playing, newList)
             else -> DownloadsScreen(core, model, controller, style, playing?.let(::episodeOf), downloadsList)
         }
     }

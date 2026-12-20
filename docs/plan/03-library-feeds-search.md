@@ -101,7 +101,7 @@ CREATE TABLE episode (
   file_etag        TEXT,
   downloaded_at    INTEGER,
   first_seen_at    INTEGER,   -- v2 (D67): the first refresh that saw it; `new` uses it when undated
-  announce         INTEGER NOT NULL DEFAULT 0,  -- v4 (D85): a refresh found it, not yet announced
+  announce         INTEGER NOT NULL DEFAULT 0,  -- v4 (D85): a refresh found it, not yet announced or seen on `new` (D100)
   UNIQUE (subscription_id, guid)
 );
 
