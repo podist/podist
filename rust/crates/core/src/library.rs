@@ -341,6 +341,8 @@ pub struct Downloaded {
     pub download: DownloadState,
     /// The file's length once known (the server's total).
     pub bytes: Option<u64>,
+    /// How much of an unfinished download (partial or failed) is on the device.
+    pub on_disk: Option<u64>,
     /// Where listening stopped; 0 if never started.
     pub position_ms: u64,
 }
@@ -675,6 +677,24 @@ impl Library {
         Ok((slot, lock.lock_owned().await))
     }
 
+    /// A tapped or automatic download of `episode` is under way, or waiting for a slot.
+    #[must_use]
+    pub fn download_pending(&self, episode: i64) -> bool {
+        self.full_speed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&episode)
+    }
+
+    /// Something (the player) is reading `episode`'s download as it grows.
+    fn download_read(&self, episode: i64) -> bool {
+        self.frontiers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&episode)
+            .is_some_and(|f| f.snapshot().readers() > 0)
+    }
+
     /// The download progress of `episode`, shared with readers.
     #[must_use]
     pub fn frontier(&self, episode: i64) -> Arc<Frontier> {
@@ -697,7 +717,8 @@ impl Library {
             let conn = db.conn();
             let mut stmt = conn.prepare(
                 "SELECT e.id, e.title, coalesce(nullif(f.title, ''), sub.feed_url),
-                        e.download_state, e.file_bytes, coalesce(s.position_ms, 0)
+                        e.download_state, e.file_bytes, coalesce(s.position_ms, 0),
+                        e.file_path
                  FROM cache.episode e
                  JOIN subscription sub ON sub.id = e.subscription_id
                  LEFT JOIN cache.feed f ON f.subscription_id = e.subscription_id
@@ -707,19 +728,34 @@ impl Library {
                  ORDER BY e.download_state = 'complete', e.downloaded_at DESC, e.id DESC",
             )?;
             let rows = stmt.query_map([], |r| {
-                Ok(Downloaded {
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    podcast_title: r.get(2)?,
-                    download: DownloadState::from_stored(&r.get::<_, String>(3)?),
-                    bytes: r
-                        .get::<_, Option<i64>>(4)?
-                        .and_then(|n| u64::try_from(n).ok()),
-                    position_ms: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
-                })
+                Ok((
+                    Downloaded {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        podcast_title: r.get(2)?,
+                        download: DownloadState::from_stored(&r.get::<_, String>(3)?),
+                        bytes: r
+                            .get::<_, Option<i64>>(4)?
+                            .and_then(|n| u64::try_from(n).ok()),
+                        on_disk: None,
+                        position_ms: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
+                    },
+                    r.get::<_, Option<String>>(6)?,
+                ))
             })?;
-            Ok(rows.collect::<Result<_, _>>()?)
+            rows.collect::<Result<Vec<_>, _>>()
+        })?
+        .into_iter()
+        // Read outside the database lock: a file's size, for an unfinished one.
+        .map(|(mut d, path)| {
+            if matches!(d.download, DownloadState::Partial | DownloadState::Failed) {
+                d.on_disk = path
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .map(|m| m.len());
+            }
+            Ok(d)
         })
+        .collect()
     }
 
     /// How far a download of `episode` has got: bytes on disk, and the total if known.
@@ -857,8 +893,10 @@ impl Library {
             db.conn().execute(
                 "UPDATE cache.episode SET download_state = ?2, file_path = ?3, file_etag = ?4,
                    file_bytes = ?5,
-                   -- A failed download records when (the plan retries it a day later).
-                   downloaded_at = CASE WHEN ?2 = 'failed' THEN ?6 ELSE downloaded_at END
+                   -- When it was last written: a failed one is retried a day later, an
+                   -- unfinished one cleaned up like a finished one.
+                   downloaded_at = CASE WHEN ?2 IN ('failed', 'partial') THEN ?6
+                                        ELSE downloaded_at END
                  WHERE id = ?1",
                 params![
                     episode,
@@ -3075,6 +3113,79 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unfinished_download_is_listed_with_its_size_and_deleted_like_a_finished_one() {
+        let (url, _s) = serve_with(|base| vec![ok(&feed_with_audio(base))]).await;
+        let lib = library();
+        let id = lib.subscribe(&url).await.unwrap();
+        let a = lib.episodes(id).unwrap()[0].id;
+        std::fs::create_dir_all(&lib.downloads).unwrap();
+        let part = lib.downloads.join(format!("{a}.part"));
+        // Stopped part way (e.g. streaming ended): its `.part` stays for a resume.
+        let stop = |state: &str| {
+            std::fs::write(&part, b"AUDIO").unwrap();
+            lib.set_download(
+                a,
+                state,
+                Some(&part),
+                &PartInfo {
+                    validator: None,
+                    total: Some(11),
+                },
+            )
+            .unwrap();
+        };
+        stop("partial");
+        let listed = &lib.downloads().unwrap()[0];
+        assert_eq!(
+            (listed.download, listed.bytes, listed.on_disk),
+            (DownloadState::Partial, Some(11), Some(5))
+        );
+        // Not played: kept (it's the podcast's next one, and fresh).
+        assert_eq!(lib.run_cleanup(&[]).unwrap(), []);
+        lib.mark_played(a, true).unwrap();
+        lib.with_db(|db| {
+            db.conn()
+                .execute(
+                    "UPDATE episode_state SET played_at = played_at - 2 * 86400",
+                    [],
+                )
+                .unwrap();
+        });
+        // Held by the player: kept.
+        assert_eq!(lib.run_cleanup(&[a]).unwrap(), []);
+        // Read from (the player has its `.part` open, unknown to this caller): kept.
+        let reader = PartFileSource::new(
+            part.clone(),
+            part.with_extension("mp3"),
+            lib.frontier(a),
+            Cancel::default(),
+        );
+        assert_eq!(lib.run_cleanup(&[]).unwrap(), []);
+        drop(reader);
+        // Asked for and waiting for a download slot: kept, and listed as waiting.
+        let waiting = FullSpeed::new(&lib, a);
+        assert!(lib.download_pending(a));
+        assert_eq!(lib.run_cleanup(&[]).unwrap(), []);
+        assert_eq!(lib.delete_by_user(&[a], &[]).unwrap(), Vec::<i64>::new());
+        assert!(part.exists());
+        drop(waiting);
+        assert!(!lib.download_pending(a));
+        assert_eq!(
+            lib.run_cleanup(&[]).unwrap(),
+            [(a, crate::plan::Delete::Played)]
+        );
+        assert!(!part.exists());
+        assert_eq!(lib.episodes(id).unwrap()[0].download, DownloadState::None);
+        assert_eq!(lib.downloads().unwrap(), []);
+        // A failed one the user deletes: gone too.
+        stop("failed");
+        assert_eq!(lib.downloads().unwrap()[0].on_disk, Some(5));
+        assert_eq!(lib.delete_by_user(&[a], &[]).unwrap(), [a]);
+        assert!(!part.exists());
+        assert_eq!(lib.downloads().unwrap(), []);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_download_the_user_deletes_isnt_downloaded_again() {
         let (url, _s) = serve_with(|base| {
             // Serial: its next unplayed episode is wanted, dated or not.
@@ -3207,6 +3318,7 @@ mod tests {
                 podcast_title: "Show".into(),
                 download: DownloadState::Complete,
                 bytes: Some(11),
+                on_disk: None,
                 position_ms: 0,
             }]
         );

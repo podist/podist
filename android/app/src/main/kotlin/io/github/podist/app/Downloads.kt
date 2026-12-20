@@ -50,6 +50,8 @@ private const val REFRESH_MS = 1000L
  * downloaded, newest first. Tapping one plays it. Deleting (D71, the user's design): a long
  * press selects a download, taps then add or remove others, and one delete at the bottom
  * deletes them all; back or cancel leaves selecting. The playing one ([playing]) is kept.
+ * A stopped or failed download can be selected too (D101): it says how far it got, and
+ * `download` resumes (or retries) the selected ones.
  */
 @Composable
 fun DownloadsScreen(
@@ -84,7 +86,7 @@ fun DownloadsScreen(
         }.value
     // Gone from the list (deleted, or by cleanup): not selected any more.
     LaunchedEffect(downloads) {
-        downloads?.let { list -> selected = selected.filter { id -> list.any { it.id == id } }.toSet() }
+        downloads?.let { list -> selected = selected.filter { id -> list.any { it.id == id && pickable(it, model.downloading) } }.toSet() }
     }
     val dim = Type.body.copy(color = Palette.secondary)
     val color = accent
@@ -104,19 +106,19 @@ fun DownloadsScreen(
                             modifier = Modifier.padding(top = 16.dp),
                         )
                     }
-                    // While selecting: all (or none) of the finished ones, at the top in reach (D72).
+                    // While selecting: all (or none) of them, at the top in reach (D72).
                     if (selected.isNotEmpty()) {
-                        val finished =
+                        val pickable =
                             downloads
                                 .orEmpty()
-                                .filter { it.download == DownloadState.COMPLETE }
+                                .filter { pickable(it, model.downloading) }
                                 .map { it.id }
                                 .toSet()
-                        val all = selected.containsAll(finished)
+                        val all = selected.containsAll(pickable)
                         Box(
                             Modifier.fillMaxWidth().heightIn(min = Space.touch).tiltPressable {
                                 kept = 0
-                                selected = if (all) emptySet() else finished
+                                selected = if (all) emptySet() else pickable
                             },
                             contentAlignment = Alignment.CenterStart,
                         ) {
@@ -132,8 +134,8 @@ fun DownloadsScreen(
                 }
             }
             items(downloads.orEmpty(), key = { it.id }) { d ->
-                // Only a finished download can be deleted here; one under way can't be picked.
-                val pickable = d.download == DownloadState.COMPLETE
+                // One running or waiting for a slot can't be picked.
+                val pickable = pickable(d, model.downloading)
                 val picked = d.id in selected
                 val toggle = {
                     kept = 0
@@ -162,8 +164,24 @@ fun DownloadsScreen(
                         style = if (picked) style.copy(color = color) else style,
                     )
                     BasicText(d.podcastTitle, style = dim)
-                    BasicText(downloadStatus(d), style = dim)
+                    BasicText(downloadStatus(d, d.id in model.downloading), style = dim)
                 }
+            }
+        }
+        // Unfinished ones among those selected: they can be downloaded (resumed or retried).
+        val unfinished =
+            downloads
+                .orEmpty()
+                .filter { it.id in selected && it.download != DownloadState.COMPLETE }
+                .map { it.id }
+        if (unfinished.isNotEmpty()) {
+            Action(
+                pluralStringResource(R.plurals.downloads_download, unfinished.size, unfinished.size),
+                Modifier.padding(start = Space.margin, end = Space.margin),
+            ) {
+                selected = emptySet()
+                kept = 0
+                unfinished.forEach(model::resume)
             }
         }
         if (selected.isNotEmpty()) {
@@ -186,26 +204,41 @@ fun DownloadsScreen(
     }
 }
 
-/** "downloaded · 34 MB", "downloading · 34%", "download stopped · 40 MB file"… */
+/**
+ * Selectable (to delete, or to download again): not running, not waiting for a slot, and not
+ * asked for here with its job yet to start ([asked]: e.g. waiting for a network).
+ */
+private fun pickable(
+    d: DownloadItem,
+    asked: Set<Long>,
+) = !d.running && d.download != DownloadState.QUEUED && d.id !in asked
+
+/** "downloaded · 34 MB", "downloading · 34%", "stopped at 40% of 52 MB"… */
 @Composable
-private fun downloadStatus(d: DownloadItem): String {
+private fun downloadStatus(
+    d: DownloadItem,
+    asked: Boolean,
+): String {
     val context = LocalContext.current
 
     fun size(bytes: ULong) = Formatter.formatShortFileSize(context, bytes.toLong())
     val bytes = d.bytes
-    val total = d.total
-    return when (d.download) {
-        DownloadState.COMPLETE ->
+    val total = d.total?.takeIf { it > 0uL }
+    if (d.running && bytes != null) return downloadingText(DownloadProgress(bytes, total))
+    val failed = d.download == DownloadState.FAILED
+    return when {
+        d.download == DownloadState.COMPLETE ->
             if (bytes != null) stringResource(R.string.download_done_size, size(bytes)) else stringResource(R.string.episode_downloaded)
-        DownloadState.QUEUED -> stringResource(R.string.download_queued)
-        DownloadState.FAILED -> stringResource(R.string.download_failed)
-        DownloadState.PARTIAL, DownloadState.NONE ->
-            when {
-                // Bytes are only reported while it runs; otherwise it has stopped.
-                bytes != null -> downloadingText(DownloadProgress(bytes, total))
-                total != null -> stringResource(R.string.download_stopped_size, size(total))
-                else -> stringResource(R.string.download_stopped)
-            }
+        // Asked for, its job yet to run (or waiting for a slot): waiting.
+        d.download == DownloadState.QUEUED || asked -> stringResource(R.string.download_queued)
+        // How far a stopped or failed one got: kept, and resumed from there.
+        bytes != null && total != null -> {
+            val percent = (bytes.toDouble() / total.toDouble() * 100).toInt().coerceIn(0, 100)
+            stringResource(if (failed) R.string.download_failed_at else R.string.download_stopped_at, percent, size(total))
+        }
+        bytes != null -> stringResource(if (failed) R.string.download_failed_bytes else R.string.download_stopped_bytes, size(bytes))
+        failed -> stringResource(R.string.download_failed)
+        else -> stringResource(R.string.download_stopped)
     }
 }
 

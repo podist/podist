@@ -38,6 +38,9 @@ pub struct Episode {
     pub downloaded_at: Option<i64>,
     /// Its download failed, and when.
     pub failed_at: Option<i64>,
+    /// An unfinished download's file is on the device (stopped or failed), and when it was
+    /// last written.
+    pub unfinished_at: Option<i64>,
     /// Its file's length, or the feed's (an estimate) when not downloaded.
     pub bytes: Option<u64>,
     /// The user deleted its download: never downloaded automatically (D71).
@@ -252,20 +255,25 @@ pub fn plan(inputs: &Inputs) -> Plan {
 
 /// What to delete (04): played more than a day ago; unplayed, unwanted and untouched for 30
 /// days; and, while over the cap (counting `room` more, for downloads about to start),
-/// played downloads then unwanted ones, oldest first. Never a protected episode (see
-/// `protected`; `holding` adds the caller's, e.g. what the player has open).
+/// played downloads then unwanted ones, oldest first. Unfinished downloads (stopped or
+/// failed) go by the first two rules; they don't count against the cap. Never a protected
+/// episode (see `protected`; `holding` adds the caller's, e.g. what the player has open).
 #[must_use]
 pub fn cleanup(inputs: &Inputs, room: u64, holding: &[i64]) -> Vec<(i64, Delete)> {
     let wanted: Vec<i64> = wanted(inputs).into_iter().map(|(id, _)| id).collect();
     let now = inputs.now;
     let mut downloaded: Vec<&Episode> = all_episodes(inputs)
         .into_iter()
-        .filter(|e| e.downloaded_at.is_some() && !protected(inputs, holding, e))
+        .filter(|e| {
+            (e.downloaded_at.is_some() || e.unfinished_at.is_some())
+                && !protected(inputs, holding, e)
+        })
         .collect();
     let mut out = Vec::new();
     downloaded.retain(|e| {
         // The later of a listen and the download: a fresh download isn't stale.
-        let touched = e.last_listened_at.max(e.downloaded_at).unwrap_or(now);
+        let written = e.downloaded_at.or(e.unfinished_at);
+        let touched = e.last_listened_at.max(written).unwrap_or(now);
         let reason = if e.played && e.played_at.is_some_and(|t| now - t > PLAYED_KEEP_S) {
             Some(Delete::Played)
         } else if !e.played && !wanted.contains(&e.id) && now - touched > STALE_AFTER_S {
@@ -281,7 +289,7 @@ pub fn cleanup(inputs: &Inputs, room: u64, holding: &[i64]) -> Vec<(i64, Delete)
         .filter(|e| e.downloaded_at.is_some() && !out.iter().any(|&(id, _)| id == e.id))
         .filter_map(|e| e.bytes)
         .sum();
-    downloaded.retain(|e| !wanted.contains(&e.id));
+    downloaded.retain(|e| e.downloaded_at.is_some() && !wanted.contains(&e.id));
     downloaded.sort_by_key(|e| (!e.played, e.downloaded_at));
     for e in downloaded {
         if used.saturating_add(room) <= inputs.cap_bytes {
@@ -365,6 +373,7 @@ mod tests {
             kept: false,
             downloaded_at: None,
             failed_at: None,
+            unfinished_at: None,
             bytes: Some(50 * MB),
             declined: false,
         }
@@ -546,6 +555,40 @@ mod tests {
     fn downloaded(mut e: Episode, days_ago: i64) -> Episode {
         e.downloaded_at = Some(NOW - days_ago * DAY_S);
         e
+    }
+
+    fn unfinished(mut e: Episode, days_ago: i64) -> Episode {
+        e.unfinished_at = Some(NOW - days_ago * DAY_S);
+        e
+    }
+
+    #[test]
+    fn cleanup_deletes_unfinished_downloads_by_the_same_rules_but_not_for_the_cap() {
+        let mut played = unfinished(episode(1), 5);
+        played.played = true;
+        played.played_at = Some(NOW - 2 * DAY_S);
+        let mut stale = unfinished(episode(2), 40);
+        stale.published_at = Some(NOW - 40 * DAY_S);
+        // Streamed a little a month ago, listened to yesterday: in progress, kept.
+        let recent = unfinished(listened(episode(3), 1, 9_000), 40);
+        let mut fresh = unfinished(episode(4), 2);
+        fresh.published_at = Some(NOW - 40 * DAY_S);
+        let mut next = unfinished(episode(5), 40);
+        next.published_at = Some(NOW - 40 * DAY_S);
+        let mut p = podcast(1, vec![played, stale, recent, fresh, next]);
+        p.auto_download = false;
+        let mut i = inputs(vec![p]);
+        i.next = Some(5);
+        assert_eq!(
+            cleanup(&i, 0, &[]),
+            [(1, Delete::Played), (2, Delete::Stale)]
+        );
+        // Over the cap: they don't count against it, so none goes for room.
+        i.cap_bytes = 0;
+        assert_eq!(
+            cleanup(&i, 10 * MB, &[]),
+            [(1, Delete::Played), (2, Delete::Stale)]
+        );
     }
 
     #[test]

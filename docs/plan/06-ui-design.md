@@ -82,9 +82,11 @@ no rounded corners. Touch targets ≥48 dp.
    It slides with its label and fades as it leaves, the next fading in (D72). While selecting,
    the list's top line is "select all" / "select none" (D72). `new` rows
    show one line of title (D71), 52 dp artwork, a 21 sp title over a 14 sp line, rows 24 dp
-   apart (D73). `downloads`: a long press selects a finished download, taps
+   apart (D73). `downloads`: a long press selects a download, taps
    add or remove others, one "delete N" at the bottom (with cancel; back also leaves
-   selecting) deletes them (D71).
+   selecting) deletes them (D71). One running or waiting for a slot can't be selected. A
+   stopped or failed one says how far it got ("stopped at 40% of 52 MB"), and while any is
+   selected "download N" above the delete row resumes or retries them (D101).
    No episode-order indicators here. `podcasts`: first, while anything is in progress, an
    "in progress" row (the latest four in-progress episodes' artwork in a 2×2 grid,
    "N episodes" in the accent; D87) that

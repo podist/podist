@@ -316,7 +316,10 @@ pub struct DownloadItem {
     pub title: String,
     pub podcast_title: String,
     pub download: DownloadState,
-    /// Bytes on disk: the running download's progress, or the finished file's length.
+    /// A download of it is running now.
+    pub running: bool,
+    /// Bytes on disk: the running download's progress, the finished file's length, or how
+    /// much of a stopped or failed one is kept for a resume.
     pub bytes: Option<u64>,
     /// The file's length, if known.
     pub total: Option<u64>,
@@ -1691,6 +1694,9 @@ impl App {
                         .then(|| library.download_progress(d.id))
                         .flatten();
                     let complete = d.download == library::DownloadState::Complete;
+                    // Asked for, waiting for a slot: a stopped or failed one keeps its state
+                    // (and resume info) until it starts, but is listed as waiting.
+                    let waiting = running.is_none() && !complete && library.download_pending(d.id);
                     DownloadItem {
                         id: d.id,
                         title: d.title,
@@ -1698,13 +1704,17 @@ impl App {
                         // Running is running, also over a finished file gone missing.
                         download: if running.is_some() {
                             DownloadState::Partial
+                        } else if waiting {
+                            DownloadState::Queued
                         } else {
                             d.download.into()
                         },
+                        running: running.is_some(),
                         position_ms: d.position_ms,
                         bytes: running
                             .map(|(bytes, _)| bytes)
-                            .or(d.bytes.filter(|_| complete)),
+                            .or(d.bytes.filter(|_| complete))
+                            .or(d.on_disk),
                         total: running.and_then(|(_, total)| total).or(d.bytes),
                     }
                 })
