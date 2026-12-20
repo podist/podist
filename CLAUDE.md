@@ -46,8 +46,8 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
   Never commit to `main` directly. Small commits, one per task where possible; the commit
   that completes a task ticks its box in 07 and adds a 09 entry if a decision was made.
   Plan docs change in the same branch as the code that changes them.
-- **Pushing.** `main` is on GitHub (public, since 2026-12-20). Push only when the user asks;
-  no PRs. `main` changes only by merging a closed-out branch.
+- **Never push.** The user does all pushing; Claude never pushes and opens no PRs. `main`
+  changes only by merging a closed-out branch.
 - **Known issues.** Keep `docs/plan/11-known-issues.md` current: add what's found, move a
   fix to "waiting for confirmation", remove it once confirmed (with its 07 box).
 - **Stop and ask; don't decide alone:**
