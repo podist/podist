@@ -18,6 +18,7 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
 9. `08-testing.md` — test strategy and device checklists
 10. `09-decisions.md` — decision log and open questions
 11. `10-smart-skip.md` — tap-driven skip to silence
+12. `11-known-issues.md` — known issues, fixes awaiting confirmation, to-dos
 
 ## Ground rules
 - Logic lives in Rust. Kotlin only does what only the JVM can do (list in 05).
@@ -45,8 +46,10 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
   Never commit to `main` directly. Small commits, one per task where possible; the commit
   that completes a task ticks its box in 07 and adds a 09 entry if a decision was made.
   Plan docs change in the same branch as the code that changes them.
-- **Local only.** No pushing and no PRs until the full app is built. `main` changes only by
-  merging a closed-out branch.
+- **Pushing.** `main` is on GitHub (public, since 2026-12-20). Push only when the user asks;
+  no PRs. `main` changes only by merging a closed-out branch.
+- **Known issues.** Keep `docs/plan/11-known-issues.md` current: add what's found, move a
+  fix to "waiting for confirmation", remove it once confirmed (with its 07 box).
 - **Stop and ask; don't decide alone:**
   - anything that changes how a feature from 00 (R1–R15) behaves for the user: smart skip,
     skip at start, playback, gapless transitions, speed, downloads, cleanup, played rule,
@@ -80,7 +83,7 @@ Plan lives in `docs/plan/`. Read in order when starting a milestone:
    reachable on a device). Pure policy functions have no exceptions.
 3. **Code review.** Run `/code-review high` on the branch diff against `main`, plus a full
    read-through of the diff. Fix confirmed findings, then re-run the gates.
-4. **Plan in sync.** 07 boxes ticked, 09 updated, docs match the code.
+4. **Plan in sync.** 07 boxes ticked, 09 updated, 11 current, docs match the code.
 5. **Summary to the user:** what landed; gate results with numbers (test count, coverage %);
    review findings and how each was handled; choices made; anything surprising.
    If nothing in it needs the user's input, merge (`git merge --no-ff`), delete the branch
