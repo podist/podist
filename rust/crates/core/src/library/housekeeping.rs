@@ -301,6 +301,11 @@ impl Library {
             let Ok(_writer) = lock.try_lock() else {
                 continue; // downloading again
             };
+            // Asked for and waiting for a slot, or read from (the player has its `.part`
+            // open): left alone.
+            if self.download_pending(episode) || self.download_read(episode) {
+                continue;
+            }
             let path: Option<String> = self
                 .with_db(|db| {
                     db.conn()

@@ -86,7 +86,7 @@ fun DownloadsScreen(
         }.value
     // Gone from the list (deleted, or by cleanup): not selected any more.
     LaunchedEffect(downloads) {
-        downloads?.let { list -> selected = selected.filter { id -> list.any { it.id == id && pickable(it) } }.toSet() }
+        downloads?.let { list -> selected = selected.filter { id -> list.any { it.id == id && pickable(it, model.downloading) } }.toSet() }
     }
     val dim = Type.body.copy(color = Palette.secondary)
     val color = accent
@@ -111,7 +111,7 @@ fun DownloadsScreen(
                         val pickable =
                             downloads
                                 .orEmpty()
-                                .filter(::pickable)
+                                .filter { pickable(it, model.downloading) }
                                 .map { it.id }
                                 .toSet()
                         val all = selected.containsAll(pickable)
@@ -135,7 +135,7 @@ fun DownloadsScreen(
             }
             items(downloads.orEmpty(), key = { it.id }) { d ->
                 // One running or waiting for a slot can't be picked.
-                val pickable = pickable(d)
+                val pickable = pickable(d, model.downloading)
                 val picked = d.id in selected
                 val toggle = {
                     kept = 0
@@ -164,7 +164,7 @@ fun DownloadsScreen(
                         style = if (picked) style.copy(color = color) else style,
                     )
                     BasicText(d.podcastTitle, style = dim)
-                    BasicText(downloadStatus(d), style = dim)
+                    BasicText(downloadStatus(d, d.id in model.downloading), style = dim)
                 }
             }
         }
@@ -204,12 +204,21 @@ fun DownloadsScreen(
     }
 }
 
-/** Selectable (to delete, or to download again): neither running nor waiting for a slot. */
-private fun pickable(d: DownloadItem) = !d.running && d.download != DownloadState.QUEUED
+/**
+ * Selectable (to delete, or to download again): not running, not waiting for a slot, and not
+ * asked for here with its job yet to start ([asked]: e.g. waiting for a network).
+ */
+private fun pickable(
+    d: DownloadItem,
+    asked: Set<Long>,
+) = !d.running && d.download != DownloadState.QUEUED && d.id !in asked
 
 /** "downloaded · 34 MB", "downloading · 34%", "stopped at 40% of 52 MB"… */
 @Composable
-private fun downloadStatus(d: DownloadItem): String {
+private fun downloadStatus(
+    d: DownloadItem,
+    asked: Boolean,
+): String {
     val context = LocalContext.current
 
     fun size(bytes: ULong) = Formatter.formatShortFileSize(context, bytes.toLong())
@@ -220,7 +229,8 @@ private fun downloadStatus(d: DownloadItem): String {
     return when {
         d.download == DownloadState.COMPLETE ->
             if (bytes != null) stringResource(R.string.download_done_size, size(bytes)) else stringResource(R.string.episode_downloaded)
-        d.download == DownloadState.QUEUED -> stringResource(R.string.download_queued)
+        // Asked for, its job yet to run (or waiting for a slot): waiting.
+        d.download == DownloadState.QUEUED || asked -> stringResource(R.string.download_queued)
         // How far a stopped or failed one got: kept, and resumed from there.
         bytes != null && total != null -> {
             val percent = (bytes.toDouble() / total.toDouble() * 100).toInt().coerceIn(0, 100)

@@ -1694,6 +1694,9 @@ impl App {
                         .then(|| library.download_progress(d.id))
                         .flatten();
                     let complete = d.download == library::DownloadState::Complete;
+                    // Asked for, waiting for a slot: a stopped or failed one keeps its state
+                    // (and resume info) until it starts, but is listed as waiting.
+                    let waiting = running.is_none() && !complete && library.download_pending(d.id);
                     DownloadItem {
                         id: d.id,
                         title: d.title,
@@ -1701,6 +1704,8 @@ impl App {
                         // Running is running, also over a finished file gone missing.
                         download: if running.is_some() {
                             DownloadState::Partial
+                        } else if waiting {
+                            DownloadState::Queued
                         } else {
                             d.download.into()
                         },

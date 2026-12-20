@@ -677,6 +677,24 @@ impl Library {
         Ok((slot, lock.lock_owned().await))
     }
 
+    /// A tapped or automatic download of `episode` is under way, or waiting for a slot.
+    #[must_use]
+    pub fn download_pending(&self, episode: i64) -> bool {
+        self.full_speed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&episode)
+    }
+
+    /// Something (the player) is reading `episode`'s download as it grows.
+    fn download_read(&self, episode: i64) -> bool {
+        self.frontiers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&episode)
+            .is_some_and(|f| f.snapshot().readers() > 0)
+    }
+
     /// The download progress of `episode`, shared with readers.
     #[must_use]
     pub fn frontier(&self, episode: i64) -> Arc<Frontier> {
@@ -3135,6 +3153,23 @@ mod tests {
         });
         // Held by the player: kept.
         assert_eq!(lib.run_cleanup(&[a]).unwrap(), []);
+        // Read from (the player has its `.part` open, unknown to this caller): kept.
+        let reader = PartFileSource::new(
+            part.clone(),
+            part.with_extension("mp3"),
+            lib.frontier(a),
+            Cancel::default(),
+        );
+        assert_eq!(lib.run_cleanup(&[]).unwrap(), []);
+        drop(reader);
+        // Asked for and waiting for a download slot: kept, and listed as waiting.
+        let waiting = FullSpeed::new(&lib, a);
+        assert!(lib.download_pending(a));
+        assert_eq!(lib.run_cleanup(&[]).unwrap(), []);
+        assert_eq!(lib.delete_by_user(&[a], &[]).unwrap(), Vec::<i64>::new());
+        assert!(part.exists());
+        drop(waiting);
+        assert!(!lib.download_pending(a));
         assert_eq!(
             lib.run_cleanup(&[]).unwrap(),
             [(a, crate::plan::Delete::Played)]
