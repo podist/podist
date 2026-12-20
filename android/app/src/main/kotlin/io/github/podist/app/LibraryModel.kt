@@ -472,7 +472,7 @@ class LibraryModel(
             // Counts for the open's 5 minutes too: coming back right after doesn't redo it.
             lastQuietRefresh = SystemClock.elapsedRealtime()
             val r = core.refreshAll()
-            seen()
+            // Not seen here: only on the `new` page (D100), where a load marks it.
             // Nothing to say when it worked: the "new" marks show what it found (D72).
             if (r.failed > 0u) Notice.RefreshFailed(r.failed) else null
         }
