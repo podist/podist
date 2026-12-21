@@ -18,7 +18,7 @@ aboutLibraries {
 }
 
 /**
- * What About shows of the build (D104): the commit, whether tracked files had uncommitted
+ * What About shows of the build (D104): the commit, whether the tree had uncommitted
  * changes, and when. A clean build's time is its commit's, so a release stays byte for
  * byte the same wherever it's built (D82); a dirty build's is the clock's. Written as an
  * asset, not BuildConfig, so the clock changes only packaging, not the Kotlin build. Without
@@ -30,6 +30,17 @@ abstract class BuildInfoTask : DefaultTask() {
     @get:Internal abstract val repoDir: DirectoryProperty
 
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    companion object {
+        /** What `fdroid build` deletes from its checkout (seen in its log, 2026-12-21). */
+        val FDROID_REMOVES =
+            listOf(
+                "android/gradlew",
+                "android/gradlew.bat",
+                "android/gradle/wrapper/gradle-wrapper.jar",
+                "android/gradle/gradle-daemon-jvm.properties",
+            )
+    }
 
     @TaskAction
     fun generate() {
@@ -50,8 +61,13 @@ abstract class BuildInfoTask : DefaultTask() {
             return if (result.exitValue == 0) out.toString().trim() else null
         }
         val commit = git("rev-parse", "--short=12", "HEAD")
-        // Tracked files only: build output and files F-Droid adds don't count.
-        val dirty = commit != null && git("status", "--porcelain", "--untracked-files=no").orEmpty().isNotEmpty()
+        // New files count too (ignored ones don't); the Gradle files F-Droid's scanner
+        // deletes don't, or its build of a clean tag would read dirty.
+        val dirty =
+            commit != null &&
+                git("status", "--porcelain", "--", ".", *FDROID_REMOVES.map { ":(top,exclude)$it" }.toTypedArray())
+                    .orEmpty()
+                    .isNotEmpty()
         val time =
             when {
                 commit == null -> null

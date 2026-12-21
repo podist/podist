@@ -164,8 +164,7 @@ no rounded corners. Touch targets ≥48 dp.
    `downloads` ends with "download status" (D91): its own screen, three sections
    (downloaded, with space used of the limit; will download; waiting), each episode with
    its podcast and reason.
-6. About: version, build (D104: the commit, `-dirty` when built with uncommitted changes to
-   tracked files, and when it was built), license (GPL-3.0), source code (github.com/podist/podist),
+6. About: version, build (D104: the commit, `-dirty` when built with uncommitted changes, and when it was built), license (GPL-3.0), source code (github.com/podist/podist),
    report an issue (github.com/podist/podist/issues), Podcast Index credit (rows; links
    open in the browser), third-party licenses (D90: every Rust crate and Android library
    shipped, with version and licenses; a tap shows the license text). Then `diagnostics`

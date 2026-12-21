@@ -204,8 +204,10 @@ emulator in M0: valid certificates pass; expired, self-signed and wrong-host one
 - Gradle's Rust build sets `CARGO_ENCODED_RUSTFLAGS`, which replaces any `RUSTFLAGS` or
   cargo-config `rustflags`: put Android rustflags in `cargoNdk`, not in `.cargo/config.toml`.
 - About's build line (D104) comes from git at build time (`:app:buildInfo`, an asset): the
-  commit, whether tracked files differ from it, and the commit's time for a clean tree. Only
-  a dirty tree uses the clock, so a clean checkout of a commit gives the same bytes anywhere.
+  commit, whether the tree differs from it (new files count; ignored ones and the Gradle
+  wrapper files `fdroid build`'s scanner deletes don't), and the commit's time for a clean
+  tree. Only a dirty tree uses the clock, so a clean checkout of a commit gives the same bytes
+  anywhere, F-Droid's included (checked with `scripts/fdroid-build.sh`).
 - The NDK version is pinned in Gradle, CI and the F-Droid recipe; `scripts/check-ndk.sh`
   checks they agree.
 - Not reproducible across host platforms (macOS vs Linux): Cargo hashes the host-built build
