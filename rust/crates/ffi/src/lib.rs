@@ -6,9 +6,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use audio_engine::decode::{Decoder, SymphoniaDecoder};
-use audio_engine::pipeline::clamp_speed;
-use audio_engine::sink::Sink;
 use podist_core::db::Db;
 use podist_core::library::{self, Library, LibraryError};
 use podist_core::net::{Http, NetError};
@@ -18,6 +15,9 @@ use podist_core::skip::{self, SNAP_WITHIN_MS, Silence, snap_start};
 use podist_core::stream::Cancel;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::{JoinError, JoinHandle};
+use tonearm::decode::{Decoder, SymphoniaDecoder};
+use tonearm::pipeline::clamp_speed;
+use tonearm::sink::Sink;
 
 #[cfg(target_os = "android")]
 mod android_init;
@@ -1085,9 +1085,9 @@ fn save_report(library: &Arc<Library>, report: Report) {
 /// desktop player).
 fn default_sink() -> Box<dyn Sink> {
     #[cfg(target_os = "android")]
-    return Box::new(audio_aaudio::AAudioSink::new());
+    return Box::new(tonearm_aaudio::AAudioSink::new());
     #[cfg(not(target_os = "android"))]
-    Box::new(audio_engine::null::NullSink::new(48_000, 2))
+    Box::new(tonearm::null::NullSink::new(48_000, 2))
 }
 
 impl Drop for App {
@@ -2465,11 +2465,11 @@ impl<T> Drop for AbortOnDrop<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use audio_engine::decode::Decoder;
     use player::Opener;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+    use tonearm::decode::Decoder;
 
     /// Records callbacks.
     #[derive(Default)]
@@ -2525,10 +2525,7 @@ mod tests {
     }
 
     fn fixture(name: &str) -> String {
-        format!(
-            "{}/../audio-engine/tests/fixtures/{name}",
-            env!("CARGO_MANIFEST_DIR")
-        )
+        format!("{}/../../fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
     }
 
     fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
@@ -2706,17 +2703,17 @@ mod tests {
     impl Sink for NoDevice {
         fn open(
             &mut self,
-            _: audio_engine::sink::SinkConfig,
-        ) -> Result<audio_engine::sink::SinkInfo, audio_engine::sink::SinkError> {
-            Err(audio_engine::sink::SinkError::NoDevice)
+            _: tonearm::sink::SinkConfig,
+        ) -> Result<tonearm::sink::SinkInfo, tonearm::sink::SinkError> {
+            Err(tonearm::sink::SinkError::NoDevice)
         }
         fn start(
             &mut self,
-            _: Box<dyn audio_engine::sink::RenderFn>,
-        ) -> Result<(), audio_engine::sink::SinkError> {
+            _: Box<dyn tonearm::sink::RenderFn>,
+        ) -> Result<(), tonearm::sink::SinkError> {
             unreachable!("never opened")
         }
-        fn stop(&mut self) -> Result<(), audio_engine::sink::SinkError> {
+        fn stop(&mut self) -> Result<(), tonearm::sink::SinkError> {
             Ok(())
         }
         fn presented_frames(&self) -> Option<(u64, std::time::Instant)> {
@@ -4572,29 +4569,26 @@ mod tests {
     }
 
     impl Decoder for Odd {
-        fn format(&self) -> audio_engine::decode::Format {
+        fn format(&self) -> tonearm::decode::Format {
             self.inner.format()
         }
         fn duration_ms(&self) -> Option<u64> {
             self.inner.duration_ms().filter(|_| self.duration)
         }
-        fn next_chunk(
-            &mut self,
-            out: &mut Vec<f32>,
-        ) -> Result<bool, audio_engine::decode::DecodeError> {
+        fn next_chunk(&mut self, out: &mut Vec<f32>) -> Result<bool, tonearm::decode::DecodeError> {
             if let Some(n) = self.fail_after.as_mut() {
                 if *n == 0 {
                     return Err(if self.read {
                         std::io::Error::other("connection reset").into()
                     } else {
-                        audio_engine::decode::DecodeError::Damaged("broken".into())
+                        tonearm::decode::DecodeError::Damaged("broken".into())
                     });
                 }
                 *n -= 1;
             }
             self.inner.next_chunk(out)
         }
-        fn seek(&mut self, ms: u64) -> Result<u64, audio_engine::decode::DecodeError> {
+        fn seek(&mut self, ms: u64) -> Result<u64, tonearm::decode::DecodeError> {
             self.inner.seek(ms)
         }
     }
@@ -4892,16 +4886,13 @@ mod tests {
     }
 
     impl Decoder for Stall {
-        fn format(&self) -> audio_engine::decode::Format {
+        fn format(&self) -> tonearm::decode::Format {
             self.inner.format()
         }
         fn duration_ms(&self) -> Option<u64> {
             self.inner.duration_ms()
         }
-        fn next_chunk(
-            &mut self,
-            out: &mut Vec<f32>,
-        ) -> Result<bool, audio_engine::decode::DecodeError> {
+        fn next_chunk(&mut self, out: &mut Vec<f32>) -> Result<bool, tonearm::decode::DecodeError> {
             if self.chunks == 0 {
                 while !self.cancel.is_cancelled() {
                     std::thread::sleep(Duration::from_millis(5));
@@ -4911,7 +4902,7 @@ mod tests {
             self.chunks -= 1;
             self.inner.next_chunk(out)
         }
-        fn seek(&mut self, ms: u64) -> Result<u64, audio_engine::decode::DecodeError> {
+        fn seek(&mut self, ms: u64) -> Result<u64, tonearm::decode::DecodeError> {
             self.inner.seek(ms)
         }
     }

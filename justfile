@@ -67,10 +67,6 @@ import url:
 silences file:
     cd rust && cargo run -p podist-cli -- silences {{file}}
 
-# audio-engine's decoder tests on the connected device (MediaCodec exists only there).
-device-tests:
-    ./scripts/device-decode-tests.sh
-
 # Build a commit the way F-Droid does, in Docker (~25 min). Output: build/fdroid/.
 fdroid ref="HEAD":
     ./scripts/fdroid-build.sh {{ref}}

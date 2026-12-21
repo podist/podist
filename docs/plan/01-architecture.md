@@ -13,28 +13,28 @@
 │       policies (next episode, download, cleanup,     │
 │       played, skip resolution)                       │
 ├──────────────────────────────────────────────────────┤
-│ audio-engine: Source → Decode → Resample → Stretch   │
+│ tonearm: Source → Decode → Resample → Stretch        │
 │               → Ring → Sink trait; silence analysis  │
 ├──────────────────────┬───────────────────────────────┤
-│ audio-aaudio (device)│ audio-cpal (desktop dev)      │
+│ tonearm-aaudio       │ tonearm-cpal (desktop dev)    │
 └──────────────────────┴───────────────────────────────┘
 ```
 
 ## Crates
 | Crate | License | May depend on | Must not depend on |
 |-------|---------|---------------|--------------------|
-| audio-engine | MIT | symphonia, rubato, wsola, rtrb | core, ffi, ndk, any GPL crate |
-| audio-aaudio | MIT | audio-engine, `ndk` (features `audio`, `media`) | core, ffi, any GPL crate |
-| audio-cpal | MIT | audio-engine, cpal | core, ffi, any GPL crate |
-| core | GPL-3.0-or-later | audio-engine, rusqlite (bundled), reqwest (rustls), rustls-platform-verifier, tokio, feed-rs, quick-xml, image, serde | ffi, ndk |
-| ffi | GPL-3.0-or-later | core, audio-aaudio (android), audio-cpal (host), uniffi, jni (init shim only) | — |
-| cli | GPL-3.0-or-later | core, audio-engine, audio-cpal, crossterm | ffi |
+| core | GPL-3.0-or-later | tonearm, rusqlite (bundled), reqwest (rustls), rustls-platform-verifier, tokio, feed-rs, quick-xml, image, serde | ffi, ndk |
+| ffi | GPL-3.0-or-later | core, tonearm, tonearm-aaudio (android), uniffi, jni (init shim only) | — |
+| cli | GPL-3.0-or-later | core, tonearm, tonearm-cpal, crossterm | ffi |
+
+The audio crates (`tonearm`, `tonearm-aaudio`, `tonearm-cpal`; MIT, symphonia, rubato,
+wsola, rtrb, `ndk`, cpal) live in their own repository, shared with groovist (D102).
 
 - Package names: `core`, `ffi` and `cli` live in `crates/core` etc. but are packaged as
-  `podist-core`, `podist-ffi`, `podist-cli` (D28). The audio crates keep their names.
+  `podist-core`, `podist-ffi`, `podist-cli` (D28).
 - Dependencies are added when code first uses them, not ahead of time (cargo warns on unused ones).
-- Each MIT crate has its own LICENSE file; the root LICENSE is GPL-3.0-or-later.
-- Every source file starts with `// SPDX-License-Identifier: MIT` or `GPL-3.0-or-later`.
+- The root LICENSE is GPL-3.0-or-later.
+- Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
 - `deny.toml`: allow MIT, Apache-2.0, BSD-2/3, MPL-2.0, ISC, Zlib, Unicode for all crates;
   GPL-3.0 additionally only for the GPL crates.
 - Crate versions: latest stable at M0, recorded in 09.
@@ -45,11 +45,11 @@
 | Android main | Kotlin | UI, Media3 session, focus callbacks |
 | tokio runtime (2 workers at M0) | core (owned by `App`) | network, feed parsing, db writes, artwork, skip tap counter (10) |
 | podist-player | ffi | owns the engine: commands, `Engine::update` ticks and so the stream lifecycle (idle stop, route-change reopen, D35), state callbacks (D36) |
-| engine control | audio-engine | runs on whichever thread drives `Engine` (podist-player in the app, the main thread in the CLI); no thread of its own |
-| decode | audio-engine | read, decode, resample, stretch, push to ring |
+| engine control | tonearm | runs on whichever thread drives `Engine` (podist-player in the app, the main thread in the CLI); no thread of its own |
+| decode | tonearm | read, decode, resample, stretch, push to ring |
 | analysis (low priority) | core | silence analysis of the download file, incremental behind the download frontier (10) |
 | AAudio callback | system | pop from ring into device buffer; real-time rules apply |
-| null sink | audio-engine | tests and audio-less host builds only: renders and discards at real-time pace |
+| null sink | tonearm | tests and audio-less host builds only: renders and discards at real-time pace |
 
 Commands into the engine go through a bounded channel. The real-time thread and the decode
 thread communicate only through the lock-free ring and atomics. The engine knows nothing

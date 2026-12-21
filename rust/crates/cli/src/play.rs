@@ -7,12 +7,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use audio_cpal::CpalSink;
-use audio_engine::decode::{Decoder, SymphoniaDecoder};
-use audio_engine::engine::{Engine, EngineConfig, EngineEvent, State, Status};
-use audio_engine::pipeline::{Item, clamp_speed};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
+use tonearm::decode::{Decoder, SymphoniaDecoder};
+use tonearm::engine::{Engine, EngineConfig, EngineEvent, State, Status};
+use tonearm::pipeline::{Item, clamp_speed};
+use tonearm_cpal::CpalSink;
 
 /// Fixed skip steps (10: single tap back 15 s, forward 30 s).
 const BACK_MS: u64 = 15_000;
@@ -367,7 +367,7 @@ pub fn run(files: &[PathBuf], speed: f32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use audio_engine::clock::Position;
+    use tonearm::clock::Position;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -445,7 +445,7 @@ mod tests {
         let err = check_all(&[not_audio]).err().unwrap();
         assert!(err.contains("unsupported audio"), "{err}");
         let wav = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../audio-engine/tests/fixtures/tone_48k_mono.wav");
+            .join("../../fixtures/tone_48k_mono.wav");
         assert_eq!(check_all(&[wav]).unwrap(), [Some(500)]);
     }
 

@@ -5,9 +5,9 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use audio_engine::decode::{Decoder, SymphoniaDecoder};
-use audio_engine::silence::{LevelMeter, SilenceRules, find_silences};
 use podist_core::skip::{self, Direction, Silence, SkipSettings, Tap, resolve_skip};
+use tonearm::decode::{Decoder, SymphoniaDecoder};
+use tonearm::silence::{LevelMeter, SilenceRules, find_silences};
 
 /// Decodes `file` and prints its report.
 ///
@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn decodes_a_file() {
         let path = format!(
-            "{}/../audio-engine/tests/fixtures/tone_44k_stereo.flac",
+            "{}/../../fixtures/tone_44k_stereo.flac",
             env!("CARGO_MANIFEST_DIR")
         );
         run(Path::new(&path)).unwrap();

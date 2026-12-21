@@ -14,9 +14,6 @@ in [`CLAUDE.md`](CLAUDE.md).
 
 ```
 rust/crates/
-  audio-engine/   (MIT)  decode → resample → stretch → sink, silence analysis
-  audio-aaudio/   (MIT)  the Android audio sink
-  audio-cpal/     (MIT)  a desktop sink, for the CLI and tests
   core/           (GPL)  library, feeds, SQLite, search, artwork, downloads, policies
   ffi/            (GPL)  the UniFFI surface Kotlin sees (and one JNI init shim)
   cli/            (GPL)  a desktop dev tool
