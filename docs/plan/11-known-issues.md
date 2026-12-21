@@ -23,6 +23,7 @@ Update both: tick or remove an item here when it lands, with its 07 box.
 | Downloads page: stopped and failed downloads can be deleted or resumed, and stream leftovers are cleaned up (D101) | On the phone: old "download stopped" rows are gone after a cleanup; a new one shows its progress and can be deleted or downloaded |
 | Android Auto browse, progress text, speed number, plain skip arrows with smart skip, library search (D95–D99) | One drive with podist in the car (07 M10) |
 | AAudio route change: resuming on the speaker after a Bluetooth switch (07 M2) | 08 A: route switch Bluetooth ↔ speaker mid-episode |
+| Smart-skip analysis race: a file replaced just as its analysis finished wasn't analysed again (CI failed `a_replaced_file_is_analysed_again` at random; reproduced every time by widening the window with a sleep) | The next CI runs on `main` pass the Rust job |
 
 ## To do before the first release
 On the user's phone (Claude provides the checklist):

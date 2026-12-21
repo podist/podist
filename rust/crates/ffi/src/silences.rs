@@ -112,6 +112,12 @@ impl Shared {
 
     fn publish(&self, episode: i64, analysis: Analysis) {
         let mut s = self.lock();
+        // A whole file is the analysis's end: not running from here, in the same step, or
+        // a `want`/`queue` that finds it stale in between would take it for still running
+        // and skip it.
+        if analysis.complete && s.running.as_ref().is_some_and(|(e, _)| *e == episode) {
+            s.running = None;
+        }
         s.known.retain(|(e, _)| *e != episode);
         s.known.push_back((episode, Arc::new(analysis)));
         // The oldest go, but never the player's.
