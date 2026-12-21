@@ -164,6 +164,10 @@
     <string name="setting_about_value">version, license, source code</string>
     <string name="about_title">about</string>
     <string name="about_version">version</string>
+    <string name="about_build">build</string>
+    <string name="about_build_value">%1$s · %2$s</string>
+    <string name="about_build_dirty">%1$s-dirty</string>
+    <string name="about_build_unknown">unknown: built without git</string>
     <string name="about_license">license</string>
     <string name="about_license_value">GNU GPL 3.0 or later: free software</string>
     <string name="about_source">source code</string>
