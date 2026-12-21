@@ -20,7 +20,7 @@ Type (font: Selawik 1.01, OFL, vendored in `android/app/third_party/selawik`; D6
 |-------|------|--------|-----|
 | display | 56 sp | Light | Pivot header (lowercase, bleeds off right edge) |
 | title | 28 sp | Light | Screen titles, now-playing episode title |
-| action | 32 sp | Light | Actions: search, refresh, more, subscribe, open, debug player; one `Action` component, rows ≥64 dp (D64; the podcast screen's follow in its restyle) |
+| action | 32 sp | Light | Actions: search, refresh, settings, subscribe, open; one `Action` component, rows ≥64 dp (D64; the podcast screen's follow in its restyle) |
 | listTitle | 24 sp | Regular | Podcast names in lists (D64) |
 | item | 19 sp | Regular | Row titles |
 | body | 15 sp | Regular | Descriptions |
@@ -94,7 +94,7 @@ no rounded corners. Touch targets ≥48 dp.
    progress line; most recently listened first; a tap resumes); then your podcasts (56 dp artwork standing on
    its floor reflection, as on now playing, D70; the name lines up with the artwork, with
    "N new · N in progress" in the accent under it (each part only above 0): its episodes on `new` by the same rule, uncapped (`new` lists 30); rows 16 dp apart), then search and
-   more; pull down to refresh, here and on `new`, with running dots while it works (D66,
+   settings (D103); pull down to refresh, here and on `new`, with running dots while it works (D66,
    D70). Opening the app refreshes, quietly (D70); the 6-hour background refresh stays (04). `new`: episodes published (undated: first seen, D67) in the last 14 days and never
    listened to, across every podcast, newest first, at most 30 (D66), with artwork (44 dp),
    title and podcast · date · length; a tap plays (the same list as Android Auto's "New"). The page last open is kept while a podcast or now
@@ -131,13 +131,14 @@ no rounded corners. Touch targets ≥48 dp.
    (no accent color).
 4. Search: one text field and the results list. The keyboard opens with the cursor in the
    field; results come as you type (once typing pauses 400 ms, from 2 characters; enter only
-   puts the keyboard away; D64). "Add by feed URL" is on `more`. Each result: 44 dp
+   puts the keyboard away; D64). Under the field, a dim "add by feed URL" line opens a
+   pop-over (D103): a dark grey panel over the dimmed screen, with a "feed URL" title, the
+   field (focused, keyboard up) and `subscribe`; back or a tap outside closes it, and a
+   subscribe returns to the library, where the new podcast shows. Each result: 44 dp
    artwork, name and who makes it, and `subscribe` (or `open`) beside them; a tap on the
    rest opens its details (D65): large artwork, name, maker, subscribe, the description
    (plain text, 8 lines) and its 5 newest episodes, read from the feed without subscribing.
-5. More (from the `podcasts` page's last action, D64): add a podcast by feed URL, settings,
-   the debug player; later about.
-6. Settings (from `more`; back returns there): a title and sections, rows as on the podcast
+5. Settings (from the `podcasts` page's last action, D103; back returns there): a title and sections, rows as on the podcast
    page. Built so far (M8, D76): `skip`: back (5 · 10 · 15 · 20 · 30 · 45 s · 1 min),
    forward (same), smart single tap (on/off), single tap goes up to (15 s – 2 min), double
    tap goes up to (30 s – 5 min), shortest pause (0.3 – 1.5 s), and a line of help. The
@@ -154,7 +155,7 @@ no rounded corners. Touch targets ≥48 dp.
    keeps it). `sound`: equalizer (the system panel for podist's session; the section is
    hidden when no equalizer app is there, or before audio has played, D78). `more`: android auto (only with Android Auto
    installed; its own screen with the help below and "open android auto settings": Android
-   Auto's launcher screen, else its app info), about (its own screen, 7).
+   Auto's launcher screen, else its app info), about (its own screen, 6).
    `notifications` (D85): new episodes (off / on for the podcasts you choose; turning it
    on asks for Android's permission, refused stays off); a podcast's settings then show
    "notify about new episodes" (off by default). The notification: "4 new episodes" over the
@@ -163,10 +164,11 @@ no rounded corners. Touch targets ≥48 dp.
    `downloads` ends with "download status" (D91): its own screen, three sections
    (downloaded, with space used of the limit; will download; waiting), each episode with
    its podcast and reason.
-7. About: version, license (GPL-3.0), source code (github.com/podist/podist),
+6. About: version, license (GPL-3.0), source code (github.com/podist/podist),
    report an issue (github.com/podist/podist/issues), Podcast Index credit (rows; links
    open in the browser), third-party licenses (D90: every Rust crate and Android library
-   shipped, with version and licenses; a tap shows the license text).
+   shipped, with version and licenses; a tap shows the license text). Then `diagnostics`
+   (D103): underruns and xruns since the player started (08's 8 h run reads them here).
 
 Navigation: library is home; everything else is one level deep. Predictive back supported.
 Keep a 24 dp gutter at screen edges free of horizontal gestures so system back doesn't

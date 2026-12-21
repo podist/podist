@@ -34,9 +34,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -47,18 +44,13 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.session.MediaController
 import io.github.podist.app.core.App
 import io.github.podist.app.core.AppException
-import io.github.podist.app.core.version
 import io.github.podist.app.playback.CLEAR
 import io.github.podist.app.playback.EXTRA_OPEN_PLAYER
-import io.github.podist.app.playback.PlayerEvents
 import io.github.podist.app.playback.episodeOf
 import io.github.podist.app.work.EXTRA_OPEN_NEW
 import io.github.podist.app.work.cancelNewEpisodes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-
-/** M0 check URL: the search API host the app will use (03). */
-private const val HTTPS_CHECK_URL = "https://api.podcastindex.org/"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -146,7 +138,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** The app's screens (06): the library pivot as home, a podcast, search, the debug player, now playing over them. */
+/** The app's screens (06): the library pivot as home, a podcast, search, now playing over them. */
 @Composable
 private fun Root(app: PodistApplication) {
     val style = Type.item
@@ -208,11 +200,9 @@ private fun Root(app: PodistApplication) {
                             when {
                                 error != null -> BasicText(stringResource(R.string.startup_failed, error), style = style)
                                 model == null -> {}
-                                base == Screen.Debug -> DebugScreen(app.core, app.events, style)
                                 base is Screen.SearchDetails -> SearchDetailsScreen(app.core, model, base.result)
                                 base is Screen.EpisodeDetails -> EpisodeDetailsScreen(app.core, model, controller, base.episode)
-                                base == Screen.More -> MoreScreen(model, style)
-                                base == Screen.About -> AboutScreen(model)
+                                base == Screen.About -> AboutScreen(model, app.events)
                                 base == Screen.AndroidAuto -> AndroidAutoScreen()
                             }
                         }
@@ -293,47 +283,6 @@ private fun Root(app: PodistApplication) {
     }
 }
 
-private sealed interface HttpsCheck {
-    data object Pending : HttpsCheck
-
-    data class Ok(
-        val status: UShort,
-    ) : HttpsCheck
-
-    data class Failed(
-        val message: String,
-    ) : HttpsCheck
-}
-
-/** The Rust version, whether TLS works on this device, and the M2 debug player. */
-@Composable
-private fun DebugScreen(
-    core: App,
-    events: PlayerEvents,
-    style: TextStyle,
-) {
-    var check by remember { mutableStateOf<HttpsCheck>(HttpsCheck.Pending) }
-    LaunchedEffect(Unit) {
-        check =
-            try {
-                HttpsCheck.Ok(core.httpStatus(HTTPS_CHECK_URL))
-            } catch (e: AppException) {
-                HttpsCheck.Failed(e.message.orEmpty())
-            }
-    }
-    Column {
-        BasicText(stringResource(R.string.version_label, version()), style = style)
-        val line =
-            when (val c = check) {
-                HttpsCheck.Pending -> stringResource(R.string.https_check_pending)
-                is HttpsCheck.Ok -> stringResource(R.string.https_check_ok, c.status.toString())
-                is HttpsCheck.Failed -> stringResource(R.string.https_check_failed, c.message)
-            }
-        BasicText(line, style = style)
-        DebugPlayer(events, style)
-    }
-}
-
 /** How long Rust takes to record listening to what starts playing. */
 internal const val LISTEN_SETTLE_MS = 700L
 
@@ -408,7 +357,7 @@ private const val VOICE_FRESH_MS = 30_000L
 private fun depth(screen: Screen?): Int =
     when (screen) {
         null, Screen.Library -> 0
-        is Screen.SearchDetails, is Screen.EpisodeDetails, Screen.Settings -> 2
+        is Screen.SearchDetails, is Screen.EpisodeDetails -> 2
         Screen.About, Screen.AndroidAuto, Screen.DownloadStatus -> 3
         Screen.Licenses -> 4
         else -> 1

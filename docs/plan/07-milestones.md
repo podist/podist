@@ -163,7 +163,7 @@ download frontier mid-stream; plan tests pass.
       an M4A that played to its end played nothing (symphonia's MP4 reader); fixed by
       reopening the reader)
 - [ ] Long-run test: 8 h continuous playback, screen off, no underruns (underruns and
-      AAudio xruns are on the debug screen and logged at each rise, 08; the run itself is on
+      AAudio xruns are on About › diagnostics (D103) and logged at each rise, 08; the run itself is on
       the user's phones)
 Accept: zero underruns logged in the long-run test on both devices.
 
@@ -244,7 +244,8 @@ mid-word (manual check of 20 jumps), and falls back to the fixed step when no si
       data, episodes new podcasts keep; each podcast's auto-download and keep N
 - [x] `new` list settings (user, 2026-12-15; D83): how many episodes to show and how new
       counts as new
-- [ ] Drop the debug screen (after M6's 8 h run, which reads its counts)
+- [x] Drop the debug screen (D103: its underrun and xrun counts moved to About › diagnostics,
+      so it went before M6's 8 h run; `more` went with it)
 - [x] App icon and wordmark (user, 2026-12-15: designed, D88). Icon done: adaptive, the white
       mark on black (following the accent was dropped: it closed the app and unpinned it).
       Wordmark: the F-Droid feature graphic, the word alone (D94). Refined after living with
