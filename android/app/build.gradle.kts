@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import org.gradle.process.ExecOperations
+import java.io.ByteArrayOutputStream
+import javax.inject.Inject
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -11,6 +15,71 @@ plugins {
 
 aboutLibraries {
     offlineMode = true
+}
+
+/**
+ * What About shows of the build (D104): the commit, whether tracked files had uncommitted
+ * changes, and when. A clean build's time is its commit's, so a release stays byte for
+ * byte the same wherever it's built (D82); a dirty build's is the clock's. Written as an
+ * asset, not BuildConfig, so the clock changes only packaging, not the Kotlin build. Without
+ * git (no `.git`, say), all three are empty and About says so.
+ */
+abstract class BuildInfoTask : DefaultTask() {
+    @get:Inject abstract val exec: ExecOperations
+
+    @get:Internal abstract val repoDir: DirectoryProperty
+
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        fun git(vararg args: String): String? {
+            val out = ByteArrayOutputStream()
+            val result =
+                try {
+                    exec.exec {
+                        workingDir = repoDir.get().asFile
+                        standardOutput = out
+                        errorOutput = ByteArrayOutputStream()
+                        isIgnoreExitValue = true
+                        commandLine(listOf("git") + args)
+                    }
+                } catch (e: Exception) {
+                    return null
+                }
+            return if (result.exitValue == 0) out.toString().trim() else null
+        }
+        val commit = git("rev-parse", "--short=12", "HEAD")
+        // Tracked files only: build output and files F-Droid adds don't count.
+        val dirty = commit != null && git("status", "--porcelain", "--untracked-files=no").orEmpty().isNotEmpty()
+        val time =
+            when {
+                commit == null -> null
+                dirty -> System.currentTimeMillis() / 1000
+                else -> git("log", "-1", "--format=%ct")?.toLongOrNull()
+            }
+        val out = outputDir.get().asFile
+        out.deleteRecursively()
+        out.mkdirs()
+        out.resolve("build_info.properties").writeText(
+            "commit=${commit.orEmpty()}\ndirty=$dirty\ntime=${time ?: ""}\n",
+        )
+    }
+}
+
+val buildInfo =
+    tasks.register<BuildInfoTask>("buildInfo") {
+        repoDir.set(layout.projectDirectory.dir("../.."))
+        outputDir.set(layout.buildDirectory.dir("generated/buildInfo"))
+        // The tree can change with no input Gradle sees: look each build. Same content, and
+        // what packages it stays up to date.
+        outputs.upToDateWhen { false }
+    }
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(buildInfo, BuildInfoTask::outputDir)
+    }
 }
 
 android {
