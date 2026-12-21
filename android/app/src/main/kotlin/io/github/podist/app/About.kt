@@ -35,8 +35,8 @@ private const val PODCAST_INDEX_URL = "https://podcastindex.org"
 const val ANDROID_AUTO = "com.google.android.projection.gearhead"
 
 /**
- * About (06): version, build (D104), license, where the source is and issues go, credits; then
- * diagnostics, the playback counts the 8 h run reads (08, D103).
+ * About (06): version, license, where the source is and issues go, credits; then
+ * diagnostics: the build (D104) and the playback counts the 8 h run reads (08, D103).
  */
 @Composable
 fun AboutScreen(
@@ -49,14 +49,6 @@ fun AboutScreen(
         BasicText(stringResource(R.string.about_title), style = Type.title)
         Spacer(Modifier.height(Space.rowGap))
         SettingRow(stringResource(R.string.about_version), version())
-        val build = remember { buildInfo(context) }
-        SettingRow(
-            stringResource(R.string.about_build),
-            build?.let {
-                val commit = if (it.dirty) stringResource(R.string.about_build_dirty, it.commit) else it.commit
-                stringResource(R.string.about_build_value, commit, BUILD_TIME.format(Instant.ofEpochSecond(it.time)))
-            } ?: stringResource(R.string.about_build_unknown),
-        )
         SettingRow(stringResource(R.string.about_license), stringResource(R.string.about_license_value))
         SettingRow(stringResource(R.string.about_source), SOURCE_URL) { open(context, SOURCE_URL) }
         SettingRow(stringResource(R.string.about_issue), ISSUES_URL) { open(context, ISSUES_URL) }
@@ -68,6 +60,14 @@ fun AboutScreen(
         }
         Spacer(Modifier.height(Space.sectionGap))
         SectionTitle(stringResource(R.string.about_diagnostics))
+        val build = remember { buildInfo(context) }
+        SettingRow(
+            stringResource(R.string.about_build),
+            build?.let {
+                val commit = if (it.dirty) stringResource(R.string.about_build_dirty, it.commit) else it.commit
+                stringResource(R.string.about_build_value, commit, BUILD_TIME.format(Instant.ofEpochSecond(it.time)))
+            } ?: stringResource(R.string.about_build_unknown),
+        )
         // Since the player started (08): engine underruns, AAudio xruns; none before it has.
         val unknown = stringResource(R.string.about_unknown)
         SettingRow(
