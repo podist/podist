@@ -177,13 +177,14 @@ private fun Notice(
 
 /**
  * Add a podcast by its feed URL (D103): a panel over search, from the line under its field.
- * Back or a tap outside closes it; once subscribed, the library shows the new podcast.
+ * Back or a tap outside closes it; [onSubscribed] once the subscribe is done.
  */
 @Composable
 private fun FeedUrlPopover(
     model: LibraryModel,
     style: TextStyle,
     onClose: () -> Unit,
+    onSubscribed: () -> Unit,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
@@ -191,10 +192,7 @@ private fun FeedUrlPopover(
 
     fun subscribe() {
         if (url.isBlank()) return
-        model.subscribe(url.trim()) {
-            onClose()
-            model.screen = Screen.Library
-        }
+        model.subscribe(url.trim(), onSubscribed)
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         LaunchedEffect(Unit) {
@@ -235,7 +233,16 @@ fun SearchScreen(
 ) {
     var term by rememberSaveable { mutableStateOf(model.searchTerm) }
     var addingUrl by rememberSaveable { mutableStateOf(false) }
-    if (addingUrl) FeedUrlPopover(model, style) { addingUrl = false }
+    if (addingUrl) {
+        FeedUrlPopover(model, style, onClose = { addingUrl = false }) {
+            // Only if still waiting on it: closed meanwhile (back, a tap outside) or left
+            // search, the user has moved on and stays where they are.
+            if (addingUrl && model.screen == Screen.Search) {
+                addingUrl = false
+                model.screen = Screen.Library
+            }
+        }
+    }
     val dim = Type.body.copy(color = Palette.secondary)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
