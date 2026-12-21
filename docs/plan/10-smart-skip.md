@@ -80,7 +80,7 @@ A 10 ms fade (02) prevents clicks.
 - Light haptic tick when a jump lands on a silence, whatever sent the press (app,
   notification, headset, car; D76); none for a fixed-step fallback. The playback service
   vibrates, so it works with the screen off.
-- Settings (D76: a settings screen from `more`): fixed steps, smart single tap toggle, max
+- Settings (D76: a settings screen from the `podcasts` page, D103): fixed steps, smart single tap toggle, max
   distance for double and single taps, minimum silence length. Per podcast: smart single
   tap (as in settings / on / off) and snap skip intro to a pause (shown with skip intro on).
   Changes apply to the episode playing at once.

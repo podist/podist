@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.podist.app
 
+import android.content.ComponentName
+import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -59,13 +61,16 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import io.github.podist.app.core.App
 import io.github.podist.app.core.ArtworkSize
 import io.github.podist.app.core.SkipSettings
 import io.github.podist.app.playback.EXTRA_POSITION
+import io.github.podist.app.playback.PlaybackService
 import io.github.podist.app.playback.episodeOf
 import kotlinx.coroutines.delay
 import java.util.Locale
+import java.util.concurrent.ExecutionException
 
 /** What the player views show, read from the Media3 session (the notification's source). */
 data class NowPlaying(
@@ -592,4 +597,35 @@ fun formatClock(ms: Long): String {
     val m = total % 3600 / 60
     val s = total % 60
     return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s) else String.format(Locale.ROOT, "%d:%02d", m, s)
+}
+
+/** A controller connected to [PlaybackService]; null until connected (or if it fails). */
+@Composable
+fun rememberController(context: Context): MediaController? {
+    var controller by remember { mutableStateOf<MediaController?>(null) }
+    DisposableEffect(context) {
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        var disposed = false
+        future.addListener(
+            {
+                // Released before it connected: the future is cancelled; get() would throw.
+                if (!disposed && !future.isCancelled) {
+                    controller =
+                        try {
+                            future.get()
+                        } catch (_: ExecutionException) {
+                            null
+                        }
+                }
+            },
+            context.mainExecutor,
+        )
+        onDispose {
+            disposed = true
+            controller = null
+            MediaController.releaseFuture(future)
+        }
+    }
+    return controller
 }

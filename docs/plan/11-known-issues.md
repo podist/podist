@@ -26,7 +26,7 @@ Update both: tick or remove an item here when it lands, with its 07 box.
 
 ## To do before the first release
 On the user's phone (Claude provides the checklist):
-- [ ] 8 h continuous playback, screen off, no underruns (07 M6), then drop the debug screen
+- [ ] 8 h continuous playback, screen off, no underruns (07 M6; counts on About › diagnostics)
 - [ ] Battery: 1 h playback screen off, compared to a reference app (07 M9)
 - [ ] The 08 device checklist, A–D (playback, system integration, downloads, backup and
       Android Auto)

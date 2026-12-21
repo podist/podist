@@ -2,18 +2,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name" translatable="false">podist</string>
-    <string name="version_label">podist %1$s</string>
-    <string name="https_check_pending">https check…</string>
-    <string name="https_check_ok">https check: %1$s</string>
-    <string name="https_check_failed">https check failed: %1$s</string>
     <!-- M3 basic library (the design pass replaces the look in M7) -->
     <string name="library_title">podcasts</string>
     <string name="library_feed_url">feed URL</string>
     <string name="library_subscribe">subscribe</string>
     <string name="library_refresh">refresh</string>
     <string name="library_busy">working…</string>
-    <string name="library_empty">no podcasts yet: paste a feed URL above</string>
-    <string name="library_debug_player">debug player</string>
+    <string name="library_empty">no podcasts yet: search for one below</string>
     <string name="library_downloads">downloads</string>
     <string name="library_new">new</string>
     <string name="new_empty">nothing new: you\'ve heard it all</string>
@@ -30,13 +25,13 @@
     <string name="download_progress">downloading · %1$d%%</string>
     <string name="download_progress_bytes">downloading · %1$s</string>
     <string name="library_search">search podcasts</string>
-    <string name="library_more">more</string>
-    <string name="more_title">more</string>
+    <string name="library_settings">settings</string>
     <string name="details_recent">recent episodes</string>
     <string name="details_loading">loading…</string>
     <string name="search_title">search</string>
     <string name="search_searching">searching…</string>
     <string name="search_nothing">nothing found</string>
+    <string name="search_add_feed_url">add by feed URL</string>
     <string name="search_open">open</string>
     <string name="search_subscribing">subscribing…</string>
     <string name="error_search_network">couldn\'t reach search: check your connection</string>
@@ -120,7 +115,6 @@
     <string name="setting_min_silence">shortest pause</string>
     <string name="settings_skip_help">A double tap on back or forward jumps to the previous or next pause, such as the gap before an ad break. With smart single tap, a single tap does too, over a shorter reach. With no pause in reach, they skip the steps above.</string>
     <string name="value_seconds_tenths">%1$s s</string>
-    <string name="more_settings">settings</string>
     <string name="settings_new">new</string>
     <string name="setting_new_count">shows</string>
     <string name="setting_new_days">new means published in</string>
@@ -200,6 +194,10 @@
     <string name="status_reason_failed">failed today, tried again tomorrow</string>
     <string name="about_licenses">third-party licenses</string>
     <string name="about_licenses_value">the free software podist is built from</string>
+    <string name="about_diagnostics">diagnostics</string>
+    <string name="about_playback">playback since the player started</string>
+    <string name="about_underruns">underruns %1$s · xruns %2$s</string>
+    <string name="about_unknown">–</string>
     <string name="licenses_title">licenses</string>
     <string name="licenses_intro">podist is built from these, each under its own license. Tap one for its license text.</string>
     <string name="licenses_rust">rust crates (%1$d)</string>
@@ -264,24 +262,4 @@
     <string name="episode_downloaded">downloaded</string>
     <string name="podcast_minutes">%1$d min</string>
     <string name="podcast_hours_minutes">%1$d h %2$d min</string>
-    <!-- M2 debug player (replaced by the real UI in M4) -->
-    <string name="debug_state_idle">idle</string>
-    <string name="debug_state_playing">playing</string>
-    <string name="debug_state_paused">paused</string>
-    <string name="debug_state_buffering">buffering</string>
-    <string name="debug_state_ended">ended</string>
-    <string name="debug_position">%1$s / %2$s · %3$.2fx</string>
-    <string name="debug_session">audio session %1$s</string>
-    <string name="debug_underruns">underruns %1$s · xruns %2$s</string>
-    <string name="debug_unknown">–</string>
-    <string name="debug_error">error: %1$s</string>
-    <string name="debug_back">back</string>
-    <string name="debug_play">play</string>
-    <string name="debug_pause">pause</string>
-    <string name="debug_forward">fwd</string>
-    <string name="debug_speed">speed</string>
-    <string name="debug_add_file">add file…</string>
-    <string name="debug_refresh">refresh</string>
-    <string name="debug_picked_name">picked file</string>
-    <string name="debug_no_files">no files: adb push to Android/data/io.github.podist.app/files</string>
 </resources>

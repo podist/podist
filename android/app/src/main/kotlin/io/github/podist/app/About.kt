@@ -11,11 +11,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import io.github.podist.app.core.version
+import io.github.podist.app.playback.PlayerEvents
 
 private const val SOURCE_URL = "https://github.com/podist/podist"
 private const val ISSUES_URL = "https://github.com/podist/podist/issues"
@@ -24,10 +27,17 @@ private const val PODCAST_INDEX_URL = "https://podcastindex.org"
 /** Android Auto's package: its help shows only when it's installed (06). */
 const val ANDROID_AUTO = "com.google.android.projection.gearhead"
 
-/** About (06): version, license, where the source is and issues go, credits. */
+/**
+ * About (06): version, license, where the source is and issues go, credits; then
+ * diagnostics, the playback counts the 8 h run reads (08, D103).
+ */
 @Composable
-fun AboutScreen(model: LibraryModel) {
+fun AboutScreen(
+    model: LibraryModel,
+    events: PlayerEvents,
+) {
     val context = LocalContext.current
+    val state by events.playerState.collectAsState()
     Column(Modifier.padding(end = Space.margin)) {
         BasicText(stringResource(R.string.about_title), style = Type.title)
         Spacer(Modifier.height(Space.rowGap))
@@ -41,6 +51,18 @@ fun AboutScreen(model: LibraryModel) {
         SettingRow(stringResource(R.string.about_licenses), stringResource(R.string.about_licenses_value)) {
             model.screen = Screen.Licenses
         }
+        Spacer(Modifier.height(Space.sectionGap))
+        SectionTitle(stringResource(R.string.about_diagnostics))
+        // Since the player started (08): engine underruns, AAudio xruns; none before it has.
+        val unknown = stringResource(R.string.about_unknown)
+        SettingRow(
+            stringResource(R.string.about_playback),
+            stringResource(
+                R.string.about_underruns,
+                state?.underruns?.toString() ?: unknown,
+                state?.xruns?.toString() ?: unknown,
+            ),
+        )
     }
 }
 

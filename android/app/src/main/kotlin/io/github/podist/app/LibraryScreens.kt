@@ -2,6 +2,7 @@
 package io.github.podist.app
 
 import android.os.Bundle
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +43,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
@@ -158,7 +161,7 @@ fun LibraryScreen(
         // Then the actions, set apart from your podcasts (D66); refresh is a pull down.
         Spacer(Modifier.height(Space.sectionGap))
         Action(stringResource(R.string.library_search)) { model.openSearch() }
-        Action(stringResource(R.string.library_more)) { model.screen = Screen.More }
+        Action(stringResource(R.string.library_settings)) { model.screen = Screen.Settings }
     }
 }
 
@@ -172,44 +175,55 @@ private fun Notice(
     if (model.notice == Notice.Busy) BasicText(stringResource(R.string.library_busy), style = style)
 }
 
-/** Less-used things (D64): add a podcast by its feed URL, the debug player. */
+/**
+ * Add a podcast by its feed URL (D103): a panel over search, from the line under its field.
+ * Back or a tap outside closes it; [onSubscribed] once the subscribe is done.
+ */
 @Composable
-fun MoreScreen(
+private fun FeedUrlPopover(
     model: LibraryModel,
     style: TextStyle,
+    onClose: () -> Unit,
+    onSubscribed: () -> Unit,
 ) {
     var url by rememberSaveable { mutableStateOf("") }
-    // Its own notices only: not what the library's last action left.
-    LaunchedEffect(Unit) { model.clearNotice() }
-    Column {
-        BasicText(stringResource(R.string.more_title), style = Type.title)
-        Spacer(Modifier.height(Space.rowGap))
-        BasicText(stringResource(R.string.library_feed_url), style = Type.body.copy(color = Palette.secondary))
-        LineField(
-            value = url,
-            onValueChange = { url = it },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.padding(end = Space.margin),
-        )
-        Action(stringResource(R.string.library_subscribe)) {
-            // Done: back to the library, where the new podcast shows.
-            if (url.isNotBlank()) {
-                model.subscribe(url) {
-                    url = ""
-                    model.screen = Screen.Library
-                }
-            }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun subscribe() {
+        if (url.isBlank()) return
+        model.subscribe(url.trim(), onSubscribed)
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        LaunchedEffect(Unit) {
+            focus.requestFocus()
+            keyboard?.show()
         }
-        Notice(model, style)
-        Spacer(Modifier.height(Space.rowGap))
-        Action(stringResource(R.string.more_settings)) { model.screen = Screen.Settings }
-        Action(stringResource(R.string.library_debug_player)) { model.screen = Screen.Debug }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Space.margin)
+                .background(Palette.ghost)
+                .padding(start = Space.margin, top = 20.dp),
+        ) {
+            BasicText(stringResource(R.string.library_feed_url), style = Type.title)
+            Spacer(Modifier.height(16.dp))
+            LineField(
+                value = url,
+                onValueChange = { url = it },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { subscribe() }),
+                modifier = Modifier.focusRequester(focus).padding(end = Space.margin),
+            )
+            Notice(model, style)
+            Action(stringResource(R.string.library_subscribe)) { subscribe() }
+        }
     }
 }
 
 /**
  * Find podcasts by name (03, R7) and subscribe, searching as you type (D64). Adding by feed
- * URL is on `more`.
+ * URL is a pop-over from the line under the field (D103).
  */
 @Composable
 fun SearchScreen(
@@ -218,6 +232,17 @@ fun SearchScreen(
     style: TextStyle,
 ) {
     var term by rememberSaveable { mutableStateOf(model.searchTerm) }
+    var addingUrl by rememberSaveable { mutableStateOf(false) }
+    if (addingUrl) {
+        FeedUrlPopover(model, style, onClose = { addingUrl = false }) {
+            // Only if still waiting on it: closed meanwhile (back, a tap outside) or left
+            // search, the user has moved on and stays where they are.
+            if (addingUrl && model.screen == Screen.Search) {
+                addingUrl = false
+                model.screen = Screen.Library
+            }
+        }
+    }
     val dim = Type.body.copy(color = Palette.secondary)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -273,6 +298,13 @@ fun SearchScreen(
                         }),
                     modifier = Modifier.focusRequester(focus).padding(end = Space.margin),
                 )
+                // Rarely needed, so quiet: a dim line, not an action.
+                Box(
+                    Modifier
+                        .heightIn(min = Space.touch)
+                        .tiltPressable { addingUrl = true },
+                    contentAlignment = Alignment.CenterStart,
+                ) { BasicText(stringResource(R.string.search_add_feed_url), style = dim) }
                 model.searchFailure?.let {
                     val text =
                         if (it.failure == Failure.NETWORK) {

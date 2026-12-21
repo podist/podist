@@ -56,7 +56,7 @@ object Type {
     /** Pivot header: lowercase, bleeds off the right edge. */
     val display = base.copy(fontSize = 56.sp, fontWeight = FontWeight.Light)
 
-    /** Actions: search, refresh, more (D64, Windows Phone's "extra large"). */
+    /** Actions: search, refresh, settings (D64, Windows Phone's "extra large"). */
     val action =
         base.copy(
             fontSize = 32.sp,

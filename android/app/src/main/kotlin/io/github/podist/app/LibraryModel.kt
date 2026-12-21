@@ -28,8 +28,6 @@ sealed interface Screen {
         val podcast: PodcastSummary,
     ) : Screen
 
-    data object Debug : Screen
-
     data object Search : Screen
 
     /** An episode's details (D67); back returns to [from]. */
@@ -43,10 +41,7 @@ sealed interface Screen {
         val result: SearchResult,
     ) : Screen
 
-    /** Less-used things: add by feed URL, settings, the debug player (later about). */
-    data object More : Screen
-
-    /** Settings (06), from [More]. */
+    /** Settings (06), from the `podcasts` page's last action. */
     data object Settings : Screen
 
     /** In progress (D87), from the top of the `podcasts` page. */
@@ -152,7 +147,6 @@ class LibraryModel(
                 Screen.NowPlaying -> returnTo
                 is Screen.SearchDetails -> Screen.Search
                 is Screen.EpisodeDetails -> s.from
-                Screen.Settings -> Screen.More
                 Screen.About, Screen.AndroidAuto, Screen.DownloadStatus -> Screen.Settings
                 Screen.Licenses -> Screen.About
                 else -> Screen.Library

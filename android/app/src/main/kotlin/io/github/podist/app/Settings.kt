@@ -214,7 +214,7 @@ private fun SkipSection(
 }
 
 @Composable
-private fun SectionTitle(text: String) {
+internal fun SectionTitle(text: String) {
     BasicText(text, style = Type.item.copy(color = accent))
 }
 
